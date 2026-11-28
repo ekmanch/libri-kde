@@ -337,13 +337,21 @@ fn shelf_cover<'a>(
         ui::cover::height_for(COVER_WIDTH, !poster),
         14.0,
     );
-    let backdrop = app
+    // Until the blurred copy is made the image itself stands in, faded
+    // as a cover that is not light.
+    let made = app
         .artwork
         .cover_url(entry)
-        .and_then(|url| app.artwork.backdrop(url))
-        .or(image);
+        .and_then(|url| app.artwork.backdrop(url));
+    let fade = ui::cover::Fade::of(
+        made.as_ref().is_some_and(|made| made.is_light()),
+        tokens.light,
+    );
+    let backdrop = made.map(|made| made.image).or(image);
     let face = match backdrop {
-        Some(backdrop) if framed && !poster => ui::cover::poster_frame(face, backdrop, 8.0, true),
+        Some(backdrop) if framed && !poster => {
+            ui::cover::poster_frame(face, backdrop, fade, 8.0, true)
+        }
         _ => face,
     };
     let cover = container(face)

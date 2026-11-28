@@ -244,11 +244,11 @@ pub enum Message {
         outcome: Reply<Vec<TrackInfo>>,
     },
     Platforms(Reply<Vec<GamePlatform>>),
-    /// An image's blurred copy for a poster frame, none when it did not
-    /// decode.
+    /// An image's blurred copy for a poster frame, with how bright the
+    /// image's edges are; none when it did not decode.
     Blurred {
         url: String,
-        backdrop: Option<image::Handle>,
+        backdrop: Option<crate::blur::Backdrop>,
     },
     /// The session's prune, due; the app answers it with `prune` and
     /// Discover's covers.
@@ -293,7 +293,7 @@ pub struct Artwork {
     sizes: HashMap<String, Option<(u32, u32)>>,
     /// The poster frames' blurred copies by URL, in memory only (none
     /// when the image did not decode), and the ones being made.
-    backdrops: HashMap<String, Option<image::Handle>>,
+    backdrops: HashMap<String, Option<crate::blur::Backdrop>>,
     blurring: HashSet<String>,
     series: HashMap<String, SeriesState>,
     episodes: HashMap<(String, u32), EpisodesState>,
@@ -593,9 +593,10 @@ impl Artwork {
         self.sizes.get(url).copied().flatten()
     }
 
-    /// An image's blurred copy for a poster frame, once it is made (it
-    /// was wanted in `Wants::backdrops`).
-    pub fn backdrop(&self, url: &str) -> Option<image::Handle> {
+    /// An image's blurred copy for a poster frame, and whether the image
+    /// is light at its edges, once it is made (it was wanted in
+    /// `Wants::backdrops`).
+    pub fn backdrop(&self, url: &str) -> Option<crate::blur::Backdrop> {
         self.backdrops.get(url).cloned().flatten()
     }
 

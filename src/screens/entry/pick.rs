@@ -1557,7 +1557,7 @@ fn fit_view<'a>(
                         .width(bw)
                         .height(bh)
                         .style(|_| container::background(Color::BLACK)),
-                    Image::new(backdrop)
+                    Image::new(backdrop.image)
                         .width(bw)
                         .height(bh)
                         .content_fit(ContentFit::Cover)

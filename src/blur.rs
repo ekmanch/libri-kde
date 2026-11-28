@@ -3,8 +3,9 @@
 //! (`ui::cover::poster_frame`). iced draws no blur, so the copy is made
 //! once per image here, on tokio's blocking pool: decoded, shrunk to a
 //! small square and blurred, then drawn stretched over the tile, where
-//! the GPU's smooth scaling keeps it soft. The darkening is the frame's
-//! own (the copy drawn faded over black).
+//! the GPU's smooth scaling keeps it soft. The fading is the frame's own
+//! (the copy drawn faded over black, or for a light cover toward the
+//! page), so the cover's edges are measured here too, once per image.
 
 use std::path::Path;
 
@@ -18,12 +19,62 @@ const SIDE: u32 = 64;
 const RADIUS: usize = 5;
 const PASSES: usize = 3;
 
-/// The image file at `path` blurred, or `None` when it does not decode.
-pub fn backdrop(path: &Path) -> Option<Handle> {
+/// From this edge brightness up a cover is light (canvas 2026-11-28).
+const LIGHT: f32 = 0.6;
+
+/// A cover's blurred copy, and how bright the cover's top and bottom
+/// edges are (0 to 1), where the frame shows beside the square.
+#[derive(Debug, Clone)]
+pub struct Backdrop {
+    pub image: Handle,
+    pub edges: f32,
+}
+
+impl Backdrop {
+    /// Whether the cover is light at its edges: white or pale, so its
+    /// frame leans toward the page instead of standing gray between them.
+    pub fn is_light(&self) -> bool {
+        self.edges >= LIGHT
+    }
+}
+
+/// The image file at `path` blurred and measured, or `None` when it does
+/// not decode.
+pub fn backdrop(path: &Path) -> Option<Backdrop> {
     let buffer = iced::advanced::graphics::image::load(&Handle::from_path(path)).ok()?;
     let (width, height) = (buffer.width(), buffer.height());
+    let edges = edge_brightness(buffer.as_raw(), width, height)?;
     let (pixels, w, h) = blurred(buffer.as_raw(), width, height)?;
-    Some(Handle::from_rgba(w, h, pixels))
+    Some(Backdrop {
+        image: Handle::from_rgba(w, h, pixels),
+        edges,
+    })
+}
+
+/// The average luminance, 0 to 1, of the top eighth and the bottom eighth
+/// of RGBA `pixels` (Rec. 709 weights on the stored values, a see-through
+/// pixel counted as it lies over black).
+pub fn edge_brightness(pixels: &[u8], width: u32, height: u32) -> Option<f32> {
+    if width == 0 || height == 0 || pixels.len() < (width * height * 4) as usize {
+        return None;
+    }
+    let (width, height) = (width as usize, height as usize);
+    let band = (height / 8).max(1);
+    let row = width * 4;
+    let top = &pixels[..band * row];
+    let bottom = &pixels[(height - band) * row..height * row];
+    let mut sum = 0.0f64;
+    for px in top
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .chain(bottom.as_chunks::<4>().0)
+    {
+        let luma =
+            0.2126 * f64::from(px[0]) + 0.7152 * f64::from(px[1]) + 0.0722 * f64::from(px[2]);
+        sum += luma * f64::from(px[3]) / 255.0;
+    }
+    Some((sum / (2 * band * width) as f64 / 255.0) as f32)
 }
 
 /// RGBA `pixels` of `width` × `height` shrunk so the shorter side is
@@ -145,6 +196,37 @@ mod tests {
         let seam = red(w / 2);
         assert!((64..192).contains(&seam), "seam {seam}");
         assert!(out.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
+    }
+
+    #[test]
+    fn the_edges_are_measured_not_the_middle() {
+        // 16 rows: white in the top and bottom two, black between.
+        let (w, h) = (8u32, 16u32);
+        let banded = |edge: u8, middle: u8| {
+            let mut pixels = Vec::new();
+            for y in 0..h {
+                let v = if y < 2 || y >= h - 2 { edge } else { middle };
+                for _ in 0..w {
+                    pixels.extend([v, v, v, 255]);
+                }
+            }
+            pixels
+        };
+        let light = edge_brightness(&banded(255, 0), w, h).unwrap();
+        assert!((light - 1.0).abs() < 1e-6, "{light}");
+        let dark = edge_brightness(&banded(0, 255), w, h).unwrap();
+        assert!(dark.abs() < 1e-6, "{dark}");
+        // Green weighs most; 0.6 is the line, and it counts as light.
+        let green = edge_brightness(&[0, 255, 0, 255].repeat(64), 8, 8).unwrap();
+        assert!((green - 0.7152).abs() < 1e-4, "{green}");
+        let image = Handle::from_rgba(1, 1, vec![0, 0, 0, 255]);
+        let at = |edges| Backdrop {
+            image: image.clone(),
+            edges,
+        };
+        assert!(at(0.6).is_light() && at(0.9).is_light());
+        assert!(!at(0.59).is_light());
+        assert!(edge_brightness(&[], 0, 0).is_none());
     }
 
     #[test]

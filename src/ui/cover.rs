@@ -87,11 +87,50 @@ pub fn in_poster_slot<'a, Message: 'a>(
 /// How bright a poster frame's backdrop is: its blurred copy drawn this
 /// faded over black.
 const BACKDROP_BRIGHTNESS: f32 = 0.55;
+/// The same for a light cover on the dark themes, so a white cover's
+/// frame is not a mid gray between the cover and the near-black page.
+const LIGHT_BACKDROP_BRIGHTNESS: f32 = 0.30;
+
+/// How a poster frame fades its blurred copy (canvas 2026-11-28): a
+/// light cover's frame leans toward the page, every other cover's is
+/// the same in every theme.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Fade {
+    /// 55 % over black: every cover that is not light, and any cover
+    /// until its edges are measured.
+    Dark,
+    /// 30 % over black: a light cover on the dark themes.
+    Dim,
+    /// 55 % over white: a light cover on Light.
+    Pale,
+}
+
+impl Fade {
+    /// The fade for a cover that is light at its edges or not
+    /// (`blur::Backdrop::is_light`), on Light or on a dark theme
+    /// (`Tokens::light`).
+    pub fn of(light_cover: bool, light_theme: bool) -> Self {
+        match (light_cover, light_theme) {
+            (false, _) => Fade::Dark,
+            (true, false) => Fade::Dim,
+            (true, true) => Fade::Pale,
+        }
+    }
+
+    /// The copy's opacity and the color under it.
+    fn parts(self) -> (f32, Color) {
+        match self {
+            Fade::Dark => (BACKDROP_BRIGHTNESS, Color::BLACK),
+            Fade::Dim => (LIGHT_BACKDROP_BRIGHTNESS, Color::BLACK),
+            Fade::Pale => (BACKDROP_BRIGHTNESS, Color::WHITE),
+        }
+    }
+}
 
 /// A square cover in a 2:3 tile among posters (option C of the album
 /// sketch, owner 2026-11-08): the square centered on `backdrop`, its
-/// blurred copy (`blur`), darkened and filling the tile, rounded by
-/// `radius`; until the copy is made, the image itself. The tile fills
+/// blurred copy (`blur`), faded by `fade` and filling the tile, rounded
+/// by `radius`; until the copy is made, the image itself. The tile fills
 /// the 2:3 slot it is given, `square` its middle two thirds. An album
 /// without its image is a plain 2:3 placeholder there instead. The tile
 /// is the cover here: with `lift` it casts the covers' shadow on Light,
@@ -99,14 +138,15 @@ const BACKDROP_BRIGHTNESS: f32 = 0.55;
 pub fn poster_frame<'a, Message: 'a>(
     square: impl Into<Element<'a, Message>>,
     backdrop: image::Handle,
+    fade: Fade,
     radius: f32,
     lift: bool,
 ) -> Element<'a, Message> {
-    let dark = Color::BLACK;
+    let (opacity, under) = fade.parts();
     let base = container(
         super::picture(backdrop)
             .border_radius(radius)
-            .opacity(BACKDROP_BRIGHTNESS),
+            .opacity(opacity),
     )
     .width(Fill)
     .height(Fill)
@@ -117,7 +157,7 @@ pub fn poster_frame<'a, Message: 'a>(
         } else {
             Shadow::default()
         };
-        container::background(dark)
+        container::background(under)
             .border(Border::default().rounded(radius))
             .shadow(shadow)
     });
@@ -623,6 +663,18 @@ pub fn upload_tile<'a, Message: Clone + 'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Canvas 2026-11-28: only a light cover's frame follows the theme.
+    #[test]
+    fn a_light_covers_frame_leans_toward_the_page() {
+        assert_eq!(Fade::of(false, false), Fade::Dark);
+        assert_eq!(Fade::of(false, true), Fade::Dark);
+        assert_eq!(Fade::of(true, false), Fade::Dim);
+        assert_eq!(Fade::of(true, true), Fade::Pale);
+        assert_eq!(Fade::Dark.parts(), (0.55, Color::BLACK));
+        assert_eq!(Fade::Dim.parts(), (0.30, Color::BLACK));
+        assert_eq!(Fade::Pale.parts(), (0.55, Color::WHITE));
+    }
 
     /// The placeholder's highlight is the mockup's radial gradient: 16 %
     /// white at the top edge a fifth of the way in, gone at 60 % of an

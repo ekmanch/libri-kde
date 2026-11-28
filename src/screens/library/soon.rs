@@ -1365,10 +1365,17 @@ fn tile<'a>(
     // placeholder, as a poster's: a flat color has no shape to keep.
     let shaped = square && !(frames_albums(&app.library) && image.is_none());
     let framed = shaped && frames_albums(&app.library);
+    // Until the blurred copy is made the image itself stands in, faded
+    // as a cover that is not light.
+    let made = framed
+        .then(|| image_url(app, row).and_then(|url| app.artwork.backdrop(url)))
+        .flatten();
+    let fade = ui::cover::Fade::of(
+        made.as_ref().is_some_and(|made| made.is_light()),
+        tokens.light,
+    );
     let backdrop = if framed {
-        image_url(app, row)
-            .and_then(|url| app.artwork.backdrop(url))
-            .or_else(|| image.clone())
+        made.map(|made| made.image).or_else(|| image.clone())
     } else {
         None
     };
@@ -1399,7 +1406,7 @@ fn tile<'a>(
         })
     };
     let cover = match backdrop {
-        Some(backdrop) => ringed(ui::cover::poster_frame(layers, backdrop, 8.0, lift)).into(),
+        Some(backdrop) => ringed(ui::cover::poster_frame(layers, backdrop, fade, 8.0, lift)).into(),
         None => ui::cover::in_poster_slot(ringed(layers.into()), shaped),
     };
     // "Date not set" and + Add do not fit side by side under a tile of
