@@ -3124,10 +3124,10 @@ impl App {
         screens::view(self)
     }
 
-    /// "Movies — Libri": the screen's name, then the app's.
+    /// "Libri — Movies": the app's name, then the screen's.
     pub fn title(&self) -> String {
         match screens::title(self) {
-            Some(name) => format!("{name} — Libri"),
+            Some(name) => format!("Libri — {name}"),
             None => "Libri".into(),
         }
     }
@@ -3870,15 +3870,15 @@ mod tests {
     #[test]
     fn the_window_title_names_the_screen() {
         let mut app = App::new(Screen::Library);
-        assert_eq!(app.title(), "Library — Libri");
+        assert_eq!(app.title(), "Libri — Library");
         let _ = app.update(Message::Library(library::Message::ShowType(Some(
             MediaType::Movies,
         ))));
-        assert_eq!(app.title(), "Movies — Libri");
+        assert_eq!(app.title(), "Libri — Movies");
         let _ = app.update(Message::Show(Screen::Splash));
         assert_eq!(app.title(), "Libri");
         let _ = app.update(Message::Show(Screen::Settings));
-        assert_eq!(app.title(), "Settings — Libri");
+        assert_eq!(app.title(), "Libri — Settings");
     }
 
     #[test]
@@ -3896,10 +3896,10 @@ mod tests {
         let _ = app.update(show(MediaType::Movies));
         let _ = app.update(Message::Modifiers(keyboard::Modifiers::CTRL));
         let _ = app.update(show(MediaType::Books));
-        assert_eq!(app.title(), "Movies + Books — Libri");
+        assert_eq!(app.title(), "Libri — Movies + Books");
         let _ = app.update(Message::Modifiers(keyboard::Modifiers::empty()));
         let _ = app.update(show(MediaType::Games));
-        assert_eq!(app.title(), "Games — Libri");
+        assert_eq!(app.title(), "Libri — Games");
     }
 
     #[test]

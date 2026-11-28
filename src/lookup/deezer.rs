@@ -100,14 +100,32 @@ impl Deezer {
         str_at(&item["artist"], "name").map(str::to_owned)
     }
 
+    /// An album's cover at `size`. Deezer leaves the cover fields of an
+    /// album that is not out yet empty while its art is there already,
+    /// under the image id (`md5_image`) the fields are made of; the URL is
+    /// then built as Deezer builds it.
+    fn cover(album: &Value, size: Size) -> Option<String> {
+        let (field, side) = match size {
+            Size::Medium => ("cover_medium", 250),
+            Size::Big => ("cover_big", 500),
+        };
+        if let Some(url) = str_at(album, field).filter(|url| !url.is_empty()) {
+            return Some(url.to_owned());
+        }
+        let image = str_at(album, "md5_image").filter(|id| !id.is_empty())?;
+        Some(format!(
+            "https://cdn-images.dzcdn.net/images/cover/{image}/{side}x{side}-000000-80-0-0.jpg"
+        ))
+    }
+
     fn album(item: &Value) -> Option<Match> {
         let id = int_at(item, "id")?;
         let title = str_at(item, "title")?;
         Some(Match {
             creator: Deezer::artist_name(item),
             kind: Some(EntryKind::Album),
-            cover_url: str_at(item, "cover_medium").map(str::to_owned),
-            large_cover_url: str_at(item, "cover_big").map(str::to_owned),
+            cover_url: Deezer::cover(item, Size::Medium),
+            large_cover_url: Deezer::cover(item, Size::Big),
             ..Match::new(MediaType::Music, title, format!("deezer:album:{id}"))
         })
     }
@@ -121,8 +139,8 @@ impl Deezer {
             kind: Some(EntryKind::Song),
             album: str_at(album, "title").map(str::to_owned),
             album_source: int_at(album, "id").map(|id| format!("deezer:album:{id}")),
-            cover_url: str_at(album, "cover_medium").map(str::to_owned),
-            large_cover_url: str_at(album, "cover_big").map(str::to_owned),
+            cover_url: Deezer::cover(album, Size::Medium),
+            large_cover_url: Deezer::cover(album, Size::Big),
             ..Match::new(MediaType::Music, title, format!("deezer:track:{id}"))
         })
     }
@@ -312,8 +330,8 @@ impl Deezer {
                     album: str_at(album, "title").map(str::to_owned),
                     album_source: Some(format!("deezer:album:{album_id}")),
                     released: Deezer::released(album),
-                    cover_url: str_at(album, "cover_medium").map(str::to_owned),
-                    large_cover_url: str_at(album, "cover_big").map(str::to_owned),
+                    cover_url: Deezer::cover(album, Size::Medium),
+                    large_cover_url: Deezer::cover(album, Size::Big),
                     ..Match::new(MediaType::Music, title, format!("deezer:track:{id}"))
                 });
             }
@@ -531,11 +549,11 @@ impl Source for Deezer {
             .filter_map(|g| str_at(g, "name"))
             .map(str::to_owned)
             .collect();
-        if let Some(cover) = str_at(&album, "cover_medium") {
-            full.cover_url = Some(cover.to_owned());
+        if let Some(cover) = Deezer::cover(&album, Size::Medium) {
+            full.cover_url = Some(cover);
         }
-        if let Some(cover) = str_at(&album, "cover_big") {
-            full.large_cover_url = Some(cover.to_owned());
+        if let Some(cover) = Deezer::cover(&album, Size::Big) {
+            full.large_cover_url = Some(cover);
         }
         Ok(full)
     }
@@ -543,7 +561,7 @@ impl Source for Deezer {
     fn cover_url(&self, source: &str, _media: MediaType) -> Reply<Option<String>> {
         Ok(self
             .album_of(source)?
-            .and_then(|album| str_at(&album, "cover_big").map(str::to_owned)))
+            .and_then(|album| Deezer::cover(&album, Size::Big)))
     }
 
     fn album_tracks(&self, album_source: &str) -> Reply<Vec<TrackInfo>> {
@@ -695,6 +713,14 @@ impl Deezer {
     }
 }
 
+/// The two sizes of an album cover the lookups keep (`cover_medium`,
+/// `cover_big`).
+#[derive(Clone, Copy)]
+enum Size {
+    Medium,
+    Big,
+}
+
 /// The album cover size the cover viewer asks for (Deezer's `cover_xl`).
 const VIEWER_COVER: u32 = 1000;
 
@@ -741,6 +767,19 @@ mod tests {
         assert_eq!(found.source, "deezer:album:302127");
         assert_eq!(found.kind, Some(EntryKind::Album));
         assert_eq!(found.cache_cover_url(), Some("b.jpg"));
+        // An album not out yet: no cover fields, the art under its id.
+        let coming: Value = serde_json::from_str(
+            r#"{"id": 7, "title": "Poison Pop", "cover": "", "cover_medium": null,
+                "cover_big": null, "md5_image": "08a9"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            Deezer::album(&coming).unwrap().cache_cover_url(),
+            Some("https://cdn-images.dzcdn.net/images/cover/08a9/500x500-000000-80-0-0.jpg")
+        );
+        let bare: Value =
+            serde_json::from_str(r#"{"id": 8, "title": "Bare", "md5_image": ""}"#).unwrap();
+        assert_eq!(Deezer::album(&bare).unwrap().cache_cover_url(), None);
         let track: Value = serde_json::from_str(
             r#"{"id": 1, "title": "Teardrop", "artist": {"name": "Massive Attack"},
                 "album": {"id": 302127, "title": "Mezzanine", "cover_medium": "m.jpg"}}"#,

@@ -45,7 +45,7 @@ Phase 1 builds the whole UI on fixture data, with nothing saved and no network. 
 
 ### 1a. Shell and shared pieces
 - [x] Window shell: sidebar on the left, content area with toolbar on the right (title and count for now; the toolbar's controls are 1b); the content pane's rounded corner as in the mockup
-- [x] Sidebar: Library with All and the six types and counts in their type colors; Plans with each plan's name, gray year, done count and progress bar, then "All plans"; TAGS with the six most used tags and "All tags"; the sync row at the bottom (dot and status text, fake states: `LIBRI_SYNC=expired`); the window title follows the screen ("Movies — Libri")
+- [x] Sidebar: Library with All and the six types and counts in their type colors; Plans with each plan's name, gray year, done count and progress bar, then "All plans"; TAGS with the six most used tags and "All tags"; the sync row at the bottom (dot and status text, fake states: `LIBRI_SYNC=expired`); the window title follows the screen ("Libri — Movies")
 - [x] Shared widgets: chip (filter, status, tag, removable, add), buttons (primary, outline, neutral, destructive = neutral fill with red text), search field with magnifier, popover (a small custom widget) and radio menu, modal dialog with scrim, collapsible tag group (header, count, "n selected"), section header in small gray caps
 - [x] Rating picker: tap → 1 to 10 grid, never a slider
 - [x] Theme and accent switching, live (state only, from the token sheet; the Settings UI is 1f)
@@ -328,7 +328,8 @@ Everything found along the way that no phase planned: improvements, canvas revis
 - [ ] Canvas: Pick a cover shows "Sharpest" in place of "The match's cover"; the app shows both lines when the match's cover is the sharpest. A series' viewer and its "Choose series cover…" are not drawn
 - [ ] `cargo test --lib` has ended with a SIGSEGV now and then since 2026-11-17 (once in twelve runs on 2026-11-21, every test passing on the next run and with `--test-threads=1`); find which test, starting from `coredumpctl`
 - [x] A title that is not out yet got its cover up to two weeks late: a miss stood fourteen days whatever the title, and upcoming titles get their art after they are announced (owner, 2026-11-28: Poison Pop and the untitled Jurassic World sequel in Coming soon, both still without art at Deezer and TMDB that day). A miss now stands a day while the title is not out yet or has no date (`artwork::miss_retry`). Done 2026-11-28 (DESIGN.md "Lookups and images").
-- [ ] Phone: the same rule in `ekmanch/library-app` (`ArtworkResolver.missRetry`, fourteen days for every miss): a day for a title not out yet.
+- [x] An album that is not out yet showed no cover while Deezer has its art (owner, 2026-11-28, Poison Pop): Deezer leaves `cover_medium` and `cover_big` empty until the release, with the art under the album's `md5_image`. The URL is now built from that id as Deezer builds it (`Deezer::cover`). Done 2026-11-28.
+- [x] Phone: both rules ported to `ekmanch/library-app` (`ArtworkResolver.missRetryUpcoming`, `DeezerSource._cover`). Done 2026-11-28.
 
 ### Artist photos
 
@@ -424,6 +425,7 @@ Artist photos from Apple Music, kept in the library repo (owner's decisions of 2
 - [x] Coming soon and plans: the same for a click on Library | Discover | All (and on a row of New in Discover) and on This plan | All: at once, no slide; the slide only for a side-scroll, Shift+wheel and Shift+← / Shift+→ (owner, 2026-11-14). Done 2026-11-14 (DESIGN.md "Coming soon", "The plan page's panel").
 - [ ] Canvas: the Library and Plans boards' notes do not say that a click on Library | Discover | All, Artists | Albums | Songs or This plan | All switches at once, the list sliding only on a side-scroll, Shift+wheel or Shift+← / Shift+→; the mockup's segments animate on a click too
 - [ ] Canvas: the Plans board does not say that This plan | All switch by side-scroll, Shift+wheel or Shift+← / Shift+→ with the list sliding, and Settings › Keyboard and mouse names those keys for Coming soon and Music only (the app says "Coming soon, Music and plans: previous list or tab")
+- [ ] Canvas: the title bars of the Library, Plans and Settings boards read "<screen> — Libri"; the app opens with its name, "Libri — <screen>" ("Libri — Movies", "Libri — Settings")
 - [ ] "+ Plan-only entry (not in library)" under "Add to this plan", as on the canvas: not built, and `library.json` has no place for an item without an entry, so it needs the phone's data model first
 - [ ] The details on a plan page scroll more often than in the library: the panel now starts under the banner and the header (some 400 px lower than the old full-height column), and the plan's When and note add to it. Give `details::fit` a shrink step for the This plan block, or have the canvas say what gives way
 
