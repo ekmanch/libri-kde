@@ -3028,11 +3028,8 @@ impl App {
             // Only there so the row is drawn again as the run counts on.
             Message::Discover(discover::Message::Tick) => {}
             Message::Discover(discover::Message::Done(outcome)) => {
-                if let Some(why) = &outcome.stopped {
-                    eprintln!(
-                        "libri: the daily check stopped ({why}); asked {}",
-                        outcome.sources.join(", ")
-                    );
+                if let Some(report) = outcome.report() {
+                    eprintln!("libri: {report}");
                 }
                 self.discover.finish(*outcome, Timestamp::now());
                 // Who is no longer active may have been learned.

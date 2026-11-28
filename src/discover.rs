@@ -229,9 +229,13 @@ pub struct Outcome {
     /// stopped or the window closed, so the day is not recorded and a
     /// later run goes on.
     pub complete: bool,
-    /// Why an incomplete run stopped, printed to stderr: "Open Library:
-    /// Offline: …", or "the window closed".
+    /// Why an incomplete run was cut short: "stopped", or "the window
+    /// closed". `None` for one that ran to its end.
     pub stopped: Option<String>,
+    /// The asks that got no answer, in the order they first failed: the
+    /// provider, what it was asked and its failure ("Wikidata, who is no
+    /// longer active: Other 502"), with the count when it failed again.
+    pub failures: Vec<String>,
     /// The record as the run left it; `None` when it asked nothing.
     pub record: Option<Record>,
 }
@@ -244,8 +248,34 @@ impl Outcome {
             sources: Vec::new(),
             complete: false,
             stopped: Some(why.into()),
+            failures: Vec::new(),
             record: None,
         }
+    }
+
+    /// What stderr is told of an incomplete run: why it stopped and the
+    /// providers asked. Several failures are a numbered list, with the
+    /// providers on the line under it.
+    pub fn report(&self) -> Option<String> {
+        if self.complete {
+            return None;
+        }
+        let asked = self.sources.join(", ");
+        Some(match (self.failures.as_slice(), &self.stopped) {
+            ([], why) => {
+                let why = why.as_deref().unwrap_or("no reason given");
+                format!("the daily check stopped ({why}); asked {asked}")
+            }
+            ([only], _) => format!("the daily check stopped ({only}); asked {asked}"),
+            (failures, _) => {
+                let mut lines = vec!["the daily check stopped:".to_owned()];
+                for (at, failure) in failures.iter().enumerate() {
+                    lines.push(format!("- failure {}: {failure}", at + 1));
+                }
+                lines.push(format!("asked: {asked}"));
+                lines.join("\n")
+            }
+        })
     }
 }
 
@@ -724,6 +754,7 @@ pub fn run_with(
             sources: previous.sources.clone(),
             complete: true,
             stopped: None,
+            failures: Vec::new(),
             record: None,
         };
     }
@@ -750,7 +781,8 @@ pub fn run_with(
         file,
         stores: Stores::at(file.and_then(Path::parent).map(Path::to_path_buf)),
         owners: BTreeSet::new(),
-        down: BTreeMap::new(),
+        down: BTreeSet::new(),
+        failures: Vec::new(),
         complete: true,
         all_complete: true,
         progress: &options.progress,
@@ -798,25 +830,31 @@ pub fn run_with(
         Some("stopped".to_owned())
     } else if cancelled {
         Some("the window closed".to_owned())
-    } else if complete {
-        None
-    } else if check.down.is_empty() {
-        Some("a provider had a server error".to_owned())
     } else {
-        let down: Vec<String> = check
-            .down
-            .iter()
-            .map(|(name, why)| format!("{name}: {why}"))
-            .collect();
-        Some(down.join(", "))
+        None
+    };
+    let failures = if complete {
+        Vec::new()
+    } else {
+        check.failures()
     };
     Outcome {
         items: check.record.items.clone(),
         sources: check.record.sources.clone(),
         complete,
         stopped: why,
+        failures,
         record: Some(check.record),
     }
+}
+
+/// An ask that got no answer: who was asked what, the first failure and
+/// how many there were.
+struct Failed {
+    source: String,
+    what: &'static str,
+    why: String,
+    times: usize,
 }
 
 /// A run in progress.
@@ -835,8 +873,10 @@ struct Check<'a> {
     /// Every follow still on, whether or not it was due.
     owners: BTreeSet<String>,
     /// The providers offline or refusing, left alone for the rest of the
-    /// run, with why.
-    down: BTreeMap<String, String>,
+    /// run.
+    down: BTreeSet<String>,
+    /// The asks that got no answer, in the order they first failed.
+    failures: Vec<Failed>,
     /// Whether the check under way has had every answer.
     complete: bool,
     all_complete: bool,
@@ -1019,18 +1059,51 @@ impl<'a> Check<'a> {
         self.save();
     }
 
-    /// Asks `reply` of `source`, lazily: a closed window or a provider
+    /// Notes that `source` gave no answer on `what`, which leaves the run
+    /// incomplete; the stop reason names each such ask once, with its
+    /// first failure and how often it failed.
+    fn failed(&mut self, source: &str, what: &'static str, failure: &lookup::Failure) {
+        self.complete = false;
+        let known = self
+            .failures
+            .iter_mut()
+            .find(|f| f.source == source && f.what == what);
+        match known {
+            Some(failed) => failed.times += 1,
+            None => self.failures.push(Failed {
+                source: source.to_owned(),
+                what,
+                why: failure.to_string(),
+                times: 1,
+            }),
+        }
+    }
+
+    /// Every ask that got no answer, worded for the report: "TMDB, a
+    /// show's seasons: Other 502 (3 times)".
+    fn failures(&self) -> Vec<String> {
+        self.failures
+            .iter()
+            .map(|f| match f.times {
+                1 => format!("{}, {}: {}", f.source, f.what, f.why),
+                times => format!("{}, {}: {} ({times} times)", f.source, f.what, f.why),
+            })
+            .collect()
+    }
+
+    /// Asks `reply` of `source` for `what`, lazily: a closed window or a provider
     /// already down sends nothing.
     fn ask<T>(
         &mut self,
         source: &dyn Source,
+        what: &'static str,
         reply: impl FnOnce() -> Reply<T>,
     ) -> Result<Asked<T>, Stopped> {
         if self.stopped() {
             return Err(Stopped);
         }
         let name = source.name().to_owned();
-        if self.down.contains_key(&name) {
+        if self.down.contains(&name) {
             self.complete = false;
             return Ok(Asked::NoAnswer);
         }
@@ -1046,12 +1119,12 @@ impl<'a> Check<'a> {
                     FailureKind::Offline | FailureKind::RateLimited
                 ) =>
             {
-                self.down.insert(name, failure.to_string());
-                self.complete = false;
+                self.failed(&name, what, &failure);
+                self.down.insert(name);
                 Asked::NoAnswer
             }
             Err(failure) if failure.is_transient() => {
-                self.complete = false;
+                self.failed(&name, what, &failure);
                 Asked::NoAnswer
             }
             Err(_) => Asked::Nothing,
@@ -1076,7 +1149,7 @@ impl<'a> Check<'a> {
                     entry.creator.as_deref(),
                 )
             };
-            if let Asked::Got(Some(found)) = self.ask(source, reply)? {
+            if let Asked::Got(Some(found)) = self.ask(source, "matching a title", reply)? {
                 return Ok(Some((source.name(), found.source)));
             }
         }
@@ -1115,7 +1188,7 @@ impl<'a> Check<'a> {
             let Some(source) = self.service.source_of(&id) else {
                 continue;
             };
-            let listed = match self.ask(source, || source.seasons(&id))? {
+            let listed = match self.ask(source, "a show's seasons", || source.seasons(&id))? {
                 Asked::Got(Some(listed)) => listed,
                 Asked::Got(None) | Asked::Nothing => {
                     self.answered(&owner, Vec::new());
@@ -1197,7 +1270,8 @@ impl<'a> Check<'a> {
         let Some(source) = self.service.source_of(&id) else {
             return Ok(stored.map(|series| (id, series)));
         };
-        let parts = match self.ask(source, || source.series_parts(&id, Some(name)))? {
+        let reply = || source.series_parts(&id, Some(name));
+        let parts = match self.ask(source, "a series' parts", reply)? {
             Asked::Got(Some(parts)) if !parts.parts.is_empty() => {
                 self.stores.write_series(&id, &parts, now, Some(name));
                 Some(parts)
@@ -1213,7 +1287,8 @@ impl<'a> Check<'a> {
             return Ok(None);
         };
         let languages = self.languages.clone();
-        match self.ask(source, || source.edition_release(source_id, &languages))? {
+        let reply = || source.edition_release(source_id, &languages);
+        match self.ask(source, "a book's editions", reply)? {
             Asked::Got(edition) => Ok(edition),
             _ => Ok(None),
         }
@@ -1300,7 +1375,8 @@ impl<'a> Check<'a> {
                 if asks_platform
                     && let Some(part_source) = &part.source
                     && let Some(games) = self.service.source_of(part_source)
-                    && let Asked::Got(Some(game)) = self.ask(games, || games.game(part_source))?
+                    && let Asked::Got(Some(game)) =
+                        self.ask(games, "a game's release", || games.game(part_source))?
                 {
                     released = game.released_for(self.settings.platform.as_deref());
                 }
@@ -1318,7 +1394,7 @@ impl<'a> Check<'a> {
                     (_, Some(description), _) => description,
                     (Some(part_source), None, Some(source)) => {
                         let probe = Match::new(media, part.title.clone(), part_source.clone());
-                        match self.ask(source, || source.details(&probe))? {
+                        match self.ask(source, "a part's details", || source.details(&probe))? {
                             Asked::Got(full) => full.description,
                             _ => String::new(),
                         }
@@ -1410,9 +1486,8 @@ impl<'a> Check<'a> {
                         }
                         Ok(None) => {}
                         Err(failure) => {
-                            eprintln!("Discover: who died: {failure}");
                             if failure.kind != FailureKind::NotConfigured {
-                                self.complete = false;
+                                self.failed("Wikidata", "who is no longer active", &failure);
                             }
                             break;
                         }
@@ -1517,7 +1592,7 @@ impl<'a> Check<'a> {
         if matches!(creator.kind, FollowKind::Directors | FollowKind::Actors) {
             for source in self.creator_sources(creator.kind) {
                 let reply = || source.find_creator(creator.kind, &creator.name);
-                match self.ask(source, reply)? {
+                match self.ask(source, "finding a creator", reply)? {
                     Asked::Got(Some(hit)) => {
                         found = Some(hit);
                         break;
@@ -1545,7 +1620,7 @@ impl<'a> Check<'a> {
             let mut found = None;
             for &source in &sources {
                 let reply = || source.find_creator(creator.kind, &creator.name);
-                match self.ask(source, reply)? {
+                match self.ask(source, "finding a creator", reply)? {
                     Asked::Got(Some(hit)) => {
                         found = Some(hit);
                         break;
@@ -1580,7 +1655,7 @@ impl<'a> Check<'a> {
             }
             let today = self.today;
             let reply = || source.creator_releases(&provider_id, creator.kind, today);
-            match self.ask(source, reply)? {
+            match self.ask(source, "a creator's new work", reply)? {
                 Asked::Got(found) => matches.extend(found.into_iter().map(|m| (source, m))),
                 Asked::Nothing => {}
                 Asked::NoAnswer => return Ok(()),
@@ -1618,7 +1693,7 @@ impl<'a> Check<'a> {
                 hit.released = hit.released_for(self.settings.platform.as_deref());
             } else if hit.media == MediaType::Movies {
                 let reply = || source.movie_date(&hit.source);
-                if let Asked::Got(Some(date)) = self.ask(source, reply)? {
+                if let Asked::Got(Some(date)) = self.ask(source, "a movie's date", reply)? {
                     hit.released = Some(date);
                 }
             }
@@ -1899,6 +1974,7 @@ mod tests {
             sources: Vec::new(),
             complete: true,
             stopped: None,
+            failures: Vec::new(),
             record: Some(record),
         };
         state.finish(complete, Timestamp::parse("2026-10-19T09:12:00Z").unwrap());
@@ -2230,7 +2306,34 @@ mod tests {
             None,
         );
         assert!(!stopped.complete);
-        assert!(stopped.stopped.unwrap().contains("Fake"));
+        let why = &stopped.failures[0];
+        assert!(why.starts_with("Fake, "), "{why}");
+        assert!(why.ends_with(": RateLimited: 429"), "{why}");
+        // Wikidata refusing too makes two failures: a list, with the
+        // providers asked under it.
+        counting.wikidata_limited.store(true, Ordering::Relaxed);
+        let both = run(
+            &service,
+            &library,
+            today(),
+            &settings,
+            &Record::default(),
+            None,
+        );
+        counting.wikidata_limited.store(false, Ordering::Relaxed);
+        let report = both.report().unwrap();
+        let lines: Vec<&str> = report.lines().collect();
+        assert_eq!(lines[0], "the daily check stopped:");
+        assert_eq!(lines.len(), both.failures.len() + 2, "{report}");
+        for (at, failure) in both.failures.iter().enumerate() {
+            assert_eq!(lines[at + 1], format!("- failure {}: {failure}", at + 1));
+        }
+        assert!(
+            both.failures
+                .iter()
+                .any(|f| f.starts_with("Wikidata, who is no longer active"))
+        );
+        assert_eq!(lines.last(), Some(&"asked: Fake"));
         let record = stopped.record.unwrap();
         assert_eq!(record.last_run, None);
         counting.limited.store(false, Ordering::Relaxed);
@@ -2269,6 +2372,14 @@ mod tests {
             None,
         );
         assert!(!refused.complete);
+        // The stop reason names who failed and on what.
+        // One batch each for the authors, the artists and the studios.
+        let failure = "Wikidata, who is no longer active: RateLimited: 429 (3 times)";
+        assert_eq!(refused.failures, [failure]);
+        assert_eq!(
+            refused.report(),
+            Some(format!("the daily check stopped ({failure}); asked Fake"))
+        );
         let record = refused.record.clone().unwrap();
         let status = &record.creators[davis];
         assert_eq!(status.inactive, None);
