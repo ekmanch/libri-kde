@@ -327,6 +327,8 @@ Everything found along the way that no phase planned: improvements, canvas revis
 - [ ] A `cover_from` that finds no image: the form still captions it "From another match" until Save removes it, and nothing says it is about to go
 - [ ] Canvas: Pick a cover shows "Sharpest" in place of "The match's cover"; the app shows both lines when the match's cover is the sharpest. A series' viewer and its "Choose series cover…" are not drawn
 - [ ] `cargo test --lib` has ended with a SIGSEGV now and then since 2026-11-17 (once in twelve runs on 2026-11-21, every test passing on the next run and with `--test-threads=1`); find which test, starting from `coredumpctl`
+- [x] A title that is not out yet got its cover up to two weeks late: a miss stood fourteen days whatever the title, and upcoming titles get their art after they are announced (owner, 2026-11-28: Poison Pop and the untitled Jurassic World sequel in Coming soon, both still without art at Deezer and TMDB that day). A miss now stands a day while the title is not out yet or has no date (`artwork::miss_retry`). Done 2026-11-28 (DESIGN.md "Lookups and images").
+- [ ] Phone: the same rule in `ekmanch/library-app` (`ArtworkResolver.missRetry`, fourteen days for every miss): a day for a title not out yet.
 
 ### Artist photos
 

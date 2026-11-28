@@ -11,7 +11,8 @@
 //! creator (a song by its album); the result goes into `artwork.json`
 //! under the cache folder keyed to the title, year, creator, album, source
 //! and `cover_from`, so an edit to any of those means a new lookup. Only a
-//! real answer of no cover is a miss, tried again after fourteen days; a
+//! real answer of no cover is a miss, tried again after fourteen days (a
+//! day while the title is not out yet, since its art comes later); a
 //! lookup that did not work out (offline, rate limited, not set up, a
 //! server error) is kept in memory only and asked again a little later.
 //! Image files live under `images/<sha1 of the url>.<format>`; a failed
@@ -52,6 +53,9 @@ const DOWNLOADS: usize = 4;
 const TRACK_LISTS_AT_ONCE: usize = 6;
 /// How long a miss stands before the cover is looked for again.
 const MISS_RETRY: i64 = 14 * 86_400;
+/// And for a title that is not out yet, or has no date: its art is often
+/// added between the announcement and the release.
+const MISS_RETRY_UPCOMING: i64 = 86_400;
 /// How long a lookup that did not work out waits before it is asked again
 /// in this session.
 const FAILURE_RETRY: Duration = Duration::from_secs(10 * 60);
@@ -800,7 +804,11 @@ impl Artwork {
                     self.want_image(&url);
                     return;
                 }
-                None if Timestamp::now().0 - record.resolved.0 < MISS_RETRY => return,
+                None if Timestamp::now().0 - record.resolved.0
+                    < miss_retry(entry, Timestamp::now().local_date()) =>
+                {
+                    return;
+                }
                 None => {}
             }
         }
@@ -1414,6 +1422,15 @@ pub fn resolve_cover(service: &Service, entry: &Entry) -> Reply<(Option<String>,
     resolve(service, entry).map(|found| (found.url, found.source))
 }
 
+/// How long a miss stands for `entry`: a day while it is not out yet (or
+/// not dated), fourteen days once it is.
+fn miss_retry(entry: &Entry, today: crate::model::Date) -> i64 {
+    match entry.first_released() {
+        Some(released) if released.is_released_on(today) => MISS_RETRY,
+        _ => MISS_RETRY_UPCOMING,
+    }
+}
+
 /// The entry's cover. A cover picked from another match (`cover_from`) is
 /// asked of that match's provider, and one that finds no image there
 /// falls back to the match's own cover (an anime's TMDB show without a
@@ -1997,6 +2014,40 @@ mod tests {
         assert_eq!(artwork.cover_url(&renamed), None);
         artwork.forget(&e.id);
         assert_eq!(artwork.cover_url(&e), None);
+    }
+
+    #[test]
+    fn a_miss_stands_a_day_for_a_title_not_out_yet_and_fourteen_for_one_that_is() {
+        let out = entry("movies/x-1999", "X", Some("tmdb:movie:1"));
+        let coming = Entry {
+            id: "movies/y".into(),
+            released: Some(crate::model::Released::parse("2999").unwrap()),
+            ..out.clone()
+        };
+        let undated = Entry {
+            id: "movies/z".into(),
+            released: None,
+            ..out.clone()
+        };
+        for (e, days, asked) in [
+            (&out, 2, false),
+            (&out, 15, true),
+            (&coming, 0, false),
+            (&coming, 2, true),
+            (&undated, 2, true),
+        ] {
+            let mut artwork = Artwork::at(None);
+            artwork.cover_resolved(e.id.clone(), Artwork::key_for(e), Ok(Found::default()));
+            let record = artwork.records.get_mut(&e.id).unwrap();
+            record.resolved = Timestamp(record.resolved.0 - days * 86_400 - 60);
+            artwork.want_cover(e);
+            assert_eq!(
+                !artwork.queue.is_empty(),
+                asked,
+                "{} after {days} days",
+                e.id
+            );
+        }
     }
 
     #[test]
