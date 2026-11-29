@@ -246,8 +246,8 @@ pub struct Tokens {
     /// its left.
     pub drawer: Color,
     pub drawer_shadow: Color,
-    /// The accent as this theme draws it. On Light it is for thin fills
-    /// alone: progress bars, toggles and focus outlines.
+    /// The accent as this theme draws it. On Light it is for focus
+    /// outlines alone; a progress bar takes a tint of it (`bar_fill`).
     pub accent: Color,
     /// Links and icons that stand out from the text ("See all", "Clear
     /// all", a lone check mark): the accent on the dark themes, a dark gray
@@ -579,10 +579,19 @@ pub fn mix_white(color: Color, amount: f32) -> Color {
 /// accent on the dark themes; on Light an accent tint, stronger than the
 /// buttons' (0.78), which disappears against the ring's gray track.
 pub fn ring_arc(tokens: &Tokens) -> Color {
+    bar_fill(tokens, tokens.accent)
+}
+
+/// The fill of a progress bar in `color` (the accent, or a seasonal
+/// plan's): the color itself on the dark themes; on Light the ring's
+/// tint of it (the canvas's `mixWhite(accent, 0.45)`, 2026-11-29), since
+/// the solid accent is far deeper than the tints around it and the
+/// buttons' tint (0.78) nearly disappears against the gray track.
+pub fn bar_fill(tokens: &Tokens, color: Color) -> Color {
     if tokens.light {
-        mix_white(tokens.accent, 0.45)
+        mix_white(color, 0.45)
     } else {
-        tokens.accent
+        color
     }
 }
 
@@ -739,6 +748,26 @@ mod tests {
     /// 3, on the content and the chrome of every theme, two-tone and flat,
     /// and the text on a main button, on a picked chip and on a selected
     /// sidebar row, and the check in a ticked box, reach 4.5.
+    /// A progress bar on Light is the ring's tint of the accent, not the
+    /// solid accent and not the buttons' paler tint; the dark themes keep
+    /// the solid accent.
+    #[test]
+    fn a_progress_bar_is_tinted_on_light_alone() {
+        let mauve = CATPPUCCIN[5];
+        assert_eq!(mauve.name, "Mauve");
+        for (accent, tinted) in [(mauve, 0xBE92F6), (PEACH, 0xFFBF9D)] {
+            let light = Tokens::new(Theme::Light, accent);
+            let fill = bar_fill(&light, light.accent);
+            assert_eq!(fill, hex(tinted), "{}", accent.name);
+            assert_eq!(fill, ring_arc(&light));
+            assert_ne!(fill, light.tint);
+            for theme in [Theme::Graphite, Theme::Charcoal, Theme::Mocha, Theme::Glass] {
+                let dark = Tokens::new(theme, accent);
+                assert_eq!(bar_fill(&dark, dark.accent), dark.accent);
+            }
+        }
+    }
+
     /// Light's own type colors and accents are fills, never text, so they
     /// are not checked. Glass is see-through, so its surfaces are checked
     /// over a mid gray, about what a blurred wallpaper averages; over white

@@ -232,7 +232,7 @@ pub fn progress<'a>(
     height: f32,
     tokens: &Tokens,
 ) -> Element<'a, AppMessage> {
-    let track = tokens.track;
+    let (track, accent) = (tokens.track, theme::bar_fill(tokens, accent));
     progress_bar(
         0.0..=plan.items.len().max(1) as f32,
         rules::done_count(plan) as f32,

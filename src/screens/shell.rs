@@ -221,6 +221,7 @@ fn sidebar<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, Message> {
         } else {
             (tokens.line, tokens.accent)
         };
+        let fill = theme::bar_fill(tokens, fill);
         let bar = progress_bar(0.0..=total.max(1) as f32, done as f32)
             .girth(4)
             .style(move |_| progress_bar::Style {

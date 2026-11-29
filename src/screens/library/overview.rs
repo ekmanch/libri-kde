@@ -597,7 +597,7 @@ pub(super) fn plan_card<'a>(active: &ActivePlan<'a>, tokens: &Tokens) -> Element
     ]
     .spacing(8)
     .align_y(iced::alignment::Vertical::Bottom);
-    let (line, accent) = (tokens.line, tokens.accent);
+    let (line, accent) = (tokens.line, theme::bar_fill(tokens, tokens.accent));
     let bar = progress_bar(0.0..=active.total.max(1) as f32, active.done as f32)
         .girth(5)
         .style(move |_| progress_bar::Style {

@@ -1206,7 +1206,7 @@ fn discover<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, AppMessage> {
     )];
     if on {
         let check = &app.discover;
-        let (track, accent) = (tokens.track, tokens.accent);
+        let (track, accent) = (tokens.track, theme::bar_fill(tokens, tokens.accent));
         let run = if check.running {
             AppMessage::Discover(crate::discover::Message::Stop)
         } else {

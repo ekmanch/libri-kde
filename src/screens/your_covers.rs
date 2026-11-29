@@ -285,7 +285,7 @@ pub fn group<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, AppMessage> {
 /// with Check again (`covers::backfill::Row`).
 fn photos_row<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, AppMessage> {
     let state = app.photos_row();
-    let (track, accent) = (tokens.track, tokens.accent);
+    let (track, accent) = (tokens.track, theme::bar_fill(tokens, tokens.accent));
     // The totals of a run that fetches nothing (not connected) have
     // nothing to check again.
     let can = app.photos_active() || app.photos.look.is_some();
