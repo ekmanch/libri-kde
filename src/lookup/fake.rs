@@ -446,6 +446,18 @@ const CATALOG: &[Row] = &[
         &["fantasy", "epic"],
         "fake:movie:hunt-for-gollum",
     ),
+    // A show named after the fixture's movie series, for Discover's
+    // search of a followed series in the other types (the phone's fake
+    // has it too).
+    other(
+        MediaType::Shows,
+        "The Lord of the Rings: The Northern Kingdom",
+        "",
+        "2027-02-01",
+        "A new series set in the north of Middle-earth, long before the Fellowship.",
+        &["fantasy", "epic"],
+        "fake:show:northern-kingdom",
+    ),
     other(
         MediaType::Anime,
         "Mushishi",

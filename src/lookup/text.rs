@@ -117,24 +117,43 @@ fn collapse_whitespace(text: &str) -> String {
 /// What `same_title` compares: the title lowercased, without punctuation,
 /// spaces or a leading "The". Two titles with the same key are the same.
 pub fn title_key(title: &str) -> String {
-    let mut key = String::with_capacity(title.len());
-    let mut space = false;
+    title_words(title).concat()
+}
+
+/// The words of `title_key`, one by one: "Blade Runner 2099" is "blade",
+/// "runner", "2099".
+pub fn title_words(title: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
     for c in title.chars().flat_map(char::to_lowercase) {
         if c == '\'' || c == '’' {
             continue;
         }
         if c.is_alphanumeric() {
-            if space && !key.is_empty() {
-                key.push(' ');
-            }
-            space = false;
-            key.push(c);
-        } else {
-            space = true;
+            word.push(c);
+        } else if !word.is_empty() {
+            words.push(std::mem::take(&mut word));
         }
     }
-    let key = key.strip_prefix("the ").unwrap_or(&key);
-    key.replace(' ', "")
+    if !word.is_empty() {
+        words.push(word);
+    }
+    if words.len() > 1 && words[0] == "the" {
+        words.remove(0);
+    }
+    words
+}
+
+/// Whether `title` is named after the series `name`: its words hold the
+/// name's words in a row, so "Blade Runner 2099" is of "Blade Runner" and
+/// "Dune: Prophecy" of "Dune", while "Duneland" and "Runner Blade" are of
+/// neither.
+pub fn names_series(title: &str, name: &str) -> bool {
+    let wanted = title_words(name);
+    !wanted.is_empty()
+        && title_words(title)
+            .windows(wanted.len())
+            .any(|words| words == wanted)
 }
 
 /// Whether two titles are the same once case, punctuation and a leading
@@ -827,6 +846,26 @@ pub fn streaming_tag(name: &str, streaming: &[String]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_title_names_a_series_by_whole_words_in_a_row() {
+        assert_eq!(
+            title_words("The Blade Runner 2099"),
+            ["blade", "runner", "2099"]
+        );
+        assert_eq!(title_key("Salem's Lot"), "salemslot");
+        assert_eq!(title_key("The"), "the");
+        assert!(names_series("Blade Runner 2099", "Blade Runner"));
+        assert!(names_series("Dune: Prophecy", "Dune"));
+        assert!(names_series(
+            "The Lord of the Rings: The Rings of Power",
+            "The Lord of the Rings"
+        ));
+        assert!(!names_series("Duneland", "Dune"));
+        assert!(!names_series("Runner Blade", "Blade Runner"));
+        assert!(!names_series("Blade of the Runner", "Blade Runner"));
+        assert!(!names_series("Anything", ""));
+    }
 
     #[test]
     fn html_becomes_plain_text() {

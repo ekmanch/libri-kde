@@ -89,6 +89,71 @@ impl Tmdb {
         })
     }
 
+    /// What one title is among a person's credits: its type and id.
+    fn credit_key(credit: &Value) -> (String, Option<i64>) {
+        (
+            str_at(credit, "media_type").unwrap_or_default().to_owned(),
+            int_at(credit, "id"),
+        )
+    }
+
+    /// How a crew job ranks for `media_type`, or `None` for one that does
+    /// not make a title the person's: directing and creating first, then
+    /// producing and writing (the phone's rule of 2026-11-29, after Blade
+    /// Runner 2099, which Ridley Scott produces and does not direct).
+    fn job_rank(media_type: &str, job: &str) -> Option<usize> {
+        const LEAD: [&str; 3] = ["Director", "Creator", "Showrunner"];
+        let more: &[&str] = match media_type {
+            "tv" => &["Executive Producer", "Producer", "Writer"],
+            "movie" => &["Writer", "Screenplay", "Producer"],
+            _ => &[],
+        };
+        LEAD.iter().chain(more).position(|known| *known == job)
+    }
+
+    /// "Executive producer" for the job "Executive Producer"; nothing for
+    /// directing or creating, which a followed director is taken to do.
+    pub fn credit_role(job: &str) -> Option<String> {
+        if matches!(job, "Director" | "Creator" | "Showrunner") {
+            return None;
+        }
+        let lower = job.to_lowercase();
+        let mut letters = lower.chars();
+        let first = letters.next()?;
+        Some(first.to_uppercase().chain(letters).collect())
+    }
+
+    /// The crew credits that count, one per title in the order first
+    /// listed, each with the role its row names: of a person's several
+    /// jobs on a title the best ranked one stands, so a movie someone
+    /// directed and produced is one they directed.
+    pub fn crew_credits<'j>(
+        crew: impl Iterator<Item = &'j Value>,
+    ) -> Vec<(&'j Value, Option<String>)> {
+        let mut best: Vec<(usize, &Value)> = Vec::new();
+        for credit in crew {
+            let key = Tmdb::credit_key(credit);
+            let Some(rank) = Tmdb::job_rank(&key.0, str_at(credit, "job").unwrap_or_default())
+            else {
+                continue;
+            };
+            match best
+                .iter_mut()
+                .find(|(_, known)| Tmdb::credit_key(known) == key)
+            {
+                Some(entry) if rank < entry.0 => *entry = (rank, credit),
+                Some(_) => {}
+                None => best.push((rank, credit)),
+            }
+        }
+        best.into_iter()
+            .map(|(_, credit)| {
+                let job = str_at(credit, "job").unwrap_or_default();
+                (credit, Tmdb::credit_role(job))
+            })
+            .collect()
+    }
+
     fn search_hits(&self, query: &str, media: MediaType) -> Reply<Vec<Match>> {
         let json = self.get(
             &format!("search/{}", Tmdb::kind(media)),
@@ -434,8 +499,9 @@ impl Source for Tmdb {
         }))
     }
 
-    /// A person's credits: the movies and shows they directed (or created)
-    /// or acted in; a company's movies from thirty days ago on.
+    /// A person's credits: the movies and shows they acted in, or directed,
+    /// created, produced or wrote (`crew_credits`); a company's movies from
+    /// thirty days ago on.
     fn creator_releases(
         &self,
         provider_id: &str,
@@ -463,31 +529,27 @@ impl Source for Tmdb {
             )));
         };
         let json = self.get(&format!("person/{id}/combined_credits"), &[])?;
-        let credits: Vec<&Value> = if kind == FollowKind::Actors {
-            objects_at(&json, "cast").collect()
-        } else {
-            objects_at(&json, "crew")
-                .filter(|c| {
-                    matches!(
-                        str_at(c, "job"),
-                        Some("Director" | "Creator" | "Showrunner")
-                    )
-                })
+        let credits: Vec<(&Value, Option<String>)> = if kind == FollowKind::Actors {
+            let mut seen = std::collections::BTreeSet::new();
+            objects_at(&json, "cast")
+                .filter(|c| seen.insert(Tmdb::credit_key(c)))
+                .map(|c| (c, None))
                 .collect()
+        } else {
+            Tmdb::crew_credits(objects_at(&json, "crew"))
         };
-        let mut seen = std::collections::BTreeSet::new();
         let mut found: Vec<Match> = credits
             .into_iter()
-            .filter(|c| {
-                seen.insert((
-                    str_at(c, "media_type").unwrap_or_default().to_owned(),
-                    int_at(c, "id"),
-                ))
-            })
-            .filter_map(|c| match str_at(c, "media_type") {
-                Some("movie") => Tmdb::hit(c, MediaType::Movies),
-                Some("tv") => Tmdb::hit(c, MediaType::Shows),
-                _ => None,
+            .filter_map(|(c, role)| {
+                let hit = match str_at(c, "media_type") {
+                    Some("movie") => Tmdb::hit(c, MediaType::Movies),
+                    Some("tv") => Tmdb::hit(c, MediaType::Shows),
+                    _ => None,
+                }?;
+                Some(Match {
+                    credit_role: role,
+                    ..hit
+                })
             })
             .filter(|m| {
                 // A movie stays a while, since its digital date comes
@@ -611,6 +673,42 @@ mod tests {
         assert_eq!(episodes[0].title.as_deref(), Some("Pilot"));
         assert_eq!(episodes[1].title, None, "TMDB's placeholder counts as none");
         assert_eq!(episodes[1].runtime, None);
+    }
+
+    #[test]
+    fn producing_and_writing_credits_count_and_directing_stands_first() {
+        let crew = serde_json::json!([
+            {"media_type": "tv", "id": 1, "job": "Executive Producer"},
+            {"media_type": "movie", "id": 2, "job": "Producer"},
+            {"media_type": "movie", "id": 2, "job": "Director"},
+            {"media_type": "movie", "id": 3, "job": "Screenplay"},
+            {"media_type": "tv", "id": 4, "job": "Screenplay"},
+            {"media_type": "movie", "id": 5, "job": "Executive Producer"},
+            {"media_type": "movie", "id": 6, "job": "Editor"},
+            {"media_type": "tv", "id": 2, "job": "Writer"},
+        ]);
+        let credits = Tmdb::crew_credits(crew.as_array().unwrap().iter());
+        let got: Vec<(&str, i64, Option<&str>)> = credits
+            .iter()
+            .map(|(c, role)| {
+                (
+                    str_at(c, "media_type").unwrap(),
+                    int_at(c, "id").unwrap(),
+                    role.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("tv", 1, Some("Executive producer")),
+                // Directed and produced: directed, with no role named.
+                ("movie", 2, None),
+                ("movie", 3, Some("Screenplay")),
+                // A show with the movie's id is another title.
+                ("tv", 2, Some("Writer")),
+            ]
+        );
     }
 
     #[test]

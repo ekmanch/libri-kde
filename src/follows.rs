@@ -77,7 +77,7 @@ impl Kind {
     pub fn what(self) -> &'static str {
         match self {
             Kind::Shows => "New seasons",
-            Kind::Series => "Next parts",
+            Kind::Series => "Next parts and related titles",
             Kind::Authors => "New books",
             Kind::Artists => "New albums",
             Kind::Directors | Kind::Actors => "New movies and shows",

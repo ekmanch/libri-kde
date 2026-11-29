@@ -1899,7 +1899,7 @@ pub fn preview<'a>(app: &'a App, found: &'a Found) -> Element<'a, AppMessage> {
         head,
         section(
             "Why it's here",
-            text(found.why.clone()).size(14).line_height(1.5).into()
+            text(found.why_lines()).size(14).line_height(1.5).into()
         )
     ]
     .spacing(16);

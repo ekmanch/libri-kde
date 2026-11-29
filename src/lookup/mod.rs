@@ -165,6 +165,10 @@ pub struct Match {
     /// on, the platforms named as the form names them. Empty when the
     /// lookup dates the game as a whole. Never stored.
     pub platform_releases: Vec<(String, Released)>,
+    /// What a followed person did on a title found through their credits,
+    /// when it is not directing or creating: "Executive producer". Never
+    /// stored on an entry.
+    pub credit_role: Option<String>,
 }
 
 impl Match {
@@ -197,6 +201,7 @@ impl Match {
             edition_year: None,
             searched_platform: None,
             platform_releases: Vec::new(),
+            credit_role: None,
         }
     }
 

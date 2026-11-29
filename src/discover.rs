@@ -1,8 +1,9 @@
 //! Discover: titles not in the library that the daily check finds for
 //! things that are (decided 2026-11-07; the phone's DESIGN.md 10c has the
 //! checks it follows): the next season of a show, the next part of a
-//! followed series (a part Done or In progress), and new work by the
-//! creators in the library. Each item carries its type, title, an
+//! followed series (a part Done or In progress), titles of other types
+//! named after such a series (the phone's franchise check, 2026-11-29), and
+//! new work by the creators in the library. Each item carries its type, title, an
 //! optional sub ("Season 3"), the creator, its release as precise as the
 //! provider has it, a "why" line, a description, the provider, the lookup
 //! id and the follow it was found for.
@@ -64,6 +65,9 @@ pub enum Kind {
     Part { series: String },
     /// New work by a creator in the library.
     Creator,
+    /// A title of another type named after a followed series: the show
+    /// Blade Runner 2099 for the Blade Runner movies.
+    Franchise { series: String },
 }
 
 /// A follow that found a title: "Stephen King · Author".
@@ -115,6 +119,10 @@ pub struct Found {
     /// the record keeps one item per follow, and the rows merge them.
     #[serde(skip)]
     pub reasons: Vec<Reason>,
+    /// The `why` of each other item the row merges, where it says
+    /// something else.
+    #[serde(skip)]
+    pub also: Vec<String>,
 }
 
 impl Found {
@@ -139,13 +147,38 @@ impl Found {
                 .library
                 .entry(show)
                 .is_none_or(|e| e.season_list().iter().any(|s| s.season == *number)),
-            Kind::Part { .. } | Kind::Creator => {
+            Kind::Part { .. } | Kind::Creator | Kind::Franchise { .. } => {
                 owned.sources.contains(self.source.as_str())
                     || owned
                         .titles
                         .contains(&(self.media, lookup::text::title_key(&self.title)))
             }
         }
+    }
+
+    /// Why the row is here, a line for each way it was found: "In the
+    /// Blade Runner series you follow · 2 in your library" over "Ridley
+    /// Scott is in your library · 3 titles · Executive producer".
+    pub fn why_lines(&self) -> String {
+        let mut lines = vec![self.why.as_str()];
+        lines.extend(self.also.iter().map(String::as_str));
+        lines.join("\n")
+    }
+
+    fn is_franchise(&self) -> bool {
+        matches!(self.kind, Kind::Franchise { .. })
+    }
+
+    /// Whether the record keeps the item on `today`: its release is still
+    /// ahead, or it is a show named after a followed series that started
+    /// within the last thirty days (the phone's rule of 2026-11-29: a
+    /// series is searched once a week, so a premiere would otherwise go
+    /// by unseen).
+    fn is_kept_on(&self, today: Date) -> bool {
+        self.released.is_none_or(|r| !r.is_released_on(today))
+            || (self.is_franchise()
+                && self.media == MediaType::Shows
+                && lookup::is_recent_or_ahead(self.released, today, FRANCHISE_WINDOW))
     }
 
     /// The follow this item was found for, with the name the record kept
@@ -157,7 +190,7 @@ impl Found {
         } else {
             match (&self.kind, kind) {
                 (Kind::Season { .. }, _) => self.title.clone(),
-                (Kind::Part { series }, _) => series.clone(),
+                (Kind::Part { series } | Kind::Franchise { series }, _) => series.clone(),
                 (Kind::Creator, Follow::Artists) => {
                     self.creator.clone().unwrap_or_else(|| id.to_owned())
                 }
@@ -173,7 +206,8 @@ impl Found {
 }
 
 /// The record's items as rows: one per key, in the order first found,
-/// with every follow that found it.
+/// with every follow that found it. A title named after a followed series
+/// leads its row, so the row says which series it is of.
 fn rows_of(items: &[Found]) -> Vec<Found> {
     let mut rows: Vec<Found> = Vec::new();
     let mut at: BTreeMap<&str, usize> = BTreeMap::new();
@@ -182,10 +216,21 @@ fn rows_of(items: &[Found]) -> Vec<Found> {
             rows.push(item.clone());
             rows.len() - 1
         });
+        let row = &mut rows[index];
+        if item.is_franchise() && !row.is_franchise() {
+            let mut lead = item.clone();
+            lead.reasons = std::mem::take(&mut row.reasons);
+            lead.also = std::mem::take(&mut row.also);
+            lead.also.insert(0, std::mem::take(&mut row.why));
+            lead.found = lead.found.min(row.found);
+            *row = lead;
+        } else if item.why != row.why && !row.also.contains(&item.why) {
+            row.also.push(item.why.clone());
+        }
         if let Some(reason) = item.reason()
-            && !rows[index].reasons.contains(&reason)
+            && !row.reasons.contains(&reason)
         {
-            rows[index].reasons.push(reason);
+            row.reasons.push(reason);
         }
     }
     rows
@@ -319,6 +364,54 @@ const EDITION_WINDOW: i64 = 365;
 /// how old one with a part still to come.
 const SERIES_REFRESH: i64 = 7 * 86_400;
 const SERIES_UPCOMING_REFRESH: i64 = 86_400;
+/// The types a series' name is searched in, its own left out.
+const FRANCHISE_TYPES: [MediaType; 4] = [
+    MediaType::Movies,
+    MediaType::Shows,
+    MediaType::Games,
+    MediaType::Books,
+];
+/// How many of a search's hits are read.
+const FRANCHISE_HITS: usize = 20;
+/// The shortest series name that is searched, in letters and digits.
+const FRANCHISE_SHORTEST: usize = 4;
+/// How many days after its start a show named after a series is listed.
+const FRANCHISE_WINDOW: i64 = 30;
+
+/// Whether a series named `name` is searched for titles of other types:
+/// its name, as a title is compared, has at least four letters and is not
+/// one everyday word, which half the titles of a catalog would hold ("It",
+/// "Up", "Cars", "Home").
+pub fn is_searched(name: &str) -> bool {
+    let words = lookup::text::title_words(&Series::display_name(name));
+    let letters: usize = words.iter().map(|w| w.chars().count()).sum();
+    letters >= FRANCHISE_SHORTEST && (words.len() > 1 || !COMMON_WORDS.contains(&words[0].as_str()))
+}
+
+/// Everyday words a series can be named with on their own, which a search
+/// finds in the titles of things that have nothing to do with it; the
+/// phone's list (`franchise_check.dart`), in order. A name of several
+/// words, or a word that is not here ("Dune", "Alien", "Halo"), is
+/// searched.
+#[rustfmt::skip]
+const COMMON_WORDS: &[&str] = &[
+    "after", "alone", "angel", "angels", "away", "baby", "back", "beast", "before", "best", "big",
+    "black", "blood", "blue", "body", "bones", "book", "born", "boys", "brother", "brothers",
+    "cars", "child", "children", "city", "cold", "crash", "dark", "day", "days", "dead", "death",
+    "doctor", "down", "dream", "dreams", "earth", "empire", "end", "evil", "eyes", "face", "fall",
+    "family", "fear", "fire", "first", "five", "four", "free", "friends", "frozen", "game", "games",
+    "ghost", "ghosts", "girl", "girls", "gold", "gone", "good", "great", "green", "hard", "heart",
+    "heat", "hero", "heroes", "high", "home", "hope", "house", "hunter", "hunters", "inside",
+    "island", "king", "kings", "land", "last", "legend", "legends", "life", "light", "little",
+    "lost", "love", "magic", "monster", "monsters", "moon", "mother", "night", "nights", "nine",
+    "nothing", "ocean", "once", "only", "origin", "origins", "over", "paradise", "planet", "power",
+    "queen", "rain", "rise", "river", "road", "room", "saga", "school", "secret", "secrets",
+    "seven", "shadow", "shadows", "ship", "silence", "sister", "sisters", "snow", "soul", "souls",
+    "speed", "star", "stars", "stone", "storm", "story", "summer", "taken", "them", "they", "this",
+    "three", "time", "together", "town", "twins", "under", "undead", "universe", "want", "water",
+    "white", "wild", "wind", "winter", "wish", "witch", "wolf", "wolves", "woman", "women", "world",
+    "year", "years", "young", "zero",
+];
 
 /// Set when the window closes: a run under way stops before its next
 /// request, so the exit never waits for the rest of the check (tokio
@@ -400,7 +493,7 @@ pub struct Record {
     /// The last day every check finished, so the shares of the days since
     /// are caught up.
     pub last_run: Option<Date>,
-    /// The day each of the three checks last finished.
+    /// The day each of the four checks last finished.
     pub done: BTreeMap<String, Date>,
     /// What was asked today, so a run after an unfinished one goes on from
     /// there.
@@ -791,6 +884,7 @@ pub fn run_with(
     options.progress.total.store(total, Ordering::Relaxed);
     let stopped = check.stage("seasons", Check::seasons);
     let stopped = stopped.and_then(|()| check.stage("series", Check::series));
+    let stopped = stopped.and_then(|()| check.stage("franchises", Check::franchises));
     let stopped = stopped.and_then(|()| check.stage("creators", Check::creators));
     let cancelled = stopped.is_err();
     // What was found for what is no longer followed goes, and what is out.
@@ -801,16 +895,18 @@ pub fn run_with(
             .items
             .retain(|item| item.owner.is_empty() || owners.contains(&item.owner));
     }
-    check
-        .record
-        .items
-        .retain(|item| !item.released.is_some_and(|r| r.is_released_on(today)));
-    // One item per follow and title: the rows merge the follows.
+    check.record.items.retain(|item| item.is_kept_on(today));
+    // One item per follow and title: the rows merge the follows. A part
+    // of a series is not also a title named after it.
     let mut seen = BTreeSet::new();
     check
         .record
         .items
-        .retain(|item| seen.insert((item.owner.clone(), item.key.clone())));
+        .retain(|item| item.is_franchise() || seen.insert((item.owner.clone(), item.key.clone())));
+    check
+        .record
+        .items
+        .retain(|item| !item.is_franchise() || seen.insert((item.owner.clone(), item.key.clone())));
     // "3 new": the titles not recorded before, added up over a day's runs.
     let before: BTreeSet<&str> = previous.items.iter().map(|i| i.key.as_str()).collect();
     let now: BTreeSet<&str> = check.record.items.iter().map(|i| i.key.as_str()).collect();
@@ -970,11 +1066,29 @@ impl<'a> Check<'a> {
         let owner = follows::key_of(Follow::Series, key);
         let dated = self.record.items.iter().any(|item| {
             item.owner == owner
+                && !item.is_franchise()
                 && item
                     .released
                     .is_some_and(|r| r.day.is_some() || r.month.is_some())
         });
         (dated || self.in_share(key)) && self.fresh(&owner)
+    }
+
+    /// Whether a series is searched for titles of other types in this
+    /// run: daily with a dated one recorded, else in its share.
+    fn franchise_due(&self, group: &follows::SeriesGroup) -> bool {
+        if !is_searched(&group.name) {
+            return false;
+        }
+        let owner = follows::key_of(Follow::Series, &group.key);
+        let dated = self.record.items.iter().any(|item| {
+            item.owner == owner
+                && item.is_franchise()
+                && item
+                    .released
+                    .is_some_and(|r| r.day.is_some() || r.month.is_some())
+        });
+        (dated || self.in_share(&group.key)) && self.fresh(&franchise_key(&owner))
     }
 
     /// The creators of every kind: those followed, and the rest.
@@ -1011,6 +1125,10 @@ impl<'a> Check<'a> {
             let groups = self.series_followed();
             total += groups.iter().filter(|g| self.series_due(&g.key)).count();
         }
+        if self.asks("franchises") {
+            let groups = self.series_followed();
+            total += groups.iter().filter(|g| self.franchise_due(g)).count();
+        }
         if self.asks("creators") {
             let (followed, others) = self.creators_split();
             total += followed.iter().filter(|c| self.creator_due(c)).count();
@@ -1019,7 +1137,7 @@ impl<'a> Check<'a> {
         total
     }
 
-    /// Runs one of the three checks. It registers its follows even on a
+    /// Runs one of the four checks. It registers its follows even on a
     /// day it is already done, so what it found is kept.
     fn stage(
         &mut self,
@@ -1053,9 +1171,22 @@ impl<'a> Check<'a> {
     /// What `owner` has now; the record is written, so a close loses
     /// nothing asked so far.
     fn answered(&mut self, owner: &str, items: Vec<Found>) {
-        self.record.items.retain(|item| item.owner != owner);
+        self.record
+            .items
+            .retain(|item| item.owner != owner || item.is_franchise());
         self.record.items.extend(items);
         self.record.asked.insert(owner.to_owned());
+        self.save();
+    }
+
+    /// The titles named after the series `owner` now, which its parts
+    /// stay beside.
+    fn answered_franchise(&mut self, owner: &str, items: Vec<Found>) {
+        self.record
+            .items
+            .retain(|item| item.owner != owner || !item.is_franchise());
+        self.record.items.extend(items);
+        self.record.asked.insert(franchise_key(owner));
         self.save();
     }
 
@@ -1231,6 +1362,7 @@ impl<'a> Check<'a> {
                         number: season.season,
                     },
                     reasons: Vec::new(),
+                    also: Vec::new(),
                 });
             }
             self.answered(&owner, items);
@@ -1420,9 +1552,141 @@ impl<'a> Check<'a> {
                         series: display.clone(),
                     },
                     reasons: Vec::new(),
+                    also: Vec::new(),
                 });
             }
             self.answered(&owner, items);
+        }
+        Ok(())
+    }
+
+    /// Titles of other types named after a followed series (the phone's
+    /// franchise check, its DESIGN.md 10c of 2026-11-29): a series' parts
+    /// come from the lookup of its own type, and a TMDB collection holds
+    /// movies only, so the show Blade Runner 2099 never came up for the
+    /// Blade Runner movies. Every followed series whose name is worth
+    /// searching (`is_searched`) is searched by name in the other types,
+    /// daily with a dated title recorded, else in its share. A hit is kept
+    /// when its title holds the name as whole words, it is still ahead (a
+    /// show also for thirty days after its start), and it is not a part of
+    /// the series or in the library. A book needs an edition in the
+    /// languages read.
+    fn franchises(&mut self, ask: bool) -> Result<(), Stopped> {
+        let library = self.library;
+        let owned: HashSet<&str> = library
+            .entries
+            .iter()
+            .filter_map(|e| e.source.as_deref())
+            .collect();
+        'series: for group in self.series_followed() {
+            if !ask || !self.franchise_due(&group) {
+                continue;
+            }
+            let owner = follows::key_of(Follow::Series, &group.key);
+            self.progress.tick();
+            let display = Series::display_name(&group.name);
+            let in_library = group.parts.len();
+            // What the series is known to hold, from the list the series
+            // check stored: never asked for here.
+            let lead = group
+                .parts
+                .iter()
+                .copied()
+                .find(|p| p.source.is_some())
+                .unwrap_or(group.parts[0]);
+            let listed: HashSet<String> = self
+                .stores
+                .read_series(lead.source.as_deref().unwrap_or_default())
+                .map(|stored| stored.series.parts)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|part| part.source)
+                .collect();
+            let mut items: Vec<Found> = Vec::new();
+            for media in FRANCHISE_TYPES {
+                if media == group.media {
+                    continue;
+                }
+                // A show is listed for thirty days after its start.
+                let window = if media == MediaType::Shows {
+                    FRANCHISE_WINDOW
+                } else {
+                    -1
+                };
+                let sources: Vec<&dyn Source> = self.service.sources_for(media);
+                for source in sources {
+                    let reply = || source.search(&display, media, FRANCHISE_HITS);
+                    let hits = match self.ask(source, "titles named after a series", reply)? {
+                        Asked::Got(hits) => hits,
+                        Asked::Nothing => continue,
+                        // The series stays as it was recorded.
+                        Asked::NoAnswer => continue 'series,
+                    };
+                    if let Some(failure) = &hits.failure {
+                        // Books ask two providers: what answered counts,
+                        // and the day runs again for the one that did not.
+                        self.failed(source.name(), "titles named after a series", failure);
+                    }
+                    for mut hit in hits.matches {
+                        if hit.media != media
+                            || !lookup::text::names_series(&hit.title, &display)
+                            || owned.contains(hit.source.as_str())
+                            || listed.contains(&hit.source)
+                            || items.iter().any(|item| item.key == hit.source)
+                            || !lookup::is_recent_or_ahead(hit.released, self.today, window)
+                        {
+                            continue;
+                        }
+                        if media == MediaType::Books && !self.languages.is_empty() {
+                            if let Some(edition) = self.edition(&hit.source)? {
+                                if !edition.in_languages {
+                                    continue;
+                                }
+                                if edition.released.is_some() {
+                                    hit.released = edition.released;
+                                }
+                            }
+                        } else if media == MediaType::Games {
+                            hit.released = hit.released_for(self.settings.platform.as_deref());
+                        } else if media == MediaType::Movies {
+                            let reply = || source.movie_date(&hit.source);
+                            if let Asked::Got(Some(date)) =
+                                self.ask(source, "a movie's date", reply)?
+                            {
+                                hit.released = Some(date);
+                            }
+                        }
+                        if !lookup::is_recent_or_ahead(hit.released, self.today, window) {
+                            continue;
+                        }
+                        items.push(Found {
+                            media,
+                            title: hit.title.clone(),
+                            sub: None,
+                            creator: hit.creator.clone(),
+                            released: hit.released,
+                            why: format!(
+                                "In the {} series you follow · {in_library} in your library",
+                                display.strip_prefix("The ").unwrap_or(&display)
+                            ),
+                            description: hit.description.clone(),
+                            found: self.first_found(&hit.source),
+                            owner: owner.clone(),
+                            owner_name: display.clone(),
+                            source: hit.source.clone(),
+                            key: hit.source.clone(),
+                            provider: source.name().to_owned(),
+                            cover_url: hit.cover_url.clone(),
+                            kind: Kind::Franchise {
+                                series: display.clone(),
+                            },
+                            reasons: Vec::new(),
+                            also: Vec::new(),
+                        });
+                    }
+                }
+            }
+            self.answered_franchise(&owner, items);
         }
         Ok(())
     }
@@ -1714,7 +1978,10 @@ impl<'a> Check<'a> {
                 sub: None,
                 creator: hit.creator.clone().or_else(|| Some(creator.name.clone())),
                 released: hit.released,
-                why: format!("{} is in your library · {noun}", creator.name),
+                why: match &hit.credit_role {
+                    Some(role) => format!("{} is in your library · {noun} · {role}", creator.name),
+                    None => format!("{} is in your library · {noun}", creator.name),
+                },
                 description: hit.description.clone(),
                 found: self.first_found(&found_key),
                 owner: key.clone(),
@@ -1725,11 +1992,18 @@ impl<'a> Check<'a> {
                 cover_url: hit.cover_url.clone(),
                 kind: Kind::Creator,
                 reasons: Vec::new(),
+                also: Vec::new(),
             });
         }
         self.answered(&key, items);
         Ok(())
     }
+}
+
+/// What the search for titles named after the series `owner` is recorded
+/// under for the day, apart from the ask for its parts.
+fn franchise_key(owner: &str) -> String {
+    format!("franchise/{owner}")
 }
 
 /// What a status-only ask of the creator `key` is recorded under for the
@@ -2092,6 +2366,9 @@ mod tests {
         asked: Mutex<Vec<String>>,
         limited: AtomicBool,
         wikidata_limited: AtomicBool,
+        /// Clint Eastwood is an executive producer of the show the fake
+        /// names after The Lord of the Rings.
+        produced: AtomicBool,
     }
 
     impl Counting {
@@ -2126,6 +2403,7 @@ mod tests {
             true
         }
         fn search(&self, query: &str, media: MediaType, limit: usize) -> Reply<lookup::Hits> {
+            self.note(format!("search {query} in {}", media.key()))?;
             Fake.search(query, media, limit)
         }
         fn match_title(
@@ -2166,7 +2444,15 @@ mod tests {
             today: Date,
         ) -> Reply<Vec<Match>> {
             self.note(format!("releases {provider_id}"))?;
-            Fake.creator_releases(provider_id, kind, today)
+            let mut found = Fake.creator_releases(provider_id, kind, today)?;
+            if self.produced.load(Ordering::Relaxed) && provider_id.ends_with(":Clint Eastwood") {
+                let show = Fake.search("Northern Kingdom", MediaType::Shows, 1)?;
+                found.extend(show.matches.into_iter().map(|hit| Match {
+                    credit_role: Some("Executive producer".to_owned()),
+                    ..hit
+                }));
+            }
+            Ok(found)
         }
         fn inactive_of(
             &self,
@@ -2198,6 +2484,187 @@ mod tests {
             "followed": {"actors": ["tom-cruise"]},
             "not_interested": ["x"]
         }}"#;
+
+    const KINGDOM: &str = "fake:show:northern-kingdom";
+
+    #[test]
+    fn a_show_named_after_a_followed_movie_series_is_found() {
+        let library = library();
+        let outcome = fake_run(&library);
+        let found: Vec<&Found> = outcome.items.iter().filter(|i| i.key == KINGDOM).collect();
+        let [show] = found.as_slice() else {
+            panic!("one item: {found:?}");
+        };
+        assert_eq!(show.media, MediaType::Shows);
+        assert_eq!(
+            show.kind,
+            Kind::Franchise {
+                series: "The Lord of the Rings".into()
+            }
+        );
+        assert_eq!(
+            show.why,
+            "In the Lord of the Rings series you follow · 2 in your library"
+        );
+        assert_eq!(show.owner, "series/movies/lordoftherings");
+        // The series' next part is still found beside it, and is not
+        // listed a second time as a title named after the series.
+        let gollum = outcome
+            .items
+            .iter()
+            .filter(|i| i.key == "fake:movie:hunt-for-gollum")
+            .count();
+        assert_eq!(gollum, 1);
+        // The record reads back with the kind, and a second run keeps one.
+        let json = Record {
+            items: outcome.items.clone(),
+            ..Record::default()
+        }
+        .to_json();
+        let record = Record::from_json(&json).unwrap();
+        assert_eq!(record.items, outcome.items);
+        let again = run(
+            &Service::fake(),
+            &library,
+            today(),
+            &Settings::default(),
+            &record,
+            None,
+        );
+        assert_eq!(again.items.iter().filter(|i| i.key == KINGDOM).count(), 1);
+        // Unfollowing the series takes the show away with its parts.
+        let mut state = State::default();
+        state.finish(outcome, Timestamp::parse("2026-10-19T09:12:00Z").unwrap());
+        let mut settings = Settings::default();
+        assert!(
+            state
+                .visible(&library, &settings)
+                .iter()
+                .any(|i| i.key == KINGDOM)
+        );
+        unfollow(&mut settings, Follow::Series, "movies/lordoftherings");
+        assert!(
+            !state
+                .visible(&library, &settings)
+                .iter()
+                .any(|i| i.key == KINGDOM)
+        );
+    }
+
+    #[test]
+    fn a_show_found_for_its_series_and_its_producer_is_one_row_with_both_reasons() {
+        let (counting, service) = counting();
+        counting.produced.store(true, Ordering::Relaxed);
+        let library = library();
+        let outcome = run(
+            &service,
+            &library,
+            today(),
+            &Settings::default(),
+            &Record::default(),
+            None,
+        );
+        assert!(outcome.complete);
+        let found: Vec<&Found> = outcome.items.iter().filter(|i| i.key == KINGDOM).collect();
+        assert_eq!(found.len(), 2, "one item per follow: {found:?}");
+        // Whichever was recorded first, the series leads the row.
+        for items in [outcome.items.clone(), {
+            let mut turned = outcome.items.clone();
+            turned.reverse();
+            turned
+        }] {
+            let rows = rows_of(&items);
+            let rows: Vec<&Found> = rows.iter().filter(|i| i.key == KINGDOM).collect();
+            let [row] = rows.as_slice() else {
+                panic!("one row: {rows:?}");
+            };
+            assert!(row.is_franchise());
+            assert_eq!(
+                row.why_lines(),
+                "In the Lord of the Rings series you follow · 2 in your library\n\
+                 Clint Eastwood is in your library · 1 title · Executive producer"
+            );
+            let mut kinds: Vec<Follow> = row.reasons.iter().map(|r| r.kind).collect();
+            kinds.sort();
+            assert_eq!(kinds, [Follow::Series, Follow::Directors]);
+        }
+    }
+
+    #[test]
+    fn a_series_with_a_short_or_everyday_name_is_not_searched() {
+        for name in ["It", "Up", "Saw", "Cars", "Home", "The Game", "X"] {
+            assert!(!is_searched(name), "{name}");
+        }
+        for name in [
+            "Dune",
+            "Halo",
+            "Blade Runner",
+            "The Lord of the Rings",
+            "Star Wars",
+        ] {
+            assert!(is_searched(name), "{name}");
+        }
+        let (counting, service) = counting();
+        let mut library = library();
+        for entry in &mut library.entries {
+            if let Some(series) = &mut entry.series
+                && series.name == "The Lord of the Rings"
+            {
+                series.name = "It".into();
+            }
+        }
+        let outcome = run(
+            &service,
+            &library,
+            today(),
+            &Settings::default(),
+            &Record::default(),
+            None,
+        );
+        assert!(outcome.complete);
+        assert_eq!(counting.count("search It in "), 0);
+        // Berserk, a book series, is searched in the other three types.
+        let asked = counting.asked.lock().unwrap().clone();
+        let berserk: Vec<&String> = asked
+            .iter()
+            .filter(|a| a.starts_with("search Berserk in "))
+            .collect();
+        assert_eq!(
+            berserk,
+            [
+                "search Berserk in movies",
+                "search Berserk in shows",
+                "search Berserk in games"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_show_named_after_a_series_stays_thirty_days_after_its_start() {
+        let library = library();
+        let on = |day: &str, previous: &Record| {
+            let outcome = run(
+                &Service::fake(),
+                &library,
+                Date::parse(day).unwrap(),
+                &Settings::default(),
+                previous,
+                None,
+            );
+            outcome.record.unwrap()
+        };
+        // Found four days after it started, by a first run.
+        let late = on("2027-02-05", &Record::default());
+        assert!(late.items.iter().any(|i| i.key == KINGDOM));
+        // Kept until thirty days are over, then dropped.
+        let kept = on("2027-03-03", &late);
+        assert!(kept.items.iter().any(|i| i.key == KINGDOM));
+        let gone = on("2027-03-04", &kept);
+        assert!(!gone.items.iter().any(|i| i.key == KINGDOM));
+        // A first run that late does not list it at all.
+        let never = on("2027-03-04", &Record::default());
+        assert!(!never.items.iter().any(|i| i.key == KINGDOM));
+    }
 
     #[test]
     fn what_is_unfollowed_is_never_asked_and_its_rows_go() {
