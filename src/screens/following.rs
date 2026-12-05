@@ -98,7 +98,7 @@ pub fn update(app: &mut App, message: Message) -> Task<AppMessage> {
                 on,
                 default_on: kind.default_on(),
             };
-            let summary = shared::summary(&edit, None);
+            let summary = shared::summary(&edit, None, &app.shared.settings);
             app.change_shared(edit, summary);
         }
     }
@@ -119,7 +119,7 @@ pub fn set(app: &mut App, kind: Kind, id: &str, on: bool) {
         on,
         default_on,
     };
-    let summary = shared::summary(&edit, name.as_deref());
+    let summary = shared::summary(&edit, name.as_deref(), &app.shared.settings);
     app.change_shared(edit, summary);
 }
 

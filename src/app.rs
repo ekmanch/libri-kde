@@ -3012,14 +3012,14 @@ impl App {
             Message::Library(library::Message::HideFound(key)) => {
                 let title = self.discover.item(&key).map(discover::Found::full_title);
                 let edit = shared::Edit::Hide(key.clone());
-                let summary = shared::summary(&edit, title.as_deref());
+                let summary = shared::summary(&edit, title.as_deref(), &self.shared.settings);
                 self.change_shared(edit, summary);
                 self.library.update(library::Message::HideFound(key));
             }
             Message::Library(library::Message::RestoreFound(key)) => {
                 let title = self.discover.item(&key).map(discover::Found::full_title);
                 let edit = shared::Edit::Restore(key);
-                let summary = shared::summary(&edit, title.as_deref());
+                let summary = shared::summary(&edit, title.as_deref(), &self.shared.settings);
                 self.change_shared(edit, summary);
             }
             Message::Discover(discover::Message::Check) => return self.check_discover(false),

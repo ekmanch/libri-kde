@@ -143,7 +143,7 @@ fn msg(message: Message) -> AppMessage {
 
 /// A change to `settings.json`, named for its commit.
 fn change(app: &mut App, edit: Edit) {
-    let summary = crate::shared::summary(&edit, None);
+    let summary = crate::shared::summary(&edit, None, &app.shared.settings);
     app.change_shared(edit, summary);
 }
 
