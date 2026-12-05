@@ -20,18 +20,20 @@
 //! Leaving: dismissed; started, dropped or deleted, or added to a plan
 //! ([`no_longer_waiting`]); or seven days after it was first shown.
 //!
-//! A later part of a season ("Season 3, Part 2"; 2026-12-05): the phone
-//! finds it (its `season_parts.json`) and lists it with its own date,
-//! since parts are not in `library.json`. This app shows such an item
-//! like a season, by the item's `released`, and never lists one itself.
-//! Its season is often under way already, so it leaves when the season
-//! is finished or dropped, not when it is started.
+//! A later part of a season ("Season 3, Part 2"; 2026-12-05): either app
+//! finds it with its daily check (`season_parts`) and lists it with its
+//! own date, since parts are not in `library.json`; it counts on its
+//! exact day like everything else, for a show followed or set Want. The
+//! row is a season's, dated by the item's `released`. Its season is often
+//! under way already, so a part counts unless the season is finished or
+//! dropped, and leaves when it is, not when it is started.
 
 use std::collections::BTreeSet;
 
 use crate::follows::{self, Kind};
 use crate::model::{Date, Entry, EntryStatus, Library, Released, Season};
 use crate::movie_dates;
+use crate::season_parts::ComingPart;
 use crate::shared::{self, Candidate, Item, Settings};
 
 /// The exact day of a release, or `None` for a year or a month alone.
@@ -74,14 +76,33 @@ fn season_waits(show: &Entry, season: &Season, settings: &Settings, instant: boo
             || season.status == Some(EntryStatus::Want))
 }
 
+/// Whether a later part of `season` of `show` can be a just released
+/// title: the show followed or set Want and not dropped, the season
+/// neither finished nor dropped. Its earlier part may well be under way.
+fn part_waits(show: &Entry, season: &Season, settings: &Settings, instant: bool) -> bool {
+    show.status != EntryStatus::Dnf
+        && !part_is_over(season)
+        && (follows_show(show, settings, instant)
+            || show.status == EntryStatus::Want
+            || season.status == Some(EntryStatus::Want))
+}
+
+/// A part's season finished or dropped: its parts no longer wait.
+fn part_is_over(season: &Season) -> bool {
+    matches!(season.status, Some(EntryStatus::Done | EntryStatus::Dnf))
+}
+
 /// Every title of `library` that came out with an exact date in the
-/// month up to `today`: an entry set Want, and a season not started yet
-/// of a followed show or anime series (or one set Want). Whether one
-/// came out since Libri was last opened is the edit's to judge.
+/// month up to `today`: an entry set Want, a season not started yet of a
+/// followed show or anime series (or one set Want), and a later part of
+/// such a show's season (`parts`, as the daily check recorded them).
+/// Whether one came out since Libri was last opened is the edit's to
+/// judge.
 pub fn candidates(
     library: &Library,
     settings: &Settings,
     dates: &movie_dates::Store,
+    parts: &[ComingPart],
     today: Date,
     instant: bool,
 ) -> Vec<Candidate> {
@@ -98,6 +119,7 @@ pub fn candidates(
                     found.push(Candidate {
                         id: entry.id.clone(),
                         season: Some(season.season),
+                        part: None,
                         released,
                         title: format!("{} season {}", entry.title, season.season),
                     });
@@ -114,20 +136,43 @@ pub fn candidates(
             found.push(Candidate {
                 id: entry.id.clone(),
                 season: None,
+                part: None,
                 released,
                 title: entry.title.clone(),
+            });
+        }
+    }
+    for part in parts {
+        let Some(released) = exact_day(Some(part.released)).filter(|day| counts(*day)) else {
+            continue;
+        };
+        let Some(show) = library.entry(&part.entry_id).filter(|e| e.uses_seasons()) else {
+            continue;
+        };
+        let mut seasons = show.season_list().iter();
+        let Some(season) = seasons.find(|s| s.season == part.season) else {
+            continue;
+        };
+        if part_waits(show, season, settings, instant) {
+            found.push(Candidate {
+                id: show.id.clone(),
+                season: Some(part.season),
+                part: Some(part.part),
+                released,
+                title: format!("{} season {} part {}", show.title, part.season, part.part),
             });
         }
     }
     found
 }
 
-/// The keys of everything in `library` whose exact release day has come
-/// by `today`, whatever its status.
+/// The keys of everything in `library`, and of the recorded `parts`,
+/// whose exact release day has come by `today`, whatever its status.
 pub fn exact_out(
     library: &Library,
     settings: &Settings,
     dates: &movie_dates::Store,
+    parts: &[ComingPart],
     today: Date,
 ) -> BTreeSet<String> {
     let out = |released| exact_day(released).is_some_and(|day| day <= today);
@@ -141,6 +186,11 @@ pub fn exact_out(
             }
         } else if out(counted(entry, settings, dates)) {
             keys.insert(entry.id.clone());
+        }
+    }
+    for part in parts {
+        if out(Some(part.released)) {
+            keys.insert(part.key());
         }
     }
     keys
@@ -189,7 +239,7 @@ pub fn no_longer_waiting<'a>(
                     None => not_started(season),
                     // A part's season is often under way already: only
                     // finishing or dropping it takes the part off.
-                    Some(_) => !matches!(season.status, Some(EntryStatus::Done | EntryStatus::Dnf)),
+                    Some(_) => !part_is_over(season),
                 };
                 entry.status != EntryStatus::Dnf && season.is_some_and(waits)
             }
@@ -369,7 +419,7 @@ mod tests {
         let dates = movie_dates::Store::default();
         let edit = Edit::Open {
             today,
-            candidates: candidates(library, &settings, &dates, today, true),
+            candidates: candidates(library, &settings, &dates, &[], today, true),
             gone: Vec::new(),
         };
         settings.apply(&edit);
@@ -438,7 +488,7 @@ mod tests {
         let listed = |setting| {
             let mut settings = Settings::default();
             settings.release_dates = setting;
-            let found = candidates(&library, &settings, &dates, today, true);
+            let found = candidates(&library, &settings, &dates, &[], today, true);
             found.iter().any(|c| c.id == id)
         };
         assert!(!listed(shared::ReleaseDates::Cinema));
@@ -508,6 +558,66 @@ mod tests {
         assert!(super::rows(&library, &settings, &dates).is_empty());
     }
 
+    /// A part the daily check recorded moves to Just released on its
+    /// day: after the last open and within the month, like a season, with
+    /// its own date in the item.
+    #[test]
+    fn a_recorded_part_is_listed_when_its_day_has_come() {
+        let library = library();
+        let part = |released: &str| ComingPart {
+            entry_id: ANIME.into(),
+            season: 2,
+            part: 2,
+            released: Released::parse(released).unwrap(),
+        };
+        let open = |parts: &[ComingPart], last: &str, today: &str| {
+            let mut settings = Settings::default();
+            settings.last_opened = Some(day(last));
+            let (dates, today) = (movie_dates::Store::default(), day(today));
+            let found = candidates(&library, &settings, &dates, parts, today, true);
+            settings.apply(&Edit::Open {
+                today,
+                candidates: found,
+                gone: Vec::new(),
+            });
+            settings
+        };
+        // Still ahead: nothing. On its day: listed, season 2 under way.
+        let parts = [part("2026-12-03")];
+        assert!(keys(&open(&parts, "2026-11-20", "2026-12-02")).is_empty());
+        let settings = open(&parts, "2026-11-20", "2026-12-05");
+        assert_eq!(keys(&settings), [format!("{ANIME}#2.2")]);
+        let item = &settings.just_released()[0];
+        assert_eq!((item.season, item.part), (Some(2), Some(2)));
+        assert_eq!(item.released, Some(day("2026-12-03")));
+        assert_eq!(item.shown, day("2026-12-05"));
+        // And it is drawn as the phone's would be.
+        let dates = movie_dates::Store::default();
+        let row = &rows(&library, &settings, &dates)[0];
+        assert_eq!(row.type_line(), "Anime · new part");
+        assert_eq!(row.day(), day("2026-12-03"));
+        // Out before the last open, more than a month ago, or with a
+        // month alone: not listed.
+        assert!(keys(&open(&parts, "2026-12-03", "2026-12-05")).is_empty());
+        assert!(keys(&open(&parts, "2026-10-01", "2027-01-04")).is_empty());
+        assert!(keys(&open(&[part("2026-12")], "2026-11-20", "2027-01-02")).is_empty());
+        // A season finished, or one the library does not have: no part.
+        let lost = ComingPart {
+            season: 9,
+            ..part("2026-12-03")
+        };
+        assert!(keys(&open(&[lost], "2026-11-20", "2026-12-05")).is_empty());
+        let done = ComingPart {
+            season: 1,
+            ..part("2026-12-03")
+        };
+        assert!(keys(&open(&[done], "2026-11-20", "2026-12-05")).is_empty());
+        // What is out is known, so a later check does not find it "late".
+        let settings = Settings::default();
+        let known = exact_out(&library, &settings, &dates, &parts, day("2026-12-05"));
+        assert!(known.contains(&format!("{ANIME}#2.2")));
+    }
+
     #[test]
     fn a_part_waits_while_its_season_is_under_way() {
         let mut library = library();
@@ -561,10 +671,10 @@ mod tests {
         release(&mut library, GAME, "2026-11");
         let (settings, dates) = (Settings::default(), movie_dates::Store::default());
         let today = day("2026-12-05");
-        let known = exact_out(&library, &settings, &dates, today);
+        let known = exact_out(&library, &settings, &dates, &[], today);
         // The day is learned, and it is past; another's was known.
         release(&mut library, GAME, "2026-11-12");
-        let after = candidates(&library, &settings, &dates, today, true);
+        let after = candidates(&library, &settings, &dates, &[], today, true);
         let late = late_found(&known, after);
         assert_eq!(late.len(), 1);
         // Opened since it came out, it is still listed, from today.

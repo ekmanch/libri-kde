@@ -35,6 +35,12 @@
 //! now has, or the same title) are left out when the page is drawn, so
 //! an entry added on the phone drops its item on the next sync.
 //!
+//! The seasons stage also records the later parts of an anime's seasons
+//! that are still to come (`season_parts`, 2026-12-05; the phone's season
+//! check does the same): they are not found titles but rows of the
+//! library's own Coming soon, kept in `season_parts.json` beside
+//! `discover.json` and handed back in the outcome.
+//!
 //! "Not interested" hides an item by its key (`upcoming.not_interested`
 //! of `settings.json`: a lookup id, or `<show id>#<season>` for a
 //! season), which syncs with the phone like the rest of that file.
@@ -53,6 +59,7 @@ use crate::lookup::store::Stores;
 use crate::lookup::{self, FailureKind, FollowKind, Match, Reply, SeriesParts, Service, Source};
 use crate::model::{Date, Entry, Library, MediaType, Released, Series, tag_display_name};
 use crate::movie_dates::{self, MovieDates};
+use crate::season_parts::{self, ComingPart};
 use crate::shared::ReleaseDates;
 use crate::shared::Settings;
 use crate::storage;
@@ -306,6 +313,9 @@ pub struct Outcome {
     pub failures: Vec<String>,
     /// The record as the run left it; `None` when it asked nothing.
     pub record: Option<Record>,
+    /// The later parts of seasons still to come as the run left them;
+    /// `None` when they are as they were.
+    pub parts: Option<Vec<ComingPart>>,
 }
 
 impl Outcome {
@@ -318,6 +328,7 @@ impl Outcome {
             stopped: Some(why.into()),
             failures: Vec::new(),
             record: None,
+            parts: None,
         }
     }
 
@@ -490,6 +501,8 @@ pub struct Options {
     /// Check now: every share, and what was asked today again.
     pub force: bool,
     pub progress: Arc<Progress>,
+    /// The later parts of seasons recorded so far (`season_parts`).
+    pub parts: Vec<ComingPart>,
 }
 
 /// The messages of the check.
@@ -673,6 +686,7 @@ impl State {
         Options {
             force,
             progress: self.progress.clone(),
+            parts: Vec::new(),
         }
     }
 
@@ -880,6 +894,7 @@ pub fn run_with(
             stopped: None,
             failures: Vec::new(),
             record: None,
+            parts: None,
         };
     }
     let mut record = previous.clone();
@@ -910,6 +925,8 @@ pub fn run_with(
         complete: true,
         all_complete: true,
         progress: &options.progress,
+        // A show gone from the library loses its parts.
+        parts: season_parts::of_library(&options.parts, library),
     };
     let total = check.count_due();
     options.progress.total.store(total, Ordering::Relaxed);
@@ -953,6 +970,10 @@ pub fn run_with(
         check.record.last_run = Some(today);
     }
     check.save();
+    let parts = (check.parts != options.parts).then(|| check.parts.clone());
+    if let (Some(parts), Some(cache)) = (&parts, file.and_then(Path::parent)) {
+        season_parts::write(cache, parts);
+    }
     let why = if cancelled && options.progress.stopped() {
         Some("stopped".to_owned())
     } else if cancelled {
@@ -972,6 +993,7 @@ pub fn run_with(
         stopped: why,
         failures,
         record: Some(check.record),
+        parts,
     }
 }
 
@@ -1008,6 +1030,8 @@ struct Check<'a> {
     complete: bool,
     all_complete: bool,
     progress: &'a Progress,
+    /// The later parts of seasons still to come, as recorded so far.
+    parts: Vec<ComingPart>,
 }
 
 /// The window closed: the run stops.
@@ -1080,6 +1104,12 @@ impl<'a> Check<'a> {
             .season_list()
             .iter()
             .any(|s| s.released.is_some_and(|r| !r.is_released_on(self.today)));
+        // A part still to come may get its day or move: daily too.
+        let coming = coming
+            || self
+                .parts
+                .iter()
+                .any(|part| part.entry_id == show.id && !part.released.is_released_on(self.today));
         (coming || self.in_share(&show.id)) && self.fresh(&follows::key_of(Follow::Shows, &show.id))
     }
 
@@ -1358,6 +1388,21 @@ impl<'a> Check<'a> {
                 }
                 Asked::NoAnswer => continue,
             };
+            // The coming parts of its seasons, in the lookup's own split
+            // only (a part is its own season elsewhere). With no answer
+            // the show keeps the parts it had.
+            if show.media == MediaType::Anime && source.is_own_split(show.seasons_from.as_deref()) {
+                let today = self.today;
+                let parts = || source.season_parts(&id, today);
+                if let Asked::Got(found) = self.ask(source, "a season's later parts", parts)? {
+                    let mine = self.parts.iter().filter(|part| part.entry_id == show.id);
+                    let before: Vec<ComingPart> = mine.cloned().collect();
+                    let mine = season_parts::after_check(&show.id, &before, &found, today);
+                    if mine != before {
+                        self.parts = season_parts::replaced(&self.parts, &show.id, mine);
+                    }
+                }
+            }
             let highest = show
                 .season_list()
                 .iter()
@@ -2296,6 +2341,7 @@ mod tests {
             stopped: None,
             failures: Vec::new(),
             record: Some(record),
+            parts: None,
         };
         state.finish(complete, Timestamp::parse("2026-10-19T09:12:00Z").unwrap());
         let mut settings = Settings::default();

@@ -16,7 +16,10 @@
 //! The panel is the type screens' (pinned by default, key "soon"): with
 //! nothing selected a glance of Next up, New in Discover, By type and
 //! Hidden; a library row selected shows the entry's details; a Discover
-//! row a preview with Add to library and Not interested. The type panel's
+//! row a preview with Add to library and Not interested. A later part of
+//! a season ("Title · Season 3, Part 2") is a library row whose menu has
+//! Not interested as well; hidden, it is in the Hidden group with the
+//! hidden Discover titles. The type panel's
 //! Coming soon › See all opens a popover over the panel with that type's
 //! upcoming titles, and "Open Coming soon ›" at its bottom opens the page.
 
@@ -268,6 +271,9 @@ impl<'a> SoonRow<'a> {
     /// menu for one of the library, Discover's for one it found.
     fn menu_target(&self) -> menu::Target {
         match self {
+            SoonRow::Library(upcoming) if upcoming.part.is_some() => {
+                menu::Target::Part(upcoming.key())
+            }
             SoonRow::Library(upcoming) => menu::Target::Entry(upcoming.entry.id.clone()),
             SoonRow::Found(found) => menu::Target::Found(found.key.clone()),
         }
@@ -277,6 +283,14 @@ impl<'a> SoonRow<'a> {
         match self {
             SoonRow::Library(row) => row.key(),
             SoonRow::Found(found) => found.key.clone(),
+        }
+    }
+
+    /// "Title · Season 3, Part 2".
+    fn full_title(&self) -> String {
+        match self {
+            SoonRow::Library(row) => row.full_title(),
+            SoonRow::Found(found) => found.full_title(),
         }
     }
 }
@@ -316,15 +330,22 @@ impl Group<'_> {
 pub struct Lists<'a> {
     pub library: Vec<Upcoming<'a>>,
     pub discover: Vec<&'a Found>,
-    pub hidden: Vec<&'a Found>,
+    /// What Not interested hides: Discover's titles, and the later parts
+    /// of seasons.
+    pub hidden: Vec<SoonRow<'a>>,
 }
 
 impl<'a> Lists<'a> {
     pub fn of(app: &'a App) -> Lists<'a> {
         let library = app.repo.library();
         let (discover, hidden) = app.discover.lists(library, &app.shared.settings);
+        let state = &app.library;
+        let parts = upcoming::hidden_parts(library, app.today, &state.coming);
+        let mut hidden: Vec<SoonRow<'a>> = hidden.into_iter().map(SoonRow::Found).collect();
+        hidden.extend(parts.into_iter().map(SoonRow::Library));
+        sort_rows(&mut hidden);
         Lists {
-            library: upcoming::library_upcoming(library, app.today, &app.library.picked),
+            library: upcoming::library_upcoming(library, app.today, &state.picked, &state.coming),
             discover,
             hidden,
         }
@@ -354,12 +375,8 @@ impl<'a> Lists<'a> {
     }
 
     /// The hidden items narrowed to `types`.
-    fn typed_hidden(&self, types: &BTreeSet<MediaType>) -> Vec<&'a Found> {
-        self.hidden
-            .iter()
-            .copied()
-            .filter(|found| types.is_empty() || types.contains(&found.media))
-            .collect()
+    fn typed_hidden(&self, types: &BTreeSet<MediaType>) -> Vec<SoonRow<'a>> {
+        Lists::typed(self.hidden.clone(), types)
     }
 
     /// How many rows `slice` has with the chips of `types`.
@@ -397,11 +414,9 @@ fn page_groups<'a>(state: &State, lists: &Lists<'a>) -> Vec<Group<'a>> {
     if state.show_hidden && state.slice != Slice::Library {
         let hidden = lists.typed_hidden(&types);
         if !hidden.is_empty() {
-            let mut rows: Vec<SoonRow<'a>> = hidden.into_iter().map(SoonRow::Found).collect();
-            sort_rows(&mut rows);
             groups.push(Group {
                 key: GroupKey::None,
-                rows,
+                rows: hidden,
                 hidden: true,
             });
         }
@@ -415,7 +430,7 @@ pub fn entry_order(state: &State, library: &Library, today: Date) -> Vec<String>
     if state.slice == Slice::Discover {
         return Vec::new();
     }
-    let rows = upcoming::library_upcoming(library, today, &state.picked);
+    let rows = upcoming::library_upcoming(library, today, &state.picked, &state.coming);
     let types = state.soon_types();
     let mut ids: Vec<String> = Vec::new();
     for row in rows {
@@ -541,7 +556,9 @@ pub fn want_found(found: &Found, wants: &mut Wants) {
 
 /// The covers of the type panel's popover.
 pub fn popover_wanted(app: &App, wants: &mut Wants) {
-    let rows = upcoming::library_upcoming(app.repo.library(), app.today, &app.library.picked);
+    let state = &app.library;
+    let rows =
+        upcoming::library_upcoming(app.repo.library(), app.today, &state.picked, &state.coming);
     let types = &app.library.types;
     wants.covers.extend(
         rows.iter()
@@ -1089,8 +1106,11 @@ impl Look {
         let (selected, mark, on_press) = match row {
             SoonRow::Library(upcoming) => (
                 state.selected.as_deref() == Some(upcoming.entry.id.as_str())
-                    || state.menu_on_entry(&upcoming.entry.id),
-                if slice == Slice::All {
+                    || state.menu_on_entry(&upcoming.entry.id)
+                    || state.menu_on_part(&upcoming.key()),
+                if hidden {
+                    Mark::Restore
+                } else if slice == Slice::All {
                     Mark::Want
                 } else {
                     Mark::None
@@ -1679,13 +1699,13 @@ pub fn glance<'a>(app: &'a App, height: f32) -> Element<'a, AppMessage> {
         );
     }
     if shown(3) {
-        let rows = Column::with_children(hidden.iter().map(|found| {
+        let rows = Column::with_children(hidden.iter().map(|row| {
             dot_row(
-                tokens.type_color(found.media),
-                found.full_title(),
+                tokens.type_color(row.media()),
+                row.full_title(),
                 String::new(),
                 None,
-                Some(("Restore", msg(Message::RestoreFound(found.key.clone())))),
+                Some(("Restore", msg(Message::RestoreFound(row.key())))),
                 &tokens,
             )
         }));
@@ -1949,7 +1969,7 @@ pub fn type_popover<'a>(app: &'a App, height: f32) -> Element<'a, AppMessage> {
     let t = tokens;
     let state = &app.library;
     let rows: Vec<Upcoming<'a>> =
-        upcoming::library_upcoming(app.repo.library(), app.today, &app.library.picked)
+        upcoming::library_upcoming(app.repo.library(), app.today, &state.picked, &state.coming)
             .into_iter()
             .filter(|row| state.types.is_empty() || state.types.contains(&row.entry.media))
             .collect();
@@ -2532,6 +2552,147 @@ mod tests {
         assert_eq!(jump, Some((names[group].clone(), rows.top(first))));
     }
 
+    const FRIEREN: &str = "anime/frieren-beyond-journeys-end-2023";
+
+    fn part_key() -> String {
+        format!("{FRIEREN}#2.2")
+    }
+
+    /// The labels of the menu's rows.
+    fn menu_labels(app: &App, target: &menu::Target) -> Vec<String> {
+        let (_, items) = menu::items(app, target).unwrap();
+        let rows = items.into_iter().filter_map(|item| match item {
+            menu::Item::Row { look, .. } => Some(look.label),
+            menu::Item::Separator => None,
+        });
+        rows.collect()
+    }
+
+    /// The keys of the page's library rows.
+    fn library_keys(app: &App) -> Vec<String> {
+        Lists::of(app).library.iter().map(Upcoming::key).collect()
+    }
+
+    /// The daily check records the later part of Frieren's second season
+    /// (the fake's, due 2027-01-15), and the page lists it as a row of its
+    /// own in Library and All.
+    #[test]
+    fn a_later_part_of_a_season_is_a_row_in_library_and_all() {
+        let mut app = on_page();
+        assert_eq!(app.season_parts.len(), 1);
+        assert_eq!(app.season_parts[0].key(), part_key());
+        assert!(library_keys(&app).contains(&part_key()));
+        for slice in [Slice::Library, Slice::All] {
+            let _ = app.update(lib(Message::SoonSlice(slice)));
+            let mut ui = iced_test::simulator(app.view());
+            let title = "Frieren: Beyond Journey's End · Season 2, Part 2";
+            assert!(ui.find(title).is_ok(), "{slice:?}");
+            assert!(ui.find("Anime · Madhouse").is_ok(), "{slice:?}");
+            assert!(ui.find("Jan 2027").is_ok(), "{slice:?}");
+        }
+        let _ = app.update(lib(Message::SoonSlice(Slice::Discover)));
+        let lists = Lists::of(&app);
+        let rows = lists.pool(Slice::Discover);
+        assert!(rows.iter().all(|row| row.key() != part_key()));
+        // A click opens the anime's details.
+        let rows = lists.pool(Slice::All);
+        let row = rows.iter().find(|row| row.key() == part_key()).unwrap();
+        let look = Look::of(&app, row, Slice::All, false, &app.tokens());
+        assert!(matches!(
+            look.on_press,
+            AppMessage::Library(Message::Select(ref id)) if id == FRIEREN
+        ));
+        // A second check the same day changes nothing.
+        let before = app.season_parts.clone();
+        let _ = app.update(AppMessage::Discover(crate::discover::Message::Now));
+        assert_eq!(app.season_parts, before);
+        // Its season dropped: the row goes.
+        app.apply(crate::repo::Operation::SetSeasonStatus {
+            id: FRIEREN.into(),
+            season: 2,
+            status: Some(crate::model::EntryStatus::Dnf),
+            today: app.today,
+        });
+        let _ = app.update(lib(Message::ShowHidden));
+        assert!(!library_keys(&app).contains(&part_key()));
+    }
+
+    /// Not interested hides the part by its key in the list the phone
+    /// uses, Hidden lists it, and Restore brings it back.
+    #[test]
+    fn not_interested_hides_a_part_by_its_key() {
+        let mut app = on_page();
+        let _ = app.update(lib(Message::SoonSlice(Slice::All)));
+        let target = menu::Target::Part(part_key());
+        let (title, _) = menu::items(&app, &target).unwrap();
+        assert_eq!(title, "Frieren: Beyond Journey's End · Season 2, Part 2");
+        let labels = menu_labels(&app, &target);
+        assert!(labels.contains(&"Not interested".to_owned()), "{labels:?}");
+        let _ = app.update(lib(Message::OpenMenu(target.clone())));
+        assert!(app.library.menu_on_part(&part_key()));
+        let _ = menu::run(&mut app, menu::Action::NotInterested);
+        assert!(app.shared.settings.not_interested.contains(&part_key()));
+        let _ = app.update(lib(Message::ShowHidden));
+        assert!(!library_keys(&app).contains(&part_key()));
+        let lists = Lists::of(&app);
+        assert!(lists.hidden.iter().any(|row| row.key() == part_key()));
+        let groups = page_groups(&app.library, &lists);
+        let hidden = groups.last().unwrap();
+        assert!(hidden.hidden);
+        let row = hidden.rows.iter().find(|row| row.key() == part_key());
+        let look = Look::of(&app, row.unwrap(), Slice::All, true, &app.tokens());
+        assert_eq!(look.mark, Mark::Restore);
+        // The menu offers Restore now, and it brings the row back.
+        assert!(menu_labels(&app, &target).contains(&"Restore".to_owned()));
+        let _ = app.update(lib(Message::RestoreFound(part_key())));
+        assert!(app.shared.settings.not_interested.is_empty());
+        let _ = app.update(lib(Message::ShowHidden));
+        assert!(library_keys(&app).contains(&part_key()));
+    }
+
+    /// Once the part's day has come it leaves Coming soon and joins Just
+    /// released, as `{"id", "season", "part", "released", "shown"}`.
+    #[test]
+    fn a_part_moves_to_just_released_when_it_comes_out() {
+        let mut app = on_page();
+        app.shared.settings.last_opened = Some(app.today);
+        assert!(library_keys(&app).contains(&part_key()));
+        assert!(app.shared.settings.just_released().is_empty());
+        // The day before: still coming. On the day: out.
+        app.today = Date::parse("2027-01-14").unwrap();
+        app.open_libri();
+        assert!(app.shared.settings.just_released().is_empty());
+        app.today = Date::parse("2027-01-16").unwrap();
+        app.open_libri();
+        let _ = app.update(lib(Message::ShowHidden));
+        assert!(!library_keys(&app).contains(&part_key()));
+        let listed = app.shared.settings.just_released();
+        let item = listed.iter().find(|item| item.key() == part_key());
+        let item = item.expect("the part is listed");
+        assert_eq!((item.season, item.part), (Some(2), Some(2)));
+        assert_eq!(item.released, Date::parse("2027-01-15"));
+        assert_eq!(item.shown, app.today);
+        let text = crate::shared::encode(&app.shared.settings);
+        assert!(text.contains(
+            r#"      "season": 2,
+      "part": 2,
+      "released": "2027-01-15",
+      "shown": "2027-01-16""#
+        ));
+        // Home lists it, like the phone's.
+        let titles = super::super::released::titles(&app);
+        let row = titles.iter().find(|row| row.key() == part_key()).unwrap();
+        assert_eq!(row.type_line(), "Anime · new part");
+        assert_eq!(row.day(), Date::parse("2027-01-15").unwrap());
+        // The next day's check no longer has it from the lookup, and
+        // keeps it recorded for the month.
+        let _ = app.update(AppMessage::Discover(crate::discover::Message::Now));
+        assert_eq!(app.season_parts.len(), 1);
+        app.today = Date::parse("2027-02-16").unwrap();
+        let _ = app.update(AppMessage::Discover(crate::discover::Message::Now));
+        assert!(app.season_parts.is_empty());
+    }
+
     #[test]
     fn the_arrow_keys_walk_the_library_rows_once_each() {
         let mut app = on_page();
@@ -2541,6 +2702,7 @@ mod tests {
             order,
             [
                 "games/grand-theft-auto-vi-2026",
+                "anime/frieren-beyond-journeys-end-2023",
                 "movies/the-batman-part-ii-2027"
             ]
         );

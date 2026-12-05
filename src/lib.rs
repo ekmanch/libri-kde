@@ -26,6 +26,7 @@ pub mod plans;
 pub mod preferences;
 pub mod repo;
 pub mod screens;
+pub mod season_parts;
 pub mod series;
 pub mod settings;
 pub mod shared;

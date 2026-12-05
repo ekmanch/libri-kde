@@ -169,7 +169,13 @@ fn sidebar<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, Message> {
 
     // Coming soon (decided 2026-11-07): one row under the types, with the
     // count of the owner's upcoming titles; selected on the page.
-    let upcoming = crate::upcoming::library_upcoming(library, app.today, &app.library.picked).len();
+    let upcoming = crate::upcoming::library_upcoming(
+        library,
+        app.today,
+        &app.library.picked,
+        &app.library.coming,
+    )
+    .len();
     let on_soon = on_library && app.library.soon;
     let soon_row = row![
         container(ui::icon(Icon::Clock, 14.0, tokens.sub)).width(9),

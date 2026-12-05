@@ -9,6 +9,13 @@
 //! TMDB match, the seasons are built from AniList's sequel chain, one per
 //! entry, and the episodes are "Episode N" with the air dates of AniList's
 //! airing schedule. AniList allows about 30 requests a minute.
+//!
+//! The later parts of a season still to come (`season_parts`; 2026-12-05,
+//! the phone's `seasonParts`) are read from the chain as the phone reads
+//! it, rule for rule, so both apps number a part alike: the chain walked
+//! by the phone's ranks and its date guard ([`AniList::pick`]), each
+//! season entry mapped by ARM (`arm`), and consecutive entries of one
+//! TVDB season folded into one season ([`AniList::season_groups`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -16,11 +23,12 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::arm::{Arm, ArmRow};
 use super::http::{Http, int_at, objects_at, str_at};
 use super::store::JsonFile;
 use super::text::{language_of_country, pick_by_title_and_year, strip_html};
 use super::tmdb::Tmdb;
-use super::{Episode, Failure, Hits, Match, Reply, ShowSeasons, Source};
+use super::{ComingSeasonPart, Episode, Failure, Hits, Match, Reply, ShowSeasons, Source};
 use crate::clock::Timestamp;
 use crate::model::{Date, EntryKind, MediaType, Released, Season};
 
@@ -29,6 +37,9 @@ const API: &str = "https://graphql.anilist.co";
 const RETRY_AFTER: i64 = 14 * 86_400;
 /// How far a prequel or sequel chain is followed, each way.
 const MAX_HOPS: usize = 60;
+/// How old a walked chain may be for the daily check's coming parts: a
+/// window left open for days still learns of a part announced since.
+const PARTS_CHAIN_AGE: i64 = 12 * 3_600;
 /// Episodes per airing-schedule page, and how many pages are read at most.
 const SCHEDULE_PAGE: usize = 50;
 const SCHEDULE_PAGES: usize = 10;
@@ -78,6 +89,9 @@ pub struct AniNode {
     pub duration: Option<u32>,
     pub prequels: Option<Vec<i64>>,
     pub sequels: Option<Vec<i64>>,
+    /// ARM's map of the entry: the TVDB show and the TVDB season it is.
+    pub tvdb: Option<i64>,
+    pub tvdb_season: Option<i64>,
 }
 
 impl AniNode {
@@ -87,6 +101,12 @@ impl AniNode {
 
     pub fn is_series(&self) -> bool {
         AniList::kind_of(self.format.as_deref()) == Some(EntryKind::Series)
+    }
+
+    /// A TV, TV short or ONA entry, or a sequel announced without a
+    /// format yet: what [`AniList::season_groups`] makes seasons of.
+    pub fn is_season_entry(&self) -> bool {
+        AniList::rank_of(self) < 2 && !self.is_recap()
     }
 
     /// A recap entry, by its title; left out of the seasons.
@@ -111,13 +131,20 @@ struct Link {
     checked: Timestamp,
 }
 
+/// A chain and the second it was walked.
+type Walked = (Arc<Vec<AniNode>>, i64);
+/// The entries seen on a walk, by id.
+type Nodes = HashMap<i64, AniNode>;
+
 pub struct AniList {
     http: Http,
     tmdb: Option<Arc<Tmdb>>,
+    arm: Option<Arm>,
     links_file: Option<JsonFile>,
     links: Mutex<HashMap<i64, Link>>,
-    /// The chains walked this session, by any entry in them.
-    chains: Mutex<HashMap<i64, Arc<Vec<AniNode>>>>,
+    /// The chains walked this session, by any entry in them, each with
+    /// the second it was walked.
+    chains: Mutex<HashMap<i64, Walked>>,
 }
 
 impl AniList {
@@ -125,6 +152,7 @@ impl AniList {
         AniList {
             http: Http::new(Duration::from_secs(2)),
             tmdb,
+            arm: Some(Arm::new(cache)),
             links_file: cache.map(|dir| JsonFile(dir.join("anime_links.json"))),
             links: Mutex::new(HashMap::new()),
             chains: Mutex::new(HashMap::new()),
@@ -255,6 +283,8 @@ impl AniList {
             duration: int_at(media, "duration").and_then(|d| u32::try_from(d).ok()),
             prequels,
             sequels,
+            tvdb: None,
+            tvdb_season: None,
         };
         let keep = nodes
             .get(&id)
@@ -265,30 +295,143 @@ impl AniList {
         nodes.get(&id).cloned()
     }
 
-    /// Among related entries, the first that is a series (a TV sequel over
-    /// a recap movie), else the first of them.
-    fn pick(ids: &[i64], nodes: &HashMap<i64, AniNode>) -> Option<i64> {
-        ids.iter()
-            .copied()
-            .find(|id| nodes.get(id).is_some_and(AniNode::is_series))
-            .or_else(|| ids.first().copied())
+    /// How much a related entry is wanted as the next in a chain: a TV
+    /// season over a TV short or an ONA, those over an OVA, and any series
+    /// over a movie or a special. A sequel announced before AniList gives
+    /// it a format counts as a TV short: it is a season, not a special
+    /// (the phone's `_rank`).
+    fn rank(format: Option<&str>, status: Option<&str>) -> u8 {
+        match format {
+            Some("TV") => 0,
+            Some("TV_SHORT" | "ONA") => 1,
+            Some("OVA") => 2,
+            None if status == Some("NOT_YET_RELEASED") => 1,
+            _ => 3,
+        }
+    }
+
+    fn rank_of(node: &AniNode) -> u8 {
+        AniList::rank(node.format.as_deref(), node.status.as_deref())
+    }
+
+    /// Whether `node` starts before (or, with `before` false, after) `of`,
+    /// as far as both dates go; undated entries pass.
+    fn in_order(node: &AniNode, of: &AniNode, before: bool) -> bool {
+        let (Some(a), Some(b)) = (node.start, of.start) else {
+            return true;
+        };
+        let (x, y) = (a.available_from(), b.available_from());
+        if before { x <= y } else { x >= y }
+    }
+
+    /// Among related entries, the one [`AniList::rank`] wants most (a TV
+    /// sequel over a recap movie), the first of equals; among them only
+    /// those that come `before` or after the entry they relate to, when
+    /// both are dated: AniList lists One Piece's 2024 MONSTERS short as
+    /// its prequel, and a chain that followed it would make MONSTERS
+    /// season 1 (the phone's `_pick`).
+    fn pick(ids: &[i64], nodes: &HashMap<i64, AniNode>, of: &AniNode, before: bool) -> Option<i64> {
+        let mut best = None;
+        let mut best_rank = 4;
+        for id in ids {
+            let Some(node) = nodes.get(id) else {
+                continue;
+            };
+            if !AniList::in_order(node, of, before) {
+                continue;
+            }
+            let rank = AniList::rank_of(node);
+            if rank < best_rank {
+                best = Some(*id);
+                best_rank = rank;
+            }
+        }
+        best
     }
 
     /// The chain of entries the anime `id` is part of, first to last,
-    /// walked back along the prequels and forward along the sequels. A
-    /// movie, a special or anything else that is not a series is its own
-    /// chain.
+    /// walked back along the prequels and forward along the sequels;
+    /// `load` gives an entry with its relations. A movie, a special or
+    /// anything else that is not a series is its own chain.
+    pub fn walk(
+        id: i64,
+        load: &mut dyn FnMut(i64, &mut Nodes) -> Reply<AniNode>,
+    ) -> Reply<Vec<AniNode>> {
+        let mut nodes: HashMap<i64, AniNode> = HashMap::new();
+        let mut current = load(id, &mut nodes)?;
+        if !current.is_series() {
+            return Ok(vec![current]);
+        }
+        let mut behind = vec![id];
+        for _ in 0..MAX_HOPS {
+            let prequels = current.prequels.as_deref().unwrap_or_default();
+            let Some(previous) = AniList::pick(prequels, &nodes, &current, true) else {
+                break;
+            };
+            if behind.contains(&previous) {
+                break;
+            }
+            behind.push(previous);
+            current = load(previous, &mut nodes)?;
+        }
+        let mut chain = vec![current.clone()];
+        let mut ahead = vec![current.id];
+        for _ in 0..MAX_HOPS {
+            let sequels = current.sequels.as_deref().unwrap_or_default();
+            let Some(next) = AniList::pick(sequels, &nodes, &current, false) else {
+                break;
+            };
+            if ahead.contains(&next) {
+                break;
+            }
+            ahead.push(next);
+            current = load(next, &mut nodes)?;
+            chain.push(current.clone());
+        }
+        Ok(chain)
+    }
+
+    /// `chain` with ARM's map on each season entry; once ARM cannot be
+    /// asked (offline, rate limited) the rest stay unmapped, and the next
+    /// walk asks again (the phone's `_mapped`).
+    pub fn mapped(chain: Vec<AniNode>, row: &mut dyn FnMut(i64) -> Reply<ArmRow>) -> Vec<AniNode> {
+        let mut reachable = true;
+        chain
+            .into_iter()
+            .map(|mut node| {
+                if node.is_season_entry() && reachable {
+                    match row(node.id) {
+                        Ok(found) => {
+                            node.tvdb = found.tvdb;
+                            node.tvdb_season = found.tvdb_season;
+                        }
+                        Err(_) => reachable = false,
+                    }
+                }
+                node
+            })
+            .collect()
+    }
+
+    /// The chain of `id`, walked now unless it was walked this session.
     fn chain(&self, id: i64) -> Reply<Arc<Vec<AniNode>>> {
-        if let Some(chain) = self
+        self.chain_within(id, None)
+    }
+
+    /// The chain of `id`; one walked more than `age` seconds ago is
+    /// walked again.
+    fn chain_within(&self, id: i64, age: Option<i64>) -> Reply<Arc<Vec<AniNode>>> {
+        let now = Timestamp::now().0;
+        if let Some((chain, walked)) = self
             .chains
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&id)
+            && age.is_none_or(|age| now - walked < age)
         {
             return Ok(chain.clone());
         }
-        let mut nodes: HashMap<i64, AniNode> = HashMap::new();
-        let load = |id: i64, nodes: &mut HashMap<i64, AniNode>| -> Reply<AniNode> {
+        let mut load = |id: i64, nodes: &mut HashMap<i64, AniNode>| -> Reply<AniNode> {
             if let Some(known) = nodes.get(&id).filter(|n| n.loaded()) {
                 return Ok(known.clone());
             }
@@ -299,47 +442,75 @@ impl AniList {
             }
             AniList::parse_node(media, nodes).ok_or_else(|| Failure::other("no anime"))
         };
-        let mut current = load(id, &mut nodes)?;
-        let chain = if current.is_series() {
-            let mut behind = vec![id];
-            for _ in 0..MAX_HOPS {
-                let Some(previous) =
-                    AniList::pick(current.prequels.as_deref().unwrap_or_default(), &nodes)
-                else {
-                    break;
-                };
-                if behind.contains(&previous) {
-                    break;
-                }
-                behind.push(previous);
-                current = load(previous, &mut nodes)?;
-            }
-            let mut chain = vec![current.clone()];
-            let mut ahead = vec![current.id];
-            for _ in 0..MAX_HOPS {
-                let Some(next) =
-                    AniList::pick(current.sequels.as_deref().unwrap_or_default(), &nodes)
-                else {
-                    break;
-                };
-                if ahead.contains(&next) {
-                    break;
-                }
-                ahead.push(next);
-                current = load(next, &mut nodes)?;
-                chain.push(current.clone());
-            }
-            chain
-        } else {
-            vec![current]
-        };
+        let mut chain = AniList::walk(id, &mut load)?;
+        if let Some(arm) = &self.arm {
+            chain = AniList::mapped(chain, &mut |id| arm.row(id));
+        }
         let chain = Arc::new(chain);
         let mut chains = self.chains.lock().unwrap_or_else(|e| e.into_inner());
         for node in chain.iter() {
-            chains.insert(node.id, chain.clone());
+            chains.insert(node.id, (chain.clone(), now));
         }
-        chains.insert(id, chain.clone());
+        chains.insert(id, (chain.clone(), now));
         Ok(chain)
+    }
+
+    /// The entries of a chain that are seasons, each a group of the parts
+    /// that make one season: TV, TV short and ONA entries, recaps left
+    /// out, and consecutive entries ARM maps to the same TVDB season
+    /// folded into one (Attack on Titan's Season 3 and Season 3 Part 2).
+    /// A chain with none of those (a series made only of OVAs) has its
+    /// OVAs as seasons, one each (the phone's `seasonGroups`).
+    pub fn season_groups(chain: &[AniNode]) -> Vec<Vec<&AniNode>> {
+        let entries: Vec<&AniNode> = chain.iter().filter(|n| n.is_season_entry()).collect();
+        if entries.is_empty() {
+            let ovas = chain
+                .iter()
+                .filter(|n| n.format.as_deref() == Some("OVA") && !n.is_recap());
+            return ovas.map(|node| vec![node]).collect();
+        }
+        let mut groups: Vec<Vec<&AniNode>> = Vec::new();
+        for node in entries {
+            match groups.last_mut() {
+                Some(last)
+                    if node.tvdb.is_some()
+                        && node.tvdb_season.is_some()
+                        && last[0].tvdb == node.tvdb
+                        && last[0].tvdb_season == node.tvdb_season =>
+                {
+                    last.push(node);
+                }
+                _ => groups.push(vec![node]),
+            }
+        }
+        groups
+    }
+
+    /// The parts of a series' seasons still to come on `today`: in each
+    /// season group with a part out, every later part not out yet that
+    /// AniList dates, numbered within the season. A season with no part
+    /// out is an announced season already, not a part (the phone's
+    /// `seasonParts`).
+    pub fn coming_parts(chain: &[AniNode], today: Date) -> Vec<ComingSeasonPart> {
+        let mut parts = Vec::new();
+        for (i, group) in AniList::season_groups(chain).iter().enumerate() {
+            if !group[0].start.is_some_and(|s| s.is_released_on(today)) {
+                continue;
+            }
+            for (j, node) in group.iter().enumerate().skip(1) {
+                if node.status.as_deref() != Some("NOT_YET_RELEASED") {
+                    continue;
+                }
+                if let Some(released) = node.start.filter(|s| !s.is_released_on(today)) {
+                    parts.push(ComingSeasonPart {
+                        season: i as u32 + 1,
+                        part: j as u32 + 1,
+                        released,
+                    });
+                }
+            }
+        }
+        parts
     }
 
     /// The entries of a chain that are seasons: series, recaps left out.
@@ -599,6 +770,15 @@ impl Source for AniList {
         Ok(Some(AniList::chain_episodes(node, &schedule)))
     }
 
+    fn season_parts(&self, source: &str, today: Date) -> Reply<Vec<ComingSeasonPart>> {
+        let chain = self.chain_within(AniList::parse(source)?, Some(PARTS_CHAIN_AGE))?;
+        Ok(AniList::coming_parts(&chain, today))
+    }
+
+    fn is_own_split(&self, from: Option<&str>) -> bool {
+        matches!(from, None | Some("anilist"))
+    }
+
     fn cover_url(&self, source: &str, _media: MediaType) -> Reply<Option<String>> {
         let data = self.query(&by_id_query(), json!({"id": AniList::parse(source)?}))?;
         let cover = &data["Media"]["coverImage"];
@@ -673,9 +853,145 @@ mod tests {
         assert_eq!(episodes[1].aired, Date::parse("2024-01-12"));
         assert_eq!(episodes[1].runtime, Some(24));
         assert_eq!(
-            AniList::pick(&[3, 1], &nodes),
+            AniList::pick(&[3, 1], &nodes, &node, true),
             Some(1),
             "a series over a movie"
         );
+    }
+
+    /// The phone's fixture (`anilist_arm_test.dart`): Attack on Titan,
+    /// shortened. Three seasons, the third in two parts and a third part
+    /// announced without a format; MONSTERS, an ONA from 2024, listed as
+    /// season 1's prequel; and Hunter x Hunter (2011), one entry of 148.
+    fn phone_media(id: i64, depth: u8) -> Value {
+        let (format, status, title, start, episodes) = match id {
+            1 => (
+                Some("TV"),
+                "FINISHED",
+                "Attack on Titan",
+                [2013, 4, 7],
+                Some(25),
+            ),
+            2 => (Some("TV"), "FINISHED", "Season 2", [2017, 4, 1], Some(12)),
+            3 => (Some("TV"), "FINISHED", "Season 3", [2018, 7, 23], Some(12)),
+            4 => (
+                Some("TV"),
+                "FINISHED",
+                "Season 3 Part 2",
+                [2019, 4, 29],
+                Some(10),
+            ),
+            5 => (
+                None,
+                "NOT_YET_RELEASED",
+                "Season 3 Part 3",
+                [2027, 1, 10],
+                None,
+            ),
+            99 => (Some("ONA"), "FINISHED", "MONSTERS", [2024, 1, 21], Some(1)),
+            _ => (
+                Some("TV"),
+                "FINISHED",
+                "Hunter x Hunter (2011)",
+                [2011, 10, 2],
+                Some(148),
+            ),
+        };
+        let relations: &[(&str, i64)] = match id {
+            1 => &[("PREQUEL", 99), ("SEQUEL", 2)],
+            2 => &[("PREQUEL", 1), ("SEQUEL", 3)],
+            3 => &[("PREQUEL", 2), ("SEQUEL", 4)],
+            4 => &[("PREQUEL", 3), ("SEQUEL", 5)],
+            5 => &[("PREQUEL", 4)],
+            99 => &[("SEQUEL", 1)],
+            _ => &[],
+        };
+        let mut media = json!({
+            "id": id, "format": format, "status": status,
+            "title": {"english": title, "romaji": title},
+            "startDate": {"year": start[0], "month": start[1], "day": start[2]},
+            "episodes": episodes, "duration": 24,
+        });
+        if depth > 0 {
+            let edges: Vec<Value> = relations
+                .iter()
+                .map(|(kind, other)| {
+                    json!({"relationType": kind, "node": phone_media(*other, depth - 1)})
+                })
+                .collect();
+            media["relations"] = json!({"edges": edges});
+        }
+        media
+    }
+
+    /// The chain of `id` in the phone's fixture, mapped by its ARM rows
+    /// (`arm` false: ARM cannot be reached).
+    fn phone_chain(id: i64, arm: bool) -> Vec<AniNode> {
+        let mut load = |id: i64, nodes: &mut HashMap<i64, AniNode>| {
+            AniList::parse_node(&phone_media(id, 2), nodes).ok_or_else(|| Failure::other("none"))
+        };
+        let chain = AniList::walk(id, &mut load).unwrap();
+        AniList::mapped(chain, &mut |id| {
+            if !arm {
+                return Err(Failure::other("offline"));
+            }
+            Ok(match id {
+                1..=5 => ArmRow {
+                    tvdb: Some(267440),
+                    tvdb_season: Some((id).min(3)),
+                },
+                11061 => ArmRow {
+                    tvdb: Some(252322),
+                    tvdb_season: None,
+                },
+                _ => ArmRow::default(),
+            })
+        })
+    }
+
+    /// The phone's cases, to the number: "the prequel guard", "parts
+    /// folded by TVDB season" and "the coming parts: a later part of a
+    /// season out" give season 3, part 3 on 2027-01-10 for Attack on
+    /// Titan and nothing for Hunter x Hunter.
+    #[test]
+    fn the_coming_parts_are_numbered_as_on_the_phone() {
+        let today = Date::parse("2026-12-05").unwrap();
+        // From any entry of the chain: MONSTERS (2024) is no prequel of
+        // 2013's season 1, and the sequel without a format is followed.
+        for start in [1, 3, 5] {
+            let chain = phone_chain(start, true);
+            if start != 5 {
+                let ids: Vec<i64> = chain.iter().map(|n| n.id).collect();
+                assert_eq!(ids, [1, 2, 3, 4, 5], "from {start}");
+            }
+        }
+        let chain = phone_chain(1, true);
+        let groups = AniList::season_groups(&chain);
+        let sizes: Vec<usize> = groups.iter().map(Vec::len).collect();
+        assert_eq!(sizes, [1, 1, 3], "season 3 folds its three parts");
+        assert_eq!(
+            AniList::coming_parts(&chain, today),
+            [ComingSeasonPart {
+                season: 3,
+                part: 3,
+                released: Released::parse("2027-01-10").unwrap(),
+            }]
+        );
+        // Once it is out it is no coming part.
+        let later = Date::parse("2027-01-10").unwrap();
+        assert!(AniList::coming_parts(&chain, later).is_empty());
+        assert!(AniList::coming_parts(&phone_chain(11061, true), today).is_empty());
+        // Without ARM nothing folds, so nothing is a part: never a wrong
+        // number.
+        let bare = phone_chain(1, false);
+        assert_eq!(AniList::season_groups(&bare).len(), 5);
+        assert!(AniList::coming_parts(&bare, today).is_empty());
+        // A season with no part out is an announced season, not a part.
+        let mut early = chain.clone();
+        for node in early.iter_mut().filter(|n| n.id >= 3) {
+            node.start = Released::parse("2027-01-10");
+            node.status = Some("NOT_YET_RELEASED".into());
+        }
+        assert!(AniList::coming_parts(&early, today).is_empty());
     }
 }

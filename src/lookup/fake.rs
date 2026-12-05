@@ -8,7 +8,7 @@ use super::{
     MusicList, MusicPage, MusicRequest, MusicScope, Reply, SeriesPart, SeriesParts, Source,
     TrackInfo,
 };
-use crate::model::{Entry, EntryKind, MediaType, Released, Season, Series, text};
+use crate::model::{Date, Entry, EntryKind, MediaType, Released, Season, Series, text};
 
 /// One match of the catalog, as a constant.
 struct Row {
@@ -852,7 +852,38 @@ pub fn seasons(source: &str) -> Option<super::ShowSeasons> {
             canceled: false,
             kind: None,
         }),
+        // Frieren as the fixture has it: nothing new, but a later part of
+        // its second season on the way ([`season_parts`]).
+        FRIEREN => Some(super::ShowSeasons {
+            seasons: vec![season(1, "2023-09-29"), season(2, "2026-01-16")],
+            canceled: false,
+            kind: Some(EntryKind::Series),
+        }),
         _ => None,
+    }
+}
+
+/// The fixture's Frieren, which the fake knows by its title alone: it is
+/// not in the catalog, so no search finds it.
+const FRIEREN: &str = "fake:anime:frieren";
+
+/// The later parts of a fixture anime's seasons still to come on
+/// `today`: part 2 of Frieren's second season, for Coming soon's
+/// "Season 2, Part 2" row.
+pub fn season_parts(source: &str, today: Date) -> Vec<super::ComingSeasonPart> {
+    let part = super::ComingSeasonPart {
+        season: 2,
+        part: 2,
+        released: Released {
+            year: 2027,
+            month: Some(1),
+            day: Some(15),
+        },
+    };
+    if source == FRIEREN && !part.released.is_released_on(today) {
+        vec![part]
+    } else {
+        Vec::new()
     }
 }
 
@@ -1247,6 +1278,9 @@ impl Source for Fake {
         year: Option<u16>,
         _creator: Option<&str>,
     ) -> Reply<Option<Match>> {
+        if media == MediaType::Anime && title.starts_with("Frieren") {
+            return Ok(Some(Match::new(media, title, FRIEREN)));
+        }
         let hits = search(media, title, None);
         Ok(
             super::text::pick_by_title_and_year(&hits, title, year, |m| &m.title, Match::year)
@@ -1264,6 +1298,14 @@ impl Source for Fake {
 
     fn seasons(&self, source: &str) -> Reply<Option<super::ShowSeasons>> {
         Ok(seasons(source))
+    }
+
+    fn season_parts(&self, source: &str, today: Date) -> Reply<Vec<super::ComingSeasonPart>> {
+        Ok(season_parts(source, today))
+    }
+
+    fn is_own_split(&self, from: Option<&str>) -> bool {
+        from.is_none()
     }
 
     fn series_parts(&self, _source: &str, name: Option<&str>) -> Reply<Option<SeriesParts>> {

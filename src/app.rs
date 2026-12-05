@@ -30,6 +30,7 @@ use crate::preferences::{Preferences, PreferencesFile};
 use crate::repo::Operation;
 use crate::repo::{FixtureLibraryRepository, LibraryRepository, LocalLibraryRepository};
 use crate::screens::{self, Screen, entry, following, library, plans, setup, token};
+use crate::season_parts;
 use crate::settings::{Settings, Source, SyncState, ThemeChoice};
 use crate::shared;
 use crate::storage;
@@ -247,6 +248,9 @@ pub struct App {
     /// The movies' release dates by kind, which Settings › Movies ›
     /// Release dates picks from (`movie_dates.json` in the cache).
     pub movie_dates: movie_dates::Store,
+    /// The later parts of seasons still to come, as the daily check
+    /// recorded them (`season_parts.json` in the cache).
+    pub season_parts: Vec<season_parts::ComingPart>,
     /// What Discover follows, derived from the library, the settings and
     /// the check's creator records; made again when one of them changes
     /// (`refresh_follows`), since the Coming soon header counts it on
@@ -594,6 +598,7 @@ impl App {
             app.lookups = Arc::new(Service::real(&keys, cache.as_deref()));
             app.discover = discover::State::at(cache.as_deref());
             app.movie_dates = movie_dates::Store::at(cache.as_deref());
+            app.season_parts = season_parts::read(cache.as_deref());
             app.today = Timestamp::now().local_date();
             if let Some(dir) = storage::data_dir() {
                 app.shared = shared::Store::at(&dir);
@@ -838,6 +843,7 @@ impl App {
             discover: discover::State::default(),
             shared: shared::Store::default(),
             movie_dates: movie_dates::Store::default(),
+            season_parts: Vec::new(),
             follows: Follows::default(),
             following: None,
             preferences: PreferencesFile::default(),
@@ -934,6 +940,7 @@ impl App {
                 library,
                 settings,
                 &self.movie_dates,
+                &self.season_parts,
                 self.today,
                 self.lookups.is_instant(),
             ),
@@ -1010,20 +1017,48 @@ impl App {
     /// date turned out to have passed already counts as just released
     /// from today (`just_released::late_found`).
     fn movie_dates_checked(&mut self, checked: movie_dates::Checked) {
-        let settings = &self.shared.settings;
-        let library = self.repo.library();
-        let known = just_released::exact_out(library, settings, &self.movie_dates, self.today);
+        let known = self.exact_out();
         if !self.movie_dates.take(checked, self.today) {
             return;
         }
+        self.list_late_found(&known);
+    }
+
+    /// The keys of what is out with an exact date, before a check learns
+    /// more (`just_released::exact_out`).
+    fn exact_out(&self) -> BTreeSet<String> {
+        just_released::exact_out(
+            self.repo.library(),
+            &self.shared.settings,
+            &self.movie_dates,
+            &self.season_parts,
+            self.today,
+        )
+    }
+
+    /// The daily check recorded the later parts of seasons anew: they
+    /// are kept, and one whose date it found already past is listed.
+    fn season_parts_checked(&mut self, parts: Option<Vec<season_parts::ComingPart>>) {
+        let Some(parts) = parts else {
+            return;
+        };
+        let known = self.exact_out();
+        self.season_parts = parts;
+        self.list_late_found(&known);
+    }
+
+    /// Lists in `just_released` what a check found out already, that was
+    /// not in `known` before it.
+    fn list_late_found(&mut self, known: &BTreeSet<String>) {
         let after = just_released::candidates(
             self.repo.library(),
             &self.shared.settings,
             &self.movie_dates,
+            &self.season_parts,
             self.today,
             self.lookups.is_instant(),
         );
-        let late = just_released::late_found(&known, after);
+        let late = just_released::late_found(known, after);
         if late.is_empty() || self.shared.settings.last_opened.is_none() {
             return;
         }
@@ -2436,6 +2471,13 @@ impl App {
             self.shared.settings.release_dates,
         );
         self.discover.list_by(self.shared.settings.release_dates);
+        let coming = &mut self.library.coming;
+        if coming.parts != self.season_parts {
+            coming.parts = self.season_parts.clone();
+        }
+        if coming.hidden != self.shared.settings.not_interested {
+            coming.hidden = self.shared.settings.not_interested.clone();
+        }
         let task = Task::batch([task, self.released_follows(pane)]);
         let task = Task::batch([task, plans::page_turned(self, plan_page, now)]);
         if self.library.selected != selected {
@@ -3248,14 +3290,14 @@ impl App {
             }
             Message::Library(library::Message::AddFound(key)) => return self.add_found(&key),
             Message::Library(library::Message::HideFound(key)) => {
-                let title = self.discover.item(&key).map(discover::Found::full_title);
+                let title = self.coming_title(&key);
                 let edit = shared::Edit::Hide(key.clone());
                 let summary = shared::summary(&edit, title.as_deref(), &self.shared.settings);
                 self.change_shared(edit, summary);
                 self.library.update(library::Message::HideFound(key));
             }
             Message::Library(library::Message::RestoreFound(key)) => {
-                let title = self.discover.item(&key).map(discover::Found::full_title);
+                let title = self.coming_title(&key);
                 let edit = shared::Edit::Restore(key);
                 let summary = shared::summary(&edit, title.as_deref(), &self.shared.settings);
                 self.change_shared(edit, summary);
@@ -3284,7 +3326,9 @@ impl App {
                     .filter_map(|item| Some((item.source.clone(), item.dates?)))
                     .collect();
                 self.movie_dates.record(dates);
+                let parts = outcome.parts.clone();
                 self.discover.finish(*outcome, Timestamp::now());
+                self.season_parts_checked(parts);
                 // Who is no longer active may have been learned.
                 self.refresh_follows();
             }
@@ -3684,7 +3728,8 @@ impl App {
         if self.github.is_some() && !self.shared.known {
             return Task::none();
         }
-        let options = self.discover.start(force);
+        let mut options = self.discover.start(force);
+        options.parts = self.season_parts.clone();
         let service = self.lookups.clone();
         let library = self.repo.library().clone();
         let today = self.today;
@@ -3693,7 +3738,9 @@ impl App {
             let outcome = discover::run_with(
                 &service, &library, today, &settings, &previous, None, &options,
             );
+            let parts = outcome.parts.clone();
             self.discover.finish(outcome, now);
+            self.season_parts_checked(parts);
             self.refresh_follows();
             return Task::none();
         }
@@ -3718,6 +3765,18 @@ impl App {
                 Message::Discover(discover::Message::Done(Box::new(outcome)))
             },
         )
+    }
+
+    /// The title Not interested and Restore name in the commit: a found
+    /// title's, or "Title · Season 3, Part 2" for a later part of a
+    /// season.
+    fn coming_title(&self, key: &str) -> Option<String> {
+        if let Some(found) = self.discover.item(key) {
+            return Some(found.full_title());
+        }
+        let part = self.season_parts.iter().find(|part| part.key() == key)?;
+        let entry = self.repo.library().entry(&part.entry_id)?;
+        Some(format!("{} · {}", entry.title, part.label()))
     }
 
     /// "+ Add" or "Add to library" on a Discover item: a season goes onto

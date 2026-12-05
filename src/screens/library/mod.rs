@@ -344,6 +344,10 @@ pub struct State {
     /// The movies listed by another date than their `released` (Settings
     /// › Movies › Release dates), which the app keeps up to date.
     pub picked: crate::movie_dates::Picked,
+    /// The later parts of seasons still to come and the keys Not
+    /// interested hides, for the lists of what is coming; the app keeps
+    /// them up to date too.
+    pub coming: crate::upcoming::Coming,
     /// Home's Just released: Show on Home, the drill-in and the row
     /// under the pointer.
     pub released: released::State,
@@ -1234,6 +1238,12 @@ impl State {
     /// marked like a selected one meanwhile.
     pub fn menu_on_entry(&self, id: &str) -> bool {
         matches!(&self.menu, Some(menu::Menu { target: menu::Target::Entry(on), .. }) if on == id)
+    }
+
+    /// Whether the right-click menu is open on the Coming soon row of
+    /// the later part with this key.
+    pub fn menu_on_part(&self, key: &str) -> bool {
+        matches!(&self.menu, Some(menu::Menu { target: menu::Target::Part(on), .. }) if on == key)
     }
 
     /// Whether the right-click menu is open on the Just released row

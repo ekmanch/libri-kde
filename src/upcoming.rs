@@ -12,41 +12,66 @@
 //! entries stay out, as in every main list. The order is by the first day
 //! the release counts as out (`Released::available_from`: a month's exact
 //! dates before the month alone, a year alone after that year's months),
+//! A later part of a season still to come (`season_parts`, 2026-12-05)
+//! is a row of its own beside them, "Title · Season 3, Part 2", wanted
+//! when its season is Want, In progress or Done (new episodes of
+//! something watched) and hidden by Not interested under its key
+//! (`anime/frieren#3.2`, `upcoming.not_interested` in `settings.json`,
+//! the phone's list). The order is as before:
 //! undated rows last, then by title; the page groups that order under the
 //! month ("November", "January 2027" outside this year), the year alone
 //! ("2027") and "Date not set", consecutive rows only, as the phone does.
 
 use crate::movie_dates::Picked;
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 
-use crate::model::{Date, Entry, EntryStatus, Library, MediaType, Released};
+use crate::model::{Date, Entry, EntryStatus, Library, MediaType, Released, Season};
+use crate::season_parts::{self, ComingPart};
 
-/// One row on its way: an entry, or one of its seasons.
+/// What the lists of what is coming read beside the library: the later
+/// parts of seasons the daily check recorded, and the keys Not interested
+/// hides. The app keeps it up to date (`screens::library::State::coming`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Coming {
+    pub parts: Vec<ComingPart>,
+    pub hidden: BTreeSet<String>,
+}
+
+/// One row on its way: an entry, one of its seasons, or a later part of
+/// one.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Upcoming<'a> {
     pub entry: &'a Entry,
-    /// The season's number, for an announced season.
+    /// The season's number, for an announced season or a part of one.
     pub season: Option<u32>,
+    /// The part's number within its season, for a later part.
+    pub part: Option<u32>,
     pub released: Option<Released>,
 }
 
 impl<'a> Upcoming<'a> {
-    /// "Season 3", for a season row.
+    /// "Season 3" for a season row, "Season 3, Part 2" for a part.
     pub fn sub(&self) -> Option<String> {
-        self.season.map(|n| format!("Season {n}"))
+        match (self.season, self.part) {
+            (Some(season), Some(part)) => Some(season_parts::label(season, part)),
+            (season, _) => season.map(|n| format!("Season {n}")),
+        }
     }
 
-    /// "Title · Season 3", or the title alone.
+    /// "Title · Season 3", "Title · Season 3, Part 2", or the title
+    /// alone.
     pub fn full_title(&self) -> String {
-        match self.season {
-            Some(n) => format!("{} · Season {n}", self.entry.title),
+        match self.sub() {
+            Some(sub) => format!("{} · {sub}", self.entry.title),
             None => self.entry.title.clone(),
         }
     }
 
-    /// The key the row goes by: the entry's id, or "id#season".
+    /// The key the row goes by: the entry's id, "id#season", or
+    /// "id#season.part".
     pub fn key(&self) -> String {
-        key_of(&self.entry.id, self.season)
+        crate::shared::part_key(&self.entry.id, self.season, self.part)
     }
 
     /// "Movie · Denis Villeneuve", "Show · Dan Erickson".
@@ -66,10 +91,7 @@ impl<'a> Upcoming<'a> {
 
 /// The key of an entry row or a season row.
 pub fn key_of(id: &str, season: Option<u32>) -> String {
-    match season {
-        Some(n) => format!("{id}#{n}"),
-        None => id.to_owned(),
-    }
+    crate::shared::item_key(id, season)
 }
 
 /// Where a release sorts: the first day it counts as out, with no date
@@ -179,14 +201,67 @@ pub fn date_label(released: Option<Released>, today: Date) -> String {
     }
 }
 
+/// Whether a later part of `season` still to come is one the owner asked
+/// for: the season is Want, In progress or Done. A season not set or
+/// dropped is not (the phone's `wantsPart`).
+fn wants_part(season: &Season) -> bool {
+    matches!(
+        season.status,
+        Some(EntryStatus::Want | EntryStatus::InProgress | EntryStatus::Done)
+    )
+}
+
+/// The rows of the recorded parts: each part whose show and season are
+/// still in `library`, whose date is still ahead and whose season is
+/// wanted, those Not interested hides apart (`hidden` picks them).
+fn part_rows<'a>(
+    library: &'a Library,
+    today: Date,
+    coming: &Coming,
+    hidden: bool,
+) -> Vec<Upcoming<'a>> {
+    let mut rows = Vec::new();
+    for part in &coming.parts {
+        let Some(entry) = library.entry(&part.entry_id) else {
+            continue;
+        };
+        let mut seasons = entry.season_list().iter();
+        let wanted = seasons
+            .find(|s| s.season == part.season)
+            .is_some_and(wants_part);
+        if !wanted
+            || entry.seasonal_only
+            || part.released.is_released_on(today)
+            || coming.hidden.contains(&part.key()) != hidden
+        {
+            continue;
+        }
+        rows.push(Upcoming {
+            entry,
+            season: Some(part.season),
+            part: Some(part.part),
+            released: Some(part.released),
+        });
+    }
+    rows
+}
+
+/// The later parts Not interested hides, for the page's Hidden group.
+pub fn hidden_parts<'a>(library: &'a Library, today: Date, coming: &Coming) -> Vec<Upcoming<'a>> {
+    let mut rows = part_rows(library, today, coming, true);
+    sort(&mut rows);
+    rows
+}
+
 /// Everything the owner has on the way in `library`, in the lists'
 /// order: the phone's `upcomingItems` kept to its wanted rows.
 pub fn library_upcoming<'a>(
     library: &'a Library,
     today: Date,
     picked: &Picked,
+    coming: &Coming,
 ) -> Vec<Upcoming<'a>> {
-    let mut rows = Vec::new();
+    let mut rows = part_rows(library, today, coming, false);
     for entry in &library.entries {
         if entry.seasonal_only {
             continue;
@@ -205,6 +280,7 @@ pub fn library_upcoming<'a>(
                 rows.push(Upcoming {
                     entry,
                     season: Some(season.season),
+                    part: None,
                     released: season.released,
                 });
             }
@@ -219,6 +295,7 @@ pub fn library_upcoming<'a>(
             released => rows.push(Upcoming {
                 entry,
                 season: None,
+                part: None,
                 released,
             }),
         }
@@ -251,7 +328,7 @@ pub fn compare(a: SortKey, a_title: &str, b: SortKey, b_title: &str) -> Ordering
 mod tests {
     use super::*;
     use crate::fixtures;
-    use crate::model::{EntryStatus, Season, codec};
+    use crate::model::codec;
 
     fn today() -> Date {
         Date::parse("2026-11-07").unwrap()
@@ -340,7 +417,7 @@ mod tests {
             .find(|e| e.id == "books/piranesi-2020")
             .unwrap()
             .released = None;
-        let rows = library_upcoming(&library, today(), &Picked::default());
+        let rows = library_upcoming(&library, today(), &Picked::default(), &Coming::default());
         let keys: Vec<String> = rows.iter().map(Upcoming::key).collect();
         assert_eq!(
             keys,
@@ -359,7 +436,7 @@ mod tests {
             .as_mut()
             .unwrap()[1]
             .status = Some(EntryStatus::Want);
-        let rows = library_upcoming(&library, today(), &Picked::default());
+        let rows = library_upcoming(&library, today(), &Picked::default(), &Coming::default());
         let keys: Vec<String> = rows.iter().map(Upcoming::key).collect();
         assert_eq!(
             keys[2], "shows/stranger-things-2016#2",
@@ -375,5 +452,69 @@ mod tests {
         assert_eq!(of_type(&rows, MediaType::Shows).len(), 1);
         // Nothing seasonal-only, nothing out.
         assert!(rows.iter().all(|r| !r.entry.seasonal_only));
+    }
+
+    /// A later part of a season is its own row: while its season is
+    /// Want, In progress or Done, until its day, unless hidden.
+    #[test]
+    fn a_coming_part_is_a_row_of_its_own() {
+        const ANIME: &str = "anime/frieren-beyond-journeys-end-2023";
+        let mut library = library();
+        let part = |season: u32, released: &str| ComingPart {
+            entry_id: ANIME.into(),
+            season,
+            part: 2,
+            released: Released::parse(released).unwrap(),
+        };
+        let mut coming = Coming {
+            // Season 2 is in progress, season 1 done; season 9 is not in
+            // the library, and "ghost" is no entry.
+            parts: vec![
+                part(2, "2026-12-03"),
+                part(1, "2027-02"),
+                part(9, "2026-12-03"),
+                ComingPart {
+                    entry_id: "anime/ghost".into(),
+                    ..part(1, "2026-12-03")
+                },
+            ],
+            hidden: BTreeSet::new(),
+        };
+        let keys = |library: &Library, coming: &Coming, today: Date| -> Vec<String> {
+            let rows = library_upcoming(library, today, &Picked::default(), coming);
+            let parts = rows.iter().filter(|row| row.part.is_some());
+            parts.map(Upcoming::key).collect()
+        };
+        let both = [format!("{ANIME}#2.2"), format!("{ANIME}#1.2")];
+        assert_eq!(keys(&library, &coming, today()), both);
+        let rows = library_upcoming(&library, today(), &Picked::default(), &coming);
+        let row = rows.iter().find(|row| row.key() == both[0]).unwrap();
+        assert_eq!(
+            row.full_title(),
+            "Frieren: Beyond Journey's End · Season 2, Part 2"
+        );
+        assert_eq!(row.sub().as_deref(), Some("Season 2, Part 2"));
+        assert_eq!(row.line(), "Anime · Madhouse");
+        assert_eq!(date_label(row.released, today()), "Dec 3");
+        // In the lists' order, by its own date: after the game of Nov 19.
+        let at = |key: &str| rows.iter().position(|row| row.key() == key).unwrap();
+        assert!(at("games/grand-theft-auto-vi-2026") < at(&both[0]));
+        assert!(at(&both[0]) < at(&both[1]));
+        // On its day it is out, and no longer coming.
+        let day = Date::parse("2026-12-03").unwrap();
+        assert_eq!(keys(&library, &coming, day), [both[1].clone()]);
+        // Not interested hides it by its key, and Hidden lists it.
+        coming.hidden.insert(both[0].clone());
+        assert_eq!(keys(&library, &coming, today()), [both[1].clone()]);
+        let hidden = hidden_parts(&library, today(), &coming);
+        assert_eq!(hidden.len(), 1);
+        assert_eq!(hidden[0].key(), both[0]);
+        coming.hidden.clear();
+        // A season not set or dropped has no part row.
+        let show = library.entries.iter_mut().find(|e| e.id == ANIME).unwrap();
+        let seasons = show.seasons.as_mut().unwrap();
+        seasons[1].status = None;
+        seasons[0].status = Some(EntryStatus::Dnf);
+        assert!(keys(&library, &coming, today()).is_empty());
     }
 }

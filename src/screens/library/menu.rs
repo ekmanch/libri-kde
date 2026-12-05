@@ -37,6 +37,10 @@ pub enum Target {
     Artist(String),
     /// A title Discover found, by its key.
     Found(String),
+    /// A later part of a season on the Coming soon page, by its key
+    /// ("id#season.part"): the title's own menu, with Not interested
+    /// (or Restore).
+    Part(String),
     /// A row of Home's Just released, by its item key (the entry's id,
     /// or "id#season"): the title's own menu, with Dismiss and Dismiss
     /// all.
@@ -49,7 +53,7 @@ impl Target {
     pub fn entry_id(&self) -> Option<&str> {
         match self {
             Target::Entry(id) => Some(id),
-            Target::Released(key) => Some(key.split('#').next().unwrap_or(key)),
+            Target::Released(key) | Target::Part(key) => Some(key.split('#').next().unwrap_or(key)),
             _ => None,
         }
     }
@@ -239,6 +243,23 @@ pub fn items(app: &App, target: &Target) -> Option<(String, Vec<Item>)> {
                 does: Does::Run(Action::Delete),
             });
             Some((entry.title.clone(), items))
+        }
+        Target::Part(key) => {
+            // The usual title menu, with the way to hide the row (or
+            // bring it back) before Copy title.
+            let entry = Target::Entry(target.entry_id()?.to_owned());
+            let (title, mut items) = items(app, &entry)?;
+            let (_, part) = key.split_once('#')?;
+            let (season, part) = part.split_once('.')?;
+            let label = crate::season_parts::label(season.parse().ok()?, part.parse().ok()?);
+            let hide = if app.shared.settings.not_interested.contains(key) {
+                row("Restore", "", Action::Restore)
+            } else {
+                row("Not interested", "Hides this part", Action::NotInterested)
+            };
+            let at = items.len().saturating_sub(3);
+            items.splice(at..at, [Item::Separator, hide]);
+            Some((format!("{title} · {label}"), items))
         }
         Target::Released(key) => {
             // The usual title menu, with the two ways out of the list
@@ -510,6 +531,14 @@ pub fn run(app: &mut App, action: Action) -> Task<AppMessage> {
         Target::Series { media, name } => run_on_series(app, media, name, action),
         Target::Artist(name) => run_on_artist(app, name, action),
         Target::Found(key) => run_on_found(app, key, action),
+        Target::Part(key) => match action {
+            Action::NotInterested => app.act(msg(Message::HideFound(key))),
+            Action::Restore => app.act(msg(Message::RestoreFound(key))),
+            action => {
+                let id = key.split('#').next().unwrap_or(&key).to_owned();
+                run_on_entry(app, id, action)
+            }
+        },
         Target::Released(key) => match action {
             Action::Dismiss => app.act(msg(Message::ReleasedDismiss(vec![key]))),
             Action::DismissAll => {

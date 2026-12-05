@@ -216,6 +216,16 @@ impl Item {
         }
     }
 
+    /// The item a candidate becomes on `shown`; only a part keeps its
+    /// date, which `library.json` does not hold.
+    fn of(candidate: &Candidate, shown: Date) -> Item {
+        Item {
+            part: candidate.part,
+            released: candidate.part.map(|_| candidate.released),
+            ..Item::new(candidate.id.clone(), candidate.season, shown)
+        }
+    }
+
     /// Part `part` of `season`, out on `released`.
     pub fn part(
         id: impl Into<String>,
@@ -326,19 +336,24 @@ impl Item {
 pub struct Candidate {
     pub id: String,
     pub season: Option<u32>,
+    /// The part's number, for a later part of `season`.
+    pub part: Option<u32>,
     pub released: Date,
     pub title: String,
 }
 
 impl Candidate {
     pub fn key(&self) -> String {
-        item_key(&self.id, self.season)
+        part_key(&self.id, self.season, self.part)
     }
 
     fn to_json(&self) -> Value {
         let mut json = json!({"id": self.id, "released": self.released.to_string()});
         if let Some(season) = self.season {
             json["season"] = json!(season);
+        }
+        if let Some(part) = self.part {
+            json["part"] = json!(part);
         }
         if !self.title.is_empty() {
             json["title"] = json!(self.title);
@@ -352,6 +367,10 @@ impl Candidate {
             season: match &json["season"] {
                 Value::Null => None,
                 season => Some(u32::try_from(season.as_u64()?).ok()?),
+            },
+            part: match &json["part"] {
+                Value::Null => None,
+                part => Some(u32::try_from(part.as_u64()?).ok()?),
             },
             released: Date::parse(json["released"].as_str()?)?,
             title: json["title"].as_str().unwrap_or_default().to_owned(),
@@ -527,8 +546,7 @@ impl Settings {
                         {
                             continue;
                         }
-                        self.just_released
-                            .push(Item::new(c.id.clone(), c.season, today));
+                        self.just_released.push(Item::of(c, today));
                     }
                 }
                 // Forward on every open, never back.
@@ -541,7 +559,7 @@ impl Settings {
                 let added: Vec<Item> = self
                     .found(*today, candidates)
                     .into_iter()
-                    .map(|c| Item::new(c.id.clone(), c.season, *today))
+                    .map(|c| Item::of(c, *today))
                     .collect();
                 self.just_released.extend(added);
                 self.just_released.sort_by(Item::order);
@@ -1368,6 +1386,7 @@ mod tests {
         Candidate {
             id: id.into(),
             season,
+            part: None,
             released: day(released),
             title: id.rsplit('/').next().unwrap_or(id).to_owned(),
         }
@@ -1644,6 +1663,55 @@ mod tests {
             title: String::new(),
         });
         assert_eq!(keys(&after), ["anime/frieren#3.3"]);
+    }
+
+    /// The same part found by both apps is one item: the phone listed it
+    /// yesterday, this computer's open finds it too, from an older copy.
+    #[test]
+    fn a_part_found_by_both_apps_is_one_item() {
+        let part = Candidate {
+            part: Some(2),
+            ..candidate("anime/frieren", Some(3), "2026-12-03")
+        };
+        assert_eq!(part.key(), "anime/frieren#3.2");
+        // The phone's open, on Dec 4.
+        let mut theirs = opened("2026-12-01");
+        theirs.apply(&open("2026-12-04", std::slice::from_ref(&part)));
+        assert_eq!(
+            theirs.just_released(),
+            [Item::part(
+                "anime/frieren",
+                3,
+                2,
+                day("2026-12-03"),
+                day("2026-12-04")
+            )]
+        );
+        // This computer's, on Dec 5, queued against the copy of Dec 1 and
+        // made again on GitHub's: the edit travels with the part.
+        let ours = open("2026-12-05", std::slice::from_ref(&part));
+        assert_eq!(Edit::from_json(&ours.to_json()), Some(ours.clone()));
+        let mut mine = opened("2026-12-01");
+        mine.apply(&ours);
+        assert_eq!(keys(&mine), ["anime/frieren#3.2"]);
+        let text = merged(Some(&encode(&theirs)), &[ours]).unwrap().unwrap();
+        let after = decode(&text).unwrap();
+        assert_eq!(keys(&after), ["anime/frieren#3.2"]);
+        let item = &after.just_released()[0];
+        assert_eq!(item.shown, day("2026-12-04"), "the day it was first shown");
+        assert_eq!(item.released, Some(day("2026-12-03")));
+        assert!(text.contains(
+            r#"      "season": 3,
+      "part": 2,
+      "released": "2026-12-03",
+      "shown": "2026-12-04""#
+        ));
+        // Its season, out the same day, is another item beside it.
+        let season = candidate("anime/frieren", Some(3), "2026-12-03");
+        let mut both = opened("2026-12-01");
+        both.apply(&open("2026-12-05", &[part, season]));
+        assert_eq!(keys(&both), ["anime/frieren#3", "anime/frieren#3.2"]);
+        assert_eq!(both.just_released()[0].released, None);
     }
 
     #[test]

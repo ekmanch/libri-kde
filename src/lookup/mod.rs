@@ -9,6 +9,7 @@
 mod anilist;
 pub mod apple_artists;
 pub mod apple_music;
+mod arm;
 pub mod books;
 mod deezer;
 pub mod fake;
@@ -383,6 +384,15 @@ pub struct ShowSeasons {
     pub kind: Option<EntryKind>,
 }
 
+/// A later part of a season still to come, as its source numbers it:
+/// "Season 3, Part 2" is season 3, part 2 (the phone's `ComingSeasonPart`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComingSeasonPart {
+    pub season: u32,
+    pub part: u32,
+    pub released: Released,
+}
+
 /// One part of a series as the lookup lists it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SeriesPart {
@@ -648,6 +658,19 @@ pub trait Source: Send + Sync {
     /// the series' own order, or `None` when the provider knows none.
     /// `name` is the series name the entry carries, for a provider that
     /// lists parts by name.
+    /// The later parts of the seasons of the series `source` that are
+    /// still to come on `today`; none for a source that has no parts.
+    fn season_parts(&self, _source: &str, _today: Date) -> Reply<Vec<ComingSeasonPart>> {
+        Ok(Vec::new())
+    }
+
+    /// Whether `from` (an entry's `seasons_from`) names this source's own
+    /// split of a series into seasons, the only one its parts are
+    /// numbered in.
+    fn is_own_split(&self, _from: Option<&str>) -> bool {
+        false
+    }
+
     fn series_parts(&self, _source: &str, _name: Option<&str>) -> Reply<Option<SeriesParts>> {
         Ok(None)
     }
