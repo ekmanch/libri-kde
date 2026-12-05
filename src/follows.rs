@@ -194,15 +194,17 @@ pub fn artist_id(name: &str) -> String {
 }
 
 /// Whether a show is asked for new seasons: linked to a lookup that lists
-/// seasons, and not dropped. `instant` is the fake, which knows the
-/// fixture's shows without ids.
+/// seasons, and not dropped (decided 2026-12-05 for both apps: every show
+/// and anime series but the DNF ones, a seasonal-only one too; unticking
+/// it in Following is what turns it off). `instant` is the fake, which
+/// knows the fixture's shows without ids.
 pub fn is_asked(entry: &Entry, instant: bool) -> bool {
     let linked = instant
         || entry
             .source
             .as_deref()
             .is_some_and(|s| s.starts_with("tmdb:tv:") || s.starts_with("anilist:"));
-    entry.uses_seasons() && linked && entry.status != EntryStatus::Dnf && !entry.seasonal_only
+    entry.uses_seasons() && linked && entry.status != EntryStatus::Dnf
 }
 
 /// The shows and anime series followed for new seasons, before the
@@ -713,5 +715,20 @@ mod tests {
             Some((Kind::Series, "movies/halo"))
         );
         assert_eq!(parse_key("nothing"), None);
+    }
+
+    /// Decided 2026-12-05 for both apps: every show and anime series is
+    /// asked for new seasons but the DNF ones; a seasonal-only one too.
+    #[test]
+    fn a_seasonal_only_show_is_asked_and_a_dnf_one_is_not() {
+        let library = crate::model::codec::decode(crate::fixtures::LIBRARY_JSON).unwrap();
+        let mut show = library
+            .entry("shows/over-the-garden-wall-2014")
+            .unwrap()
+            .clone();
+        assert!(show.seasonal_only);
+        assert!(is_asked(&show, true));
+        show.status = EntryStatus::Dnf;
+        assert!(!is_asked(&show, true));
     }
 }
