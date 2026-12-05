@@ -956,6 +956,13 @@ impl Source for AniList {
         let mut full = found.clone();
         full.seasons = seasons;
         full.seasons_from = Some(from);
+        // The show the episode titles and the other splits come from,
+        // which a pick writes as the entry's `tmdb` (the phone's
+        // `LookupMatch.tmdb`); TMDB not answering leaves it out.
+        full.tmdb = self
+            .tmdb_show(AniList::parse(&found.source)?, None)
+            .ok()
+            .flatten();
         Ok(full)
     }
 

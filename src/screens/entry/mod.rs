@@ -11,6 +11,7 @@ mod dialogs;
 mod form;
 pub mod seasons;
 pub mod series;
+mod split;
 pub mod tracks;
 
 pub use form::LOOKUP_ID;
@@ -25,6 +26,7 @@ use iced::{Element, Task};
 
 use crate::app::{App, Message as AppMessage};
 use crate::artwork::Wants;
+use crate::lookup::split::SeasonSplit;
 use crate::lookup::{
     self, ArtistHit, GamePlatform, Match, MusicList, MusicPage, MusicRequest, MusicScope,
     SearchResult, Service,
@@ -138,6 +140,20 @@ pub struct Form {
     /// The seasons are only the Season 1 a search hit's date gave, until
     /// the pick's details bring the real list.
     seasons_seeded: bool,
+    /// The ways the sources split the show into seasons, once read
+    /// (`split`); "Split into" is offered with more than one.
+    pub splits: Option<Vec<SeasonSplit>>,
+    /// The show and TMDB show the splits were asked for, so another asks
+    /// again and a late answer for an earlier one is dropped.
+    splits_key: Option<String>,
+    /// Counts the changes to the TMDB show field, so the splits are read
+    /// once the typing pauses.
+    splits_generation: u64,
+    /// The Split into dialog, open over the form: the row selected.
+    pub split_dialog: Option<usize>,
+    /// An anime series' TMDB show as typed: "tmdb:tv:209867", or the
+    /// number alone; empty for none.
+    pub tmdb: String,
     /// The season whose status menu is open.
     pub season_menu: Option<u32>,
     /// An anime's "Series or movie"; `None` for an anime from before kinds
@@ -324,6 +340,10 @@ impl MusicLookup {
     }
 }
 
+/// Text in the TMDB show field that names no show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotAShow;
+
 /// Work a form change asks the app to start.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pending {
@@ -362,6 +382,14 @@ pub enum Pending {
     },
     /// The lookup's list back at its top: another list is in it.
     ScrollTop,
+    /// The TMDB show field changed: the splits are read after a pause.
+    SplitsDebounce(u64),
+    /// The splits of the show `source` for the form's entry as it stands.
+    Splits {
+        key: String,
+        source: String,
+        entry: Box<Entry>,
+    },
 }
 
 /// What a form change needs of the app: the library, the day, the default
@@ -373,6 +401,9 @@ pub struct Context<'a> {
     pub service: &'a Service,
     /// IGDB's platforms, once loaded.
     pub platforms: Option<Vec<GamePlatform>>,
+    /// The lookup id the edited entry was matched to on this computer,
+    /// when it carries none itself.
+    pub matched: Option<String>,
 }
 
 impl Context<'_> {
@@ -761,6 +792,20 @@ pub enum Message {
     SeasonStatus(u32, Option<EntryStatus>),
     SeasonCatchUp(u32),
     FormSeasonMenu(Option<u32>),
+    /// The form asks for the ways its show can be split, when it has not.
+    AskSplits,
+    SplitsDue(u64),
+    Splits {
+        key: String,
+        splits: Option<Vec<SeasonSplit>>,
+    },
+    /// "Split into": the dialog, the row selected in it, and its buttons.
+    OpenSplit,
+    SelectSplit(usize),
+    UseSplit,
+    CloseSplit,
+    /// The TMDB show field.
+    TmdbShow(String),
     RemoveSeasonDraft(u32),
     AddSeason,
     AnimeKind(EntryKind),
@@ -827,6 +872,11 @@ impl Form {
             },
             seasons_from: None,
             seasons_seeded: false,
+            splits: None,
+            splits_key: None,
+            splits_generation: 0,
+            split_dialog: None,
+            tmdb: String::new(),
             season_menu: None,
             anime_kind: None,
             pages: String::new(),
@@ -888,6 +938,7 @@ impl Form {
                 .collect(),
             seasons_from: entry.seasons_from.clone(),
             seasons_seeded: false,
+            tmdb: entry.tmdb.clone().unwrap_or_default(),
             anime_kind: entry
                 .kind
                 .filter(|k| matches!(k, EntryKind::Series | EntryKind::Movie)),
@@ -1407,6 +1458,7 @@ impl Form {
     /// (at once from the fake).
     fn pick(&mut self, found: Match, ctx: &Context) {
         self.seasons_seeded = false;
+        self.take_tmdb(&found);
         if self.editing.is_some() {
             self.refill(&found, ctx.library);
         } else {
@@ -1422,10 +1474,176 @@ impl Form {
             {
                 self.apply_details(&full, ctx.library);
             }
+            self.ask_splits(ctx);
             return;
         }
         self.fetching = Some(found.source.clone());
         self.pending.push(Pending::Details(Box::new(found)));
+        self.ask_splits(ctx);
+    }
+
+    /// An anime's TMDB show follows the pick: the match's, and a pick of
+    /// the same anime keeps the one set when TMDB did not answer this
+    /// time (the phone's `_applyMatch`). Before the form takes the
+    /// match's id.
+    fn take_tmdb(&mut self, found: &Match) {
+        match &found.tmdb {
+            Some(tmdb) => self.tmdb = tmdb.clone(),
+            None if self.source.as_deref() != Some(found.source.as_str()) => self.tmdb.clear(),
+            None => {}
+        }
+    }
+
+    /// The TMDB show as it would be saved: `Ok(None)` for an empty field,
+    /// `Err` for text that names no show.
+    pub fn typed_tmdb(&self) -> Result<Option<String>, NotAShow> {
+        let typed = self.tmdb.trim();
+        let digits = typed.strip_prefix("tmdb:tv:").unwrap_or(typed);
+        if typed.is_empty() {
+            Ok(None)
+        } else if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            Ok(Some(format!("tmdb:tv:{digits}")))
+        } else {
+            Err(NotAShow)
+        }
+    }
+
+    /// Whether the form has the TMDB show field: an anime series.
+    pub fn has_tmdb_field(&self) -> bool {
+        self.media == MediaType::Anime && self.uses_seasons()
+    }
+
+    /// The show the splits are read for, and the entry as it stands;
+    /// `None` when the form has no seasons, or no lookup id to ask by.
+    fn split_probe(&self, ctx: &Context) -> Option<(String, Entry)> {
+        if !self.uses_seasons() {
+            return None;
+        }
+        let base = self.editing.as_deref().and_then(|id| ctx.library.entry(id));
+        let source = self.source.clone().or_else(|| {
+            ctx.matched
+                .clone()
+                .filter(|_| base.is_some_and(|b| b.media == self.media))
+        })?;
+        let mut entry = self.entry(base, ctx.library, ctx.today);
+        if self.has_tmdb_field() {
+            entry.tmdb = self.typed_tmdb().ok().flatten();
+        }
+        Some((source, entry))
+    }
+
+    /// Reads the ways the sources split the show, once per show and TMDB
+    /// show (the phone's `_loadSplits`). The seasons are never moved when
+    /// they arrive: a pick's are in the automatic split already.
+    fn ask_splits(&mut self, ctx: &Context) {
+        let Some((source, entry)) = self.split_probe(ctx) else {
+            self.splits = None;
+            self.splits_key = None;
+            self.split_dialog = None;
+            return;
+        };
+        let key = format!("{source}|{}", entry.tmdb.as_deref().unwrap_or_default());
+        if self.splits_key.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        self.splits_key = Some(key.clone());
+        self.splits = None;
+        self.split_dialog = None;
+        if ctx.service.is_instant() {
+            self.splits = ctx.service.source_of(&source).and_then(|provider| {
+                lookup::split::load(
+                    provider,
+                    &lookup::store::Stores::default(),
+                    &source,
+                    &entry,
+                    crate::clock::Timestamp::now(),
+                )
+            });
+            return;
+        }
+        self.pending.push(Pending::Splits {
+            key,
+            source,
+            entry: Box::new(entry),
+        });
+    }
+
+    /// The split the seasons are in now among those read: the one the
+    /// form names, else the one their shape fits; `None` for seasons set
+    /// by hand, or while the splits are not known (the phone's
+    /// `_currentSplit`).
+    pub fn current_split(&self, today: Date) -> Option<&SeasonSplit> {
+        let splits = self.splits.as_ref()?;
+        let seasons = self.season_list();
+        if seasons.iter().all(|s| s.manual == Some(true)) {
+            return None;
+        }
+        if let Some(from) = self.seasons_from.as_deref()
+            && let Some(split) = splits.iter().find(|s| s.has(from))
+        {
+            return Some(split);
+        }
+        SeasonSplit::fitting(splits, &seasons, today)
+    }
+
+    /// Whether "Split into" is offered: the sources split the show in
+    /// more than one way.
+    pub fn offers_split(&self) -> bool {
+        self.uses_seasons() && self.splits.as_ref().is_some_and(|s| s.len() > 1)
+    }
+
+    /// The picker's rows: the splits, fewest seasons first; "Set by hand"
+    /// is the row after the last.
+    pub fn split_rows(&self) -> Vec<&SeasonSplit> {
+        SeasonSplit::ordered(self.splits.as_deref().unwrap_or_default())
+    }
+
+    /// The row of the split the seasons are in; Set by hand's without one.
+    pub fn current_split_row(&self, today: Date) -> usize {
+        let rows = self.split_rows();
+        let current = self.current_split(today);
+        rows.iter()
+            .position(|s| current.is_some_and(|c| std::ptr::eq(*s, c)))
+            .unwrap_or(rows.len())
+    }
+
+    /// The seasons as the picker's row `row` would leave them, with the
+    /// split they would be in: the statuses carried over by episode range
+    /// from the split they are in now; for Set by hand the seasons as
+    /// they are, every one marked as set by hand.
+    pub fn seasons_in_row(&self, row: usize, today: Date) -> (Vec<Season>, Option<&SeasonSplit>) {
+        let seasons = self.season_list();
+        let Some(target) = self.split_rows().get(row).copied() else {
+            let by_hand = seasons
+                .into_iter()
+                .map(|s| Season {
+                    manual: Some(true),
+                    ..s
+                })
+                .collect();
+            return (by_hand, None);
+        };
+        let current = self.current_split(today);
+        let moved = if current.is_some_and(|c| c.same_as(target)) {
+            seasons
+        } else {
+            target.seasons_from(&seasons, current, today)
+        };
+        (moved, Some(target))
+    }
+
+    /// "Use this split": the seasons move into the selected row's split,
+    /// which Save writes as `seasons_from`; Set by hand names none.
+    fn use_split(&mut self, today: Date) {
+        let Some(row) = self.split_dialog.take() else {
+            return;
+        };
+        let (seasons, split) = self.seasons_in_row(row, today);
+        let from = split.map(|s| s.id().to_owned());
+        self.seasons = seasons.iter().map(SeasonDraft::from_season).collect();
+        self.seasons_from = from;
+        self.seasons_seeded = false;
+        self.season_menu = None;
     }
 
     /// The details of the picked match: what the search left out.
@@ -1433,6 +1651,7 @@ impl Form {
         if Some(full.source.as_str()) != self.source.as_deref() {
             return;
         }
+        self.take_tmdb(full);
         self.take_lookup_fields(full, true);
         self.picked_match = Some(full.clone());
         self.date_by_platforms(true);
@@ -2014,6 +2233,7 @@ impl Form {
         !self.title.trim().is_empty()
             && self.released_is_valid()
             && self.seasons.iter().all(SeasonDraft::is_valid)
+            && (!self.has_tmdb_field() || self.typed_tmdb().is_ok())
             && self.pages.trim().bytes().all(|b| b.is_ascii_digit())
             && self
                 .series_number
@@ -2033,6 +2253,7 @@ impl Form {
             && self.season_menu.is_none()
             && self.other_platform.is_none()
             && !self.cover_dialog
+            && self.split_dialog.is_none()
             && self.replace.is_none()
     }
 
@@ -2161,9 +2382,9 @@ impl Form {
             MediaType::Anime => self.anime_kind,
             _ => None,
         };
-        // The TMDB show of an anime series stays through an edit (the
-        // form has no field for it yet); a type change or marking the
-        // anime a movie clears it, as on the phone.
+        // The TMDB show of an anime is the form's field for a series, and
+        // stays as it is for one without a kind; a type change or marking
+        // the anime a movie clears it, as on the phone.
         if !is(MediaType::Anime)
             || base.is_some_and(|b| b.media != self.media)
             || self.anime_kind == Some(EntryKind::Movie)
@@ -2175,6 +2396,26 @@ impl Form {
                 entry.cover_from = None;
             }
             entry.tmdb = None;
+        } else if self.has_tmdb_field()
+            && let Ok(typed) = self.typed_tmdb()
+        {
+            // The TMDB show field. The show's poster follows the link it
+            // came from, and AniList's own id goes with a link taken away
+            // (the phone's `coverFromAfterTmdbChange`).
+            let old = entry.tmdb.take();
+            if old != typed && entry.cover_from.is_some() && entry.cover_from == old {
+                entry.cover_from = typed.clone();
+            } else if old.is_some()
+                && typed.is_none()
+                && entry.cover_from == entry.source
+                && entry
+                    .cover_from
+                    .as_deref()
+                    .is_some_and(|c| c.starts_with("anilist:"))
+            {
+                entry.cover_from = None;
+            }
+            entry.tmdb = typed;
         }
         entry.pages = (is(MediaType::Books))
             .then(|| self.pages.trim().parse::<u32>().ok())
@@ -2333,6 +2574,7 @@ fn handle(app: &mut App, message: Message) -> Task<AppMessage> {
         Message::Edit(id) => {
             let entry = app.repo.library().entry(&id).expect("checked above");
             app.dialog = Some(Dialog::Form(Box::new(Form::edit(entry))));
+            return form_update(app, Message::AskSplits);
         }
         Message::EditTags(id) => {
             let entry = app.repo.library().entry(&id).expect("checked above");
@@ -2516,12 +2758,22 @@ fn form_update(app: &mut App, message: Message) -> Task<AppMessage> {
         .and_then(|p| p.as_ref().ok())
         .cloned();
     let service = app.lookups.clone();
+    let stores = app.artwork.stores().clone();
+    let matched = match &app.dialog {
+        Some(Dialog::Form(form)) => form
+            .editing
+            .as_deref()
+            .and_then(|id| library.entry(id))
+            .and_then(|entry| app.artwork.source_of(entry)),
+        _ => None,
+    };
     let ctx = Context {
         library: &library,
         today: app.today,
         platform: platform.as_deref(),
         service: &service,
         platforms,
+        matched,
     };
     let Some(Dialog::Form(form) | Dialog::Tags(form)) = &mut app.dialog else {
         return Task::none();
@@ -2566,7 +2818,7 @@ fn form_update(app: &mut App, message: Message) -> Task<AppMessage> {
     if app.dialog.is_some() {
         app.library.close_popovers();
     }
-    start_pending(&service, pending)
+    start_pending(&service, &stores, pending)
 }
 
 /// The moves a type change asks of the entry's own cover files: each
@@ -2600,7 +2852,11 @@ fn move_covers(app: &App, entry: &mut Entry) -> Vec<crate::covers::Change> {
 }
 
 /// The tasks for the work a form change asked for.
-fn start_pending(service: &Arc<Service>, pending: Vec<Pending>) -> Task<AppMessage> {
+fn start_pending(
+    service: &Arc<Service>,
+    stores: &lookup::store::Stores,
+    pending: Vec<Pending>,
+) -> Task<AppMessage> {
     let tasks = pending.into_iter().map(|work| match work {
         Pending::Debounce(generation) => {
             Task::perform(async { tokio::time::sleep(DEBOUNCE).await }, move |_| {
@@ -2618,6 +2874,34 @@ fn start_pending(service: &Arc<Service>, pending: Vec<Pending>) -> Task<AppMessa
                 service.search_steps(&query, media, platform.as_ref(), step);
             })
             .map(move |result| AppMessage::Entry(Message::SearchStep { generation, result }))
+        }
+        Pending::SplitsDebounce(generation) => {
+            Task::perform(async { tokio::time::sleep(DEBOUNCE).await }, move |_| {
+                AppMessage::Entry(Message::SplitsDue(generation))
+            })
+        }
+        Pending::Splits { key, source, entry } => {
+            let service = service.clone();
+            let stores = stores.clone();
+            Task::perform(
+                crate::app::blocking(move || {
+                    Ok(service.source_of(&source).and_then(|provider| {
+                        lookup::split::load(
+                            provider,
+                            &stores,
+                            &source,
+                            &entry,
+                            crate::clock::Timestamp::now(),
+                        )
+                    }))
+                }),
+                move |result| {
+                    AppMessage::Entry(Message::Splits {
+                        key: key.clone(),
+                        splits: result.ok().flatten(),
+                    })
+                },
+            )
         }
         Pending::Details(found) => {
             let service = service.clone();
@@ -2987,6 +3271,7 @@ fn update_form(form: &mut Form, message: Message, ctx: &Context) -> Option<Vec<O
             form.seasons_from = None;
             form.seasons_seeded = false;
             form.ensure_season();
+            form.ask_splits(ctx);
             form.search(ctx);
         }
         Message::Query(query) => {
@@ -3057,6 +3342,7 @@ fn update_form(form: &mut Form, message: Message, ctx: &Context) -> Option<Vec<O
                 form.fetching = None;
                 if let Ok(full) = result {
                     form.apply_details(&full, library);
+                    form.ask_splits(ctx);
                 }
             }
         }
@@ -3098,6 +3384,13 @@ fn update_form(form: &mut Form, message: Message, ctx: &Context) -> Option<Vec<O
             form.platform_query.clear();
             form.picked = None;
             form.search(ctx);
+        }
+        // ↑ and ↓ in Split into compare the splits.
+        Message::MovePick(step) if form.split_dialog.is_some() => {
+            let count = form.split_rows().len() as isize + 1;
+            form.split_dialog = form
+                .split_dialog
+                .map(|row| (row as isize + step).clamp(0, count - 1) as usize);
         }
         Message::MovePick(step) => {
             let count = form.rows().count();
@@ -3210,7 +3503,44 @@ fn update_form(form: &mut Form, message: Message, ctx: &Context) -> Option<Vec<O
         Message::AnimeKind(kind) => {
             form.anime_kind = Some(kind);
             form.ensure_season();
+            form.ask_splits(ctx);
         }
+        Message::AskSplits => form.ask_splits(ctx),
+        Message::TmdbShow(typed) => {
+            form.tmdb = typed;
+            if form.typed_tmdb().is_ok() {
+                if ctx.service.is_instant() {
+                    form.ask_splits(ctx);
+                } else {
+                    form.splits_generation += 1;
+                    form.pending
+                        .push(Pending::SplitsDebounce(form.splits_generation));
+                }
+            }
+        }
+        Message::SplitsDue(generation) => {
+            if generation == form.splits_generation {
+                form.ask_splits(ctx);
+            }
+        }
+        Message::Splits { key, splits } => {
+            if form.splits_key.as_deref() == Some(key.as_str()) {
+                form.splits = splits;
+            }
+        }
+        Message::OpenSplit => {
+            if form.offers_split() {
+                form.season_menu = None;
+                form.split_dialog = Some(form.current_split_row(today));
+            }
+        }
+        Message::SelectSplit(row) => {
+            if form.split_dialog.is_some() && row <= form.split_rows().len() {
+                form.split_dialog = Some(row);
+            }
+        }
+        Message::UseSplit => form.use_split(today),
+        Message::CloseSplit => form.split_dialog = None,
         Message::Pages(pages) => form.pages = pages,
         Message::SeriesName(name) => form.series_name = name,
         Message::SeriesNumber(number) => form.series_number = number,
@@ -3510,6 +3840,7 @@ pub fn dismiss_top(app: &mut App) -> bool {
                 && form.new_tag.take().is_none()
                 && form.categories.take().is_none()
                 && form.season_menu.take().is_none()
+                && form.split_dialog.take().is_none()
                 && !(form.cover_dialog && pick::dismiss_inner(&mut form.pick))
                 && !std::mem::take(&mut form.cover_dialog)
                 && !std::mem::take(&mut form.platform_open)
@@ -3556,6 +3887,7 @@ pub fn confirm(app: &mut App) -> Task<AppMessage> {
         }
         Some(Dialog::Tags(_)) => Message::SaveTags,
         Some(Dialog::Form(form)) if form.replace.is_some() => Message::ReplaceGo,
+        Some(Dialog::Form(form)) if form.split_dialog.is_some() => Message::UseSplit,
         Some(Dialog::Form(form)) if form.picker.is_some() => Message::ClosePicker,
         Some(Dialog::Form(form)) if form.picked.is_none() && !form.matches().is_empty() => {
             Message::Pick(0)
@@ -5592,6 +5924,147 @@ mod tests {
         send(&mut app, Message::Save);
         let saved = app.repo.library().entry(&id).unwrap();
         assert_eq!(saved.seasons_from.as_deref(), Some("tmdb:seasons"));
+    }
+
+    const FRIEREN: &str = "anime/frieren-beyond-journeys-end-2023";
+
+    /// The fixture's Frieren linked to the fake's show, which splits it
+    /// three ways: the chain's two seasons, the three a service lists
+    /// and four story arcs.
+    fn edit_frieren(app: &mut App) {
+        let entry = Entry {
+            source: Some("fake:anime:frieren".into()),
+            ..app.repo.library().entry(FRIEREN).unwrap().clone()
+        };
+        app.apply(Operation::UpdateEntry(entry));
+        send(app, Message::Edit(FRIEREN.into()));
+    }
+
+    #[test]
+    fn split_into_resplits_the_forms_seasons_and_save_writes_the_split() {
+        let mut app = app();
+        edit_frieren(&mut app);
+        let f = form(&app);
+        assert!(f.offers_split());
+        let labels: Vec<String> = f.split_rows().iter().map(|s| s.label()).collect();
+        assert_eq!(
+            labels,
+            [
+                "2 seasons",
+                "3 seasons · Crunchyroll",
+                "4 seasons, one per arc"
+            ],
+            "fewest seasons first, splits alike as one row"
+        );
+        assert_eq!(f.current_split(app.today).unwrap().id(), "anilist");
+
+        // The dialog opens on the split the seasons are in; the arrows
+        // move the selection and stop at the ends.
+        send(&mut app, Message::OpenSplit);
+        assert_eq!(form(&app).split_dialog, Some(0));
+        send(&mut app, Message::MovePick(-1));
+        assert_eq!(form(&app).split_dialog, Some(0));
+        send(&mut app, Message::MovePick(1));
+        assert_eq!(form(&app).split_dialog, Some(1));
+        // Esc changes nothing.
+        assert!(dismiss_top(&mut app));
+        let f = form(&app);
+        assert_eq!((f.split_dialog, f.seasons.len()), (None, 2));
+        assert_eq!(f.seasons_from, None);
+
+        // Enter uses the selected split: season 2's status goes to the
+        // seasons its episodes are in now.
+        send(&mut app, Message::OpenSplit);
+        send(&mut app, Message::SelectSplit(1));
+        let _ = confirm(&mut app);
+        let f = form(&app);
+        assert_eq!(f.split_dialog, None);
+        let statuses: Vec<_> = f.seasons.iter().map(|s| s.status).collect();
+        assert_eq!(
+            statuses,
+            [
+                Some(EntryStatus::Done),
+                Some(EntryStatus::InProgress),
+                Some(EntryStatus::InProgress)
+            ]
+        );
+        assert_eq!(f.seasons_from.as_deref(), Some("anilist:parts"));
+        assert_eq!(
+            app.repo
+                .library()
+                .entry(FRIEREN)
+                .unwrap()
+                .season_list()
+                .len(),
+            2,
+            "nothing is written before Save"
+        );
+        send(&mut app, Message::Save);
+        let saved = app.repo.library().entry(FRIEREN).unwrap();
+        assert_eq!(saved.season_list().len(), 3);
+        assert_eq!(saved.seasons_from.as_deref(), Some("anilist:parts"));
+        assert!(saved.season_list().iter().all(|s| s.manual.is_none()));
+
+        // Set by hand: the seasons stay, every one the owner's, no split.
+        send(&mut app, Message::Edit(FRIEREN.into()));
+        send(&mut app, Message::OpenSplit);
+        assert_eq!(form(&app).split_dialog, Some(1), "the saved split");
+        send(&mut app, Message::SelectSplit(3));
+        send(&mut app, Message::UseSplit);
+        send(&mut app, Message::Save);
+        let saved = app.repo.library().entry(FRIEREN).unwrap();
+        assert_eq!(saved.season_list().len(), 3);
+        assert!(saved.season_list().iter().all(|s| s.manual == Some(true)));
+        assert_eq!(saved.seasons_from, None);
+    }
+
+    #[test]
+    fn a_show_every_source_splits_alike_has_no_split_into() {
+        let mut app = app();
+        send(&mut app, Message::Edit("shows/twin-peaks-1990".into()));
+        assert!(!form(&app).offers_split());
+        send(&mut app, Message::OpenSplit);
+        assert_eq!(form(&app).split_dialog, None);
+        assert!(
+            !form(&app).has_tmdb_field(),
+            "a show has no TMDB show field"
+        );
+    }
+
+    #[test]
+    fn the_tmdb_show_field_edits_the_link_and_an_empty_one_removes_it() {
+        let mut app = app();
+        edit_frieren(&mut app);
+        assert!(form(&app).has_tmdb_field());
+        send(&mut app, Message::TmdbShow("209867".into()));
+        send(&mut app, Message::Save);
+        let saved = app.repo.library().entry(FRIEREN).unwrap();
+        assert_eq!(saved.tmdb.as_deref(), Some("tmdb:tv:209867"));
+
+        send(&mut app, Message::Edit(FRIEREN.into()));
+        assert_eq!(form(&app).tmdb, "tmdb:tv:209867");
+        send(&mut app, Message::TmdbShow("the show".into()));
+        assert!(!form(&app).can_save(), "not a show id");
+        send(&mut app, Message::TmdbShow(" ".into()));
+        send(&mut app, Message::Save);
+        assert_eq!(app.repo.library().entry(FRIEREN).unwrap().tmdb, None);
+    }
+
+    #[test]
+    fn a_pick_sets_the_tmdb_show_and_a_second_keeps_it_when_tmdb_is_silent() {
+        let mut f = Form::add(MediaType::Anime);
+        let mut found = Match::new(MediaType::Anime, "Frieren", "anilist:154587");
+        found.tmdb = Some("tmdb:tv:209867".into());
+        f.take_tmdb(&found);
+        f.source = Some(found.source.clone());
+        assert_eq!(f.tmdb, "tmdb:tv:209867");
+        // The same anime again, TMDB not answering: the show stays.
+        found.tmdb = None;
+        f.take_tmdb(&found);
+        assert_eq!(f.tmdb, "tmdb:tv:209867");
+        // Another anime without one: the old show is not its.
+        f.take_tmdb(&Match::new(MediaType::Anime, "Other", "anilist:1"));
+        assert_eq!(f.tmdb, "");
     }
 
     #[test]

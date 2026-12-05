@@ -342,6 +342,12 @@ impl Default for Artwork {
 }
 
 impl Artwork {
+    /// The cache folder's files, for a lookup the form runs itself (the
+    /// splits of the show being edited).
+    pub fn stores(&self) -> &Stores {
+        &self.stores
+    }
+
     /// The split the seasons of the entry `id` were found to be in when
     /// its episodes were read.
     pub fn found_split(&self, id: &str) -> Option<String> {

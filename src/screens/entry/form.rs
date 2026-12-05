@@ -70,8 +70,15 @@ pub fn view<'a>(app: &'a App, form: &'a Form) -> Element<'a, AppMessage> {
         msg(Message::CloseCover),
         &tokens,
     );
-    let with_picker = ui::modal(
+    let with_split = ui::modal(
         with_cover,
+        form.split_dialog
+            .map(|selected| super::split::dialog(app, form, selected, &tokens)),
+        msg(Message::CloseSplit),
+        &tokens,
+    );
+    let with_picker = ui::modal(
+        with_split,
         form.picker.as_ref().map(|picker| {
             let close = msg(Message::ClosePicker);
             tag_picker(app, form, picker, &tokens, close.clone(), close)
@@ -1578,18 +1585,31 @@ fn season_editor<'a>(app: &'a App, form: &'a Form, tokens: &Tokens) -> Element<'
         lines = lines.push(season_line(form, season, several, today, tokens));
     }
     let add = ui::add_chip("+ Add season", tokens, msg(Message::AddSeason));
-    ui::labeled(
-        "Seasons",
-        column![
-            lines,
-            add,
-            text("A date you change here is yours: the daily check never overwrites it.")
-                .size(12.5)
-                .color(tokens.sub),
-        ]
-        .spacing(10),
-        tokens,
-    )
+    // "Split into", when the sources split the show in more than one way.
+    let mut heading = row![
+        text("Seasons")
+            .size(12.5)
+            .font(font::SEMIBOLD)
+            .color(tokens.sub),
+        space::horizontal(),
+    ]
+    .align_y(Center);
+    if form.offers_split() {
+        heading = heading.push(super::split::open_button(app, form, tokens));
+    }
+    let mut editor = column![
+        heading,
+        lines,
+        add,
+        text("A date you change here is yours: the daily check never overwrites it.")
+            .size(12.5)
+            .color(tokens.sub),
+    ]
+    .spacing(10);
+    if form.has_tmdb_field() {
+        editor = editor.push(super::split::tmdb_field(form, tokens));
+    }
+    editor.into()
 }
 
 fn season_line<'a>(

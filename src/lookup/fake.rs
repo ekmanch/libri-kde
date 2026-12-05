@@ -3,6 +3,7 @@
 //! library. It answers at once and never touches the network, so the app
 //! asks it on the spot (`Service::is_instant`).
 
+use super::split::{self, SeasonSpan, SeasonSplit};
 use super::{
     ArtistHit, CreatorMatch, Episode, FollowKind, GamePlatform, Hits, MATCHING_ARTISTS, Match,
     MusicList, MusicPage, MusicRequest, MusicScope, Reply, SeriesPart, SeriesParts, Source,
@@ -863,6 +864,69 @@ pub fn seasons(source: &str) -> Option<super::ShowSeasons> {
     }
 }
 
+/// The ways the fake splits a fixture show into seasons, for "Split
+/// into": Frieren by AniList's chain (the automatic one, which the TMDB
+/// list splits alike), by the chain's parts as a streaming service lists
+/// them, and by story arc; Severance by its season list and as one run.
+pub fn season_splits(source: &str) -> Option<Vec<SeasonSplit>> {
+    let span = |n: u32, episodes: Option<u32>, released: &str| {
+        SeasonSpan::new(n, episodes, Released::parse(released))
+    };
+    let arc = |n: u32, name: &str, episodes: u32, released: &str| SeasonSpan {
+        name: Some(name.to_owned()),
+        ..span(n, Some(episodes), released)
+    };
+    match source {
+        FRIEREN => {
+            let chain = vec![
+                span(1, Some(28), "2023-09-29"),
+                span(2, Some(22), "2026-01-16"),
+            ];
+            let parts = vec![
+                span(1, Some(28), "2023-09-29"),
+                span(2, Some(12), "2026-01-16"),
+                span(3, Some(10), "2027-01-15"),
+            ];
+            Some(vec![
+                SeasonSplit::new(split::ANILIST, chain.clone()),
+                SeasonSplit::new(split::ANILIST_PARTS, parts.clone()),
+                SeasonSplit::new(split::TMDB_SEASONS, chain),
+                SeasonSplit {
+                    service: Some("Crunchyroll".into()),
+                    ..SeasonSplit::new("tmdb:group:fake-frieren-digital", parts)
+                },
+                SeasonSplit {
+                    arcs: true,
+                    ..SeasonSplit::new(
+                        "tmdb:group:fake-frieren-arcs",
+                        vec![
+                            arc(1, "Journey's End", 10, "2023-09-29"),
+                            arc(2, "Aura the Guillotine", 7, "2023-11-24"),
+                            arc(3, "First-Class Mage Exam", 11, "2024-01-12"),
+                            arc(4, "Northern Travels", 22, "2026-01-16"),
+                        ],
+                    )
+                },
+            ])
+        }
+        "fake:show:severance" => Some(vec![
+            SeasonSplit::new(
+                split::TMDB_SEASONS,
+                vec![
+                    span(1, Some(9), "2022-02-18"),
+                    span(2, Some(10), "2025-01-17"),
+                    span(3, None, "2027"),
+                ],
+            ),
+            SeasonSplit::new(
+                "tmdb:group:fake-severance-run",
+                vec![span(1, Some(19), "2022-02-18")],
+            ),
+        ]),
+        _ => None,
+    }
+}
+
 /// The fixture's Frieren, which the fake knows by its title alone: it is
 /// not in the catalog, so no search finds it.
 const FRIEREN: &str = "fake:anime:frieren";
@@ -1304,8 +1368,30 @@ impl Source for Fake {
         Ok(season_parts(source, today))
     }
 
+    fn season_splits(&self, source: &str, _: Option<&str>) -> Reply<Option<Vec<SeasonSplit>>> {
+        Ok(season_splits(source))
+    }
+
+    /// Another split than the own list: its seasons as the split dates
+    /// them.
+    fn split_seasons(
+        &self,
+        source: &str,
+        from: &str,
+        _: Option<&str>,
+    ) -> Reply<Option<super::ShowSeasons>> {
+        Ok(season_splits(source)
+            .and_then(|splits| splits.into_iter().find(|s| s.has(from)))
+            .map(|split| super::ShowSeasons {
+                seasons: split.to_seasons(),
+                canceled: false,
+                kind: None,
+            }))
+    }
+
+    /// The fake's own list is the regular one of either provider.
     fn is_own_split(&self, from: Option<&str>) -> bool {
-        from.is_none()
+        from.is_none_or(SeasonSplit::is_regular)
     }
 
     fn series_parts(&self, _source: &str, name: Option<&str>) -> Reply<Option<SeriesParts>> {

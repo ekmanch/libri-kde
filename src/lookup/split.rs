@@ -73,6 +73,46 @@ impl SeasonSpan {
     }
 }
 
+/// A season's episodes as a range counted from 1 over the whole show:
+/// the first and the last, `None` for open to the end.
+pub type EpisodeRange = (u32, Option<u32>);
+
+/// Each season's episodes as a range, by season number. A season after
+/// one whose count is not known has no range (the phone's
+/// `SeasonSpan.ranges`).
+pub fn ranges(seasons: &[SeasonSpan]) -> Vec<(u32, EpisodeRange)> {
+    let mut sorted: Vec<&SeasonSpan> = seasons.iter().collect();
+    sorted.sort_by_key(|s| s.season);
+    let mut ranges = Vec::new();
+    let mut next = 1;
+    for s in sorted {
+        let Some(count) = s.episodes else {
+            ranges.push((s.season, (next, None)));
+            break;
+        };
+        if count == 0 {
+            continue;
+        }
+        ranges.push((s.season, (next, Some(next + count - 1))));
+        next += count;
+    }
+    ranges
+}
+
+/// Whether two episode ranges share an episode.
+fn overlaps(a: EpisodeRange, b: EpisodeRange) -> bool {
+    a.1.is_none_or(|end| b.0 <= end) && b.1.is_none_or(|end| a.0 <= end)
+}
+
+/// "62", "62 and 74", "62, 74 and 12".
+fn listed(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
 /// One way the sources split a show into seasons.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeasonSplit {
@@ -149,6 +189,154 @@ impl SeasonSplit {
         self.seasons
             .iter()
             .map(|s| season(s.season, s.released))
+            .collect()
+    }
+
+    /// The episodes known so far.
+    pub fn episodes(&self) -> u32 {
+        self.shape().iter().sum()
+    }
+
+    /// Every season dated, each in a later year than the one before: the
+    /// seasons follow the broadcast years.
+    pub fn by_year(&self) -> bool {
+        self.count() >= 2
+            && self.seasons.iter().all(|s| s.released.is_some())
+            && self
+                .seasons
+                .windows(2)
+                .all(|w| w[0].released.map(|r| r.year) < w[1].released.map(|r| r.year))
+    }
+
+    /// "One season", "3 seasons", "6 seasons, one per arc": the count
+    /// always, so a service's can be checked against its app. The service
+    /// a split follows is named beside it ([`SeasonSplit::label`]).
+    pub fn name(&self) -> String {
+        match self.count() {
+            1 => "One season".to_owned(),
+            n if self.arcs => format!("{n} seasons, one per arc"),
+            n => format!("{n} seasons"),
+        }
+    }
+
+    /// The name with the streaming service the split follows: "19 seasons
+    /// · Crunchyroll" (the phone's `label`).
+    pub fn label(&self) -> String {
+        match &self.service {
+            Some(service) => format!("{} · {service}", self.name()),
+            None => self.name(),
+        }
+    }
+
+    /// A season's name in this split: the arc's or the service's where it
+    /// has one, else "Season 3".
+    pub fn season_name(&self, season: u32) -> String {
+        self.seasons
+            .iter()
+            .find(|s| s.season == season)
+            .and_then(|s| s.name.clone())
+            .unwrap_or_else(|| format!("Season {season}"))
+    }
+
+    /// What the seasons are: the arc names ("Hunter Exam, Heavens Arena,
+    /// …") or a service's season names, "148 episodes", "By year: 62, 74
+    /// and 12 episodes", "28 and 10 episodes, one more coming". Never a
+    /// source's name (the phone's `detail`).
+    pub fn detail(&self) -> String {
+        if self.named() {
+            let names: Vec<String> = self
+                .seasons
+                .iter()
+                .map(|s| self.season_name(s.season))
+                .collect();
+            return names.join(", ");
+        }
+        let counts = self.shape();
+        let coming = self.count() - counts.len();
+        if counts.is_empty() {
+            return if coming == 1 {
+                "Episode count not known yet".to_owned()
+            } else {
+                "Episode counts not known yet".to_owned()
+            };
+        }
+        let counts: Vec<String> = counts.iter().map(u32::to_string).collect();
+        let mut text = format!("{} episodes", listed(&counts));
+        match coming {
+            0 => {}
+            1 => text.push_str(", one more coming"),
+            n => text.push_str(&format!(", {n} more coming")),
+        }
+        if self.by_year() {
+            format!("By year: {text}")
+        } else {
+            text
+        }
+    }
+
+    /// The splits as the picker lists them: fewest seasons first, the
+    /// sources' order among equals (the phone's `SplitSheet.ordered`).
+    pub fn ordered(splits: &[SeasonSplit]) -> Vec<&SeasonSplit> {
+        let mut listed: Vec<&SeasonSplit> = splits.iter().collect();
+        listed.sort_by_key(|s| s.count());
+        listed
+    }
+
+    /// An entry's `seasons` moved into this split, nothing marked lost
+    /// (the phone's `seasonsFrom`): each season takes the status of the
+    /// seasons of `current` (the split they are in now) its episodes
+    /// overlap, counted from episode 1 over the whole show (one status as
+    /// it is; several as a show's status combines them), and keeps a
+    /// "new" mark one of them had; with no `current` to count by, the
+    /// status of the season with its number. A season with nothing to
+    /// take has no status. Manual marks are dropped: the seasons are the
+    /// split's now.
+    pub fn seasons_from(
+        &self,
+        seasons: &[Season],
+        current: Option<&SeasonSplit>,
+        today: Date,
+    ) -> Vec<Season> {
+        let old = current.map(|c| ranges(&c.seasons));
+        let new = ranges(&self.seasons);
+        self.seasons
+            .iter()
+            .map(|span| {
+                let overlapped: Vec<&Season> = match &old {
+                    None => seasons.iter().filter(|s| s.season == span.season).collect(),
+                    Some(old) => {
+                        let range = new.iter().find(|(n, _)| *n == span.season).map(|r| r.1);
+                        seasons
+                            .iter()
+                            .filter(|s| {
+                                range.is_some_and(|range| {
+                                    old.iter()
+                                        .any(|(n, o)| *n == s.season && overlaps(range, *o))
+                                })
+                            })
+                            .collect()
+                    }
+                };
+                // Only the statuses count, as on the phone: the seasons
+                // they came from are not dated here, so each counts as
+                // out.
+                let with_status: Vec<Season> = overlapped
+                    .iter()
+                    .filter(|s| s.status.is_some())
+                    .map(|s| Season {
+                        status: s.status,
+                        ..season(s.season, None)
+                    })
+                    .collect();
+                let status =
+                    (!with_status.is_empty()).then(|| Season::show_status(&with_status, today));
+                let fresh = overlapped.iter().any(|s| s.fresh == Some(true));
+                Season {
+                    status,
+                    fresh: (fresh && status.is_none()).then_some(true),
+                    ..season(span.season, span.released)
+                }
+            })
             .collect()
     }
 
@@ -1400,6 +1588,95 @@ mod tests {
             &splits,
             today
         ));
+    }
+
+    #[test]
+    fn a_split_is_named_by_its_count_and_described_by_its_shape() {
+        assert_eq!(
+            (one().label(), one().detail()),
+            ("One season".into(), "148 episodes".into())
+        );
+        assert_eq!(three().label(), "3 seasons");
+        assert_eq!(three().detail(), "By year: 62, 74 and 12 episodes");
+        assert_eq!(arcs().label(), "6 seasons, one per arc");
+        assert!(arcs().detail().starts_with("Hunter Exam, Heavens Arena, "));
+        let service = SeasonSplit {
+            service: Some("Crunchyroll".into()),
+            ..three()
+        };
+        assert_eq!(service.label(), "3 seasons · Crunchyroll");
+        // A season announced with no count yet, in the same year.
+        let coming = SeasonSplit::new(
+            "anilist",
+            vec![
+                span(1, 28, "2023-09-29"),
+                span(2, 10, "2026-01-16"),
+                SeasonSpan::new(3, None, released("2026-10")),
+            ],
+        );
+        assert_eq!(coming.detail(), "28 and 10 episodes, one more coming");
+        let unknown = SeasonSplit::new("anilist", vec![SeasonSpan::new(1, None, None)]);
+        assert_eq!(unknown.detail(), "Episode count not known yet");
+    }
+
+    #[test]
+    fn a_resplit_carries_the_statuses_over_by_episode_range() {
+        let status = |season: &Season| season.status;
+        // Three seasons by year (62, 74, 12): two done, the third under
+        // way.
+        let mut seasons = vec![
+            done(1, "2011-10-02"),
+            done(2, "2013-01-06"),
+            done(3, "2014-07-08"),
+        ];
+        seasons[2].status = Some(crate::model::EntryStatus::InProgress);
+        seasons[2].manual = Some(true);
+        // Into one season: Done and In progress give In progress, and the
+        // manual mark is dropped.
+        let moved = one().seasons_from(&seasons, Some(&three()), today());
+        assert_eq!(moved.len(), 1);
+        assert_eq!(
+            status(&moved[0]),
+            Some(crate::model::EntryStatus::InProgress)
+        );
+        assert_eq!(moved[0].manual, None);
+        // Into the arcs: every arc within the first two seasons is Done,
+        // the last one In progress; each dated as the split dates it.
+        let arcs = arcs();
+        let moved = arcs.seasons_from(&seasons, Some(&three()), today());
+        assert_eq!(moved.len(), arcs.count());
+        assert_eq!(status(&moved[0]), Some(crate::model::EntryStatus::Done));
+        assert_eq!(
+            status(moved.last().unwrap()),
+            Some(crate::model::EntryStatus::InProgress)
+        );
+        assert_eq!(moved[0].released, arcs.seasons[0].released);
+        // With no split to count by, the status of the same number; a
+        // season with nothing to take has none.
+        let moved = three().seasons_from(&seasons[..1], None, today());
+        let statuses: Vec<_> = moved.iter().map(status).collect();
+        assert_eq!(
+            statuses,
+            [Some(crate::model::EntryStatus::Done), None, None]
+        );
+        // A "new" mark stays while the season has no status.
+        let fresh = Season {
+            status: None,
+            fresh: Some(true),
+            ..done(1, "2011-10-02")
+        };
+        let moved = one().seasons_from(&[fresh], Some(&three()), today());
+        assert_eq!((moved[0].status, moved[0].fresh), (None, Some(true)));
+    }
+
+    #[test]
+    fn episode_ranges_count_over_the_whole_show_and_stop_at_an_unknown_count() {
+        let split = vec![
+            span(1, 28, "2023-09-29"),
+            SeasonSpan::new(2, None, None),
+            span(3, 10, "2027-01-15"),
+        ];
+        assert_eq!(ranges(&split), [(1, (1, Some(28))), (2, (29, None))]);
     }
 
     #[test]

@@ -146,6 +146,10 @@ pub struct Match {
     /// That split's id, written as the entry's `seasons_from` with the
     /// seasons; `None` from the search alone, or a source without splits.
     pub seasons_from: Option<String>,
+    /// An anime series' TMDB show ("tmdb:tv:209867"), with its details:
+    /// what a pick writes as the entry's `tmdb`. `None` when TMDB did
+    /// not answer, or for any other match.
+    pub tmdb: Option<String>,
     pub pages: Option<u32>,
     /// An anime's kind (series or movie), or a music match's (album or
     /// song).
@@ -198,6 +202,7 @@ impl Match {
             tags: Vec::new(),
             seasons: Vec::new(),
             seasons_from: None,
+            tmdb: None,
             pages: None,
             kind: None,
             series: None,

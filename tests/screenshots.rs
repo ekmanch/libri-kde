@@ -89,6 +89,7 @@ fn picker(app: &mut App, message: PickerMessage) {
     let _ = app.update(Message::Entry(entry::Message::Picker(message)));
 }
 
+const SEVERANCE: &str = "shows/severance-2022";
 const FRIEREN: &str = "anime/frieren-beyond-journeys-end-2023";
 const STRANGER: &str = "shows/stranger-things-2016";
 const BERSERK_43: &str = "books/berserk-vol-43-2025";
@@ -1859,6 +1860,41 @@ fn capture_every_screen() {
                 show_type(app, MediaType::Anime);
                 let _ = app.update(Message::Entry(entry::Message::Edit(FRIEREN.into())));
                 let _ = app.update(Message::Entry(entry::Message::FormSeasonMenu(Some(2))));
+            }),
+        ),
+        // Split into: the dialog over Edit, for an anime series (with
+        // the TMDB show field under the seasons) and for a show.
+        (
+            Screen::Library,
+            ("edit-split-into", |app| {
+                show_type(app, MediaType::Anime);
+                let _ = app.update(Message::Entry(entry::Message::Edit(FRIEREN.into())));
+                let _ = app.update(Message::Entry(entry::Message::OpenSplit));
+                let _ = app.update(Message::Entry(entry::Message::SelectSplit(1)));
+            }),
+        ),
+        (
+            Screen::Library,
+            ("edit-split-into-by-hand", |app| {
+                show_type(app, MediaType::Anime);
+                let _ = app.update(Message::Entry(entry::Message::Edit(FRIEREN.into())));
+                let _ = app.update(Message::Entry(entry::Message::OpenSplit));
+                let _ = app.update(Message::Entry(entry::Message::SelectSplit(3)));
+            }),
+        ),
+        (
+            Screen::Library,
+            ("edit-show-seasons", |app| {
+                show_type(app, MediaType::Shows);
+                let _ = app.update(Message::Entry(entry::Message::Edit(SEVERANCE.into())));
+            }),
+        ),
+        (
+            Screen::Library,
+            ("edit-show-split-into", |app| {
+                show_type(app, MediaType::Shows);
+                let _ = app.update(Message::Entry(entry::Message::Edit(SEVERANCE.into())));
+                let _ = app.update(Message::Entry(entry::Message::OpenSplit));
             }),
         ),
         // Phase 1j: the Add and Edit dialog's lookup pane, cover and platform.
