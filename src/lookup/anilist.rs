@@ -135,6 +135,32 @@ impl AniNode {
         text.split(|c: char| !c.is_alphanumeric())
             .any(|w| w == "recap")
     }
+
+    /// Whether a title of the entry ends by naming a later part of a
+    /// season: "One Punch Man 3 Part 2", "… 2nd Cour", "… Part II". What
+    /// folds an entry ARM has no TVDB season for yet (a part announced
+    /// weeks ago) into the season before it.
+    pub fn names_later_part(&self) -> bool {
+        [self.english.as_deref(), self.romaji.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|title| {
+                let text = title.to_lowercase();
+                let mut words = text
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|w| !w.is_empty())
+                    .rev();
+                let (Some(last), Some(before)) = (words.next(), words.next()) else {
+                    return false;
+                };
+                let part = |w: &str| w == "part" || w == "cour";
+                let later = |w: &str| {
+                    matches!(w, "ii" | "iii" | "iv" | "2nd" | "3rd" | "4th")
+                        || w.parse::<u32>().is_ok_and(|n| (2..=9).contains(&n))
+                };
+                (part(before) && later(last)) || (part(last) && later(before))
+            })
+    }
 }
 
 /// What Libri learned about an anime: its kind, the TMDB show its seasons
@@ -475,7 +501,12 @@ impl AniList {
     /// The entries of a chain that are seasons, each a group of the parts
     /// that make one season: TV, TV short and ONA entries, recaps left
     /// out, and consecutive entries ARM maps to the same TVDB season
-    /// folded into one (Attack on Titan's Season 3 and Season 3 Part 2).
+    /// folded into one (Attack on Titan's Season 3 and Season 3 Part 2);
+    /// an entry ARM has no TVDB season for yet folds into the season
+    /// before it when its title names a later part
+    /// ([`AniNode::names_later_part`]) and ARM does map that season, so a
+    /// part just announced is never a season of its own until ARM maps
+    /// it; with ARM out of reach nothing folds.
     /// A chain with none of those (a series made only of OVAs) has its
     /// OVAs as seasons, one each (the phone's `seasonGroups`).
     pub fn season_groups(chain: &[AniNode]) -> Vec<Vec<&AniNode>> {
@@ -490,10 +521,13 @@ impl AniList {
         for node in entries {
             match groups.last_mut() {
                 Some(last)
-                    if node.tvdb.is_some()
+                    if (node.tvdb.is_some()
                         && node.tvdb_season.is_some()
                         && last[0].tvdb == node.tvdb
-                        && last[0].tvdb_season == node.tvdb_season =>
+                        && last[0].tvdb_season == node.tvdb_season)
+                        || (node.tvdb_season.is_none()
+                            && last[0].tvdb_season.is_some()
+                            && node.names_later_part()) =>
                 {
                     last.push(node);
                 }
@@ -1313,6 +1347,71 @@ mod tests {
             node.status = Some("NOT_YET_RELEASED".into());
         }
         assert!(AniList::coming_parts(&early, today).is_empty());
+    }
+
+    /// One Punch Man on 2026-12-05: "One Punch Man 3 Part 2" is on
+    /// AniList for 2027-01-09 and ARM has no TVDB season for it yet. It
+    /// is season 3's second part, not a season 4.
+    #[test]
+    fn a_part_arm_does_not_map_yet_folds_by_its_title() {
+        let node = |id: i64, title: &str, start: &str, season: Option<i64>| AniNode {
+            id,
+            format: Some("TV".into()),
+            status: Some(
+                if season.is_some() {
+                    "FINISHED"
+                } else {
+                    "NOT_YET_RELEASED"
+                }
+                .into(),
+            ),
+            english: Some(title.into()),
+            romaji: None,
+            start: Released::parse(start),
+            episodes: season.map(|_| 12),
+            duration: Some(24),
+            prequels: Some(Vec::new()),
+            sequels: Some(Vec::new()),
+            tmdb: season.map(|_| "tmdb:tv:63926".into()),
+            tvdb: season.map(|_| 293088),
+            tvdb_season: season,
+        };
+        let mut chain = vec![
+            node(1, "One-Punch Man", "2015-10-05", Some(1)),
+            node(2, "One-Punch Man Season 2", "2019-04-10", Some(2)),
+            node(3, "One-Punch Man Season 3", "2025-10-12", Some(3)),
+            node(4, "One Punch Man Season 3 Part 2", "2027-01-09", None),
+        ];
+        let today = Date::parse("2026-12-05").unwrap();
+        assert_eq!(AniList::chain_seasons(&chain).len(), 3);
+        assert_eq!(
+            AniList::coming_parts(&chain, today),
+            [ComingSeasonPart {
+                season: 3,
+                part: 2,
+                released: Released::parse("2027-01-09").unwrap(),
+            }]
+        );
+        // A season ARM does not map yet stays a season, and a part ARM
+        // puts in a season of its own is that season.
+        chain[3].english = Some("One Punch Man Season 4".into());
+        assert_eq!(AniList::chain_seasons(&chain).len(), 4);
+        chain[3] = node(4, "One Punch Man Season 3 Part 2", "2027-01-09", Some(4));
+        assert_eq!(AniList::chain_seasons(&chain).len(), 4);
+        for (title, part) in [
+            ("Spy x Family Season 2 Cour 2", true),
+            ("Bleach: Sennen Kessen-hen 2nd Cour", true),
+            ("Mushoku Tensei Part II", true),
+            ("JoJo's Bizarre Adventure Part 5: Golden Wind", false),
+            ("Frieren Part 1", false),
+            ("Mob Psycho 100 II", false),
+        ] {
+            assert_eq!(
+                node(9, title, "2027-01-09", None).names_later_part(),
+                part,
+                "{title}"
+            );
+        }
     }
 
     /// The phone's "parts fold by TVDB season, a sequel without a format
