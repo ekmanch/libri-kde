@@ -264,6 +264,14 @@ fn build<'a>(
             lines(creator, 14.0, font::REGULAR),
         ));
     }
+    // Under Both a movie shows its two dates: "In cinemas Dec 18 ·
+    // Digital Feb 2027".
+    if app.shared.settings.release_dates == crate::shared::ReleaseDates::Both
+        && let Some(both) = crate::movie_dates::both_label(app.movie_dates.of(entry), today)
+    {
+        let height = lines(&both, 12.5, font::REGULAR);
+        facts.push((text(both).size(12.5).color(tokens.sub).into(), height));
+    }
     if let Some(pages) = entry.pages {
         facts.push((
             text(format!("{pages} pages"))

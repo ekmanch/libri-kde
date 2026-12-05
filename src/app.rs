@@ -23,6 +23,7 @@ use crate::keep;
 use crate::keymap::{Action, Combo, Keymap};
 use crate::lookup::{self, Service};
 use crate::model::{Date, codec};
+use crate::movie_dates;
 use crate::preferences::{Preferences, PreferencesFile};
 use crate::repo::Operation;
 use crate::repo::{FixtureLibraryRepository, LibraryRepository, LocalLibraryRepository};
@@ -241,6 +242,9 @@ pub struct App {
     /// `settings.json` beside the library: the settings the phone shares,
     /// and what Discover follows.
     pub shared: shared::Store,
+    /// The movies' release dates by kind, which Settings › Movies ›
+    /// Release dates picks from (`movie_dates.json` in the cache).
+    pub movie_dates: movie_dates::Store,
     /// What Discover follows, derived from the library, the settings and
     /// the check's creator records; made again when one of them changes
     /// (`refresh_follows`), since the Coming soon header counts it on
@@ -324,6 +328,8 @@ pub enum Message {
     /// GitHub's `settings.json` came, for the connection and the state of
     /// the settings it was asked in.
     SharedFetched(Box<github::Reply<Option<github::RawFile>>>, u64, u64),
+    /// The daily look at the movies' dates by kind came back.
+    MovieDates(Box<movie_dates::Checked>),
     Following(following::Message),
     /// The owner's own covers: GitHub's list of them, and a file fetched.
     Covers(CoversMessage),
@@ -577,6 +583,7 @@ impl App {
             }
             app.lookups = Arc::new(Service::real(&keys, cache.as_deref()));
             app.discover = discover::State::at(cache.as_deref());
+            app.movie_dates = movie_dates::Store::at(cache.as_deref());
             if let Some(dir) = storage::data_dir() {
                 app.shared = shared::Store::at(&dir);
             }
@@ -810,6 +817,7 @@ impl App {
             photos_due: Instant::now(),
             discover: discover::State::default(),
             shared: shared::Store::default(),
+            movie_dates: movie_dates::Store::default(),
             follows: Follows::default(),
             following: None,
             preferences: PreferencesFile::default(),
@@ -856,6 +864,37 @@ impl App {
             self.save_due = Some(Instant::now() + sync::DEBOUNCE);
             self.refresh_sync_state();
         }
+    }
+
+    /// Once a day, the movies' dates by kind are asked for
+    /// (`movie_dates`): at once on the fake, else on the blocking pool.
+    /// Like the daily check it waits for the settings and stays off with
+    /// Discover switched off, when nothing is fetched.
+    fn check_movie_dates(&mut self) -> Task<Message> {
+        if !self.shared.settings.enabled
+            || self.loading
+            || (self.engine.is_some() && !self.shared.known)
+            || !self.movie_dates.is_due(self.today)
+        {
+            return Task::none();
+        }
+        let asked = self.movie_dates.asked(self.repo.library(), self.today);
+        let service = self.lookups.clone();
+        if asked.is_empty() || service.is_instant() {
+            let checked = movie_dates::check(&asked, &service);
+            self.movie_dates_checked(checked);
+            return Task::none();
+        }
+        self.movie_dates.checking = true;
+        Task::perform(
+            blocking(move || Ok(movie_dates::check(&asked, &service))),
+            |result| Message::MovieDates(Box::new(result.unwrap_or_default())),
+        )
+    }
+
+    /// The movies' dates came: they are kept.
+    fn movie_dates_checked(&mut self, checked: movie_dates::Checked) {
+        self.movie_dates.take(checked, self.today);
     }
 
     // `settings.json` beside the library (`shared`): what the phone and
@@ -991,7 +1030,7 @@ impl App {
         }
         // The daily check waited for what to follow.
         if !known && self.shared.known {
-            return self.check_discover(false);
+            return Task::batch([self.check_movie_dates(), self.check_discover(false)]);
         }
         Task::none()
     }
@@ -2248,6 +2287,12 @@ impl App {
             )
         );
         let task = self.handle(message);
+        self.library.picked = movie_dates::Picked::of(
+            self.repo.library(),
+            &self.movie_dates,
+            self.shared.settings.release_dates,
+        );
+        self.discover.list_by(self.shared.settings.release_dates);
         let task = Task::batch([task, plans::page_turned(self, plan_page, now)]);
         if self.library.selected != selected {
             self.library.selection_moved();
@@ -3022,7 +3067,12 @@ impl App {
                 let summary = shared::summary(&edit, title.as_deref(), &self.shared.settings);
                 self.change_shared(edit, summary);
             }
-            Message::Discover(discover::Message::Check) => return self.check_discover(false),
+            // The hour's look asks for the movies' dates before the check
+            // behind Discover.
+            Message::Discover(discover::Message::Check) => {
+                return Task::batch([self.check_movie_dates(), self.check_discover(false)]);
+            }
+            Message::MovieDates(checked) => self.movie_dates_checked(*checked),
             Message::Discover(discover::Message::Now) => return self.check_discover(true),
             Message::Discover(discover::Message::Stop) => self.discover.stop(),
             // Only there so the row is drawn again as the run counts on.
@@ -3031,6 +3081,12 @@ impl App {
                 if let Some(report) = outcome.report() {
                     eprintln!("libri: {report}");
                 }
+                // A found movie's dates are kept for when it is added.
+                let dates = outcome.items.iter();
+                let dates: Vec<_> = dates
+                    .filter_map(|item| Some((item.source.clone(), item.dates?)))
+                    .collect();
+                self.movie_dates.record(dates);
                 self.discover.finish(*outcome, Timestamp::now());
                 // Who is no longer active may have been learned.
                 self.refresh_follows();

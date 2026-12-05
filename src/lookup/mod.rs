@@ -28,6 +28,7 @@ pub use deezer::NO_PHOTO;
 pub use keys::Keys;
 
 use crate::model::{Date, EntryKind, MediaType, Released, Season, Series, TagCategory};
+use crate::movie_dates::MovieDates;
 
 /// A creator followed for new releases (the phone's `FollowKind`): the
 /// shows and series have their own checks.
@@ -740,9 +741,9 @@ pub trait Source: Send + Sync {
         Ok(None)
     }
 
-    /// A movie's first date by the kinds that count (cinema or digital);
-    /// `None` when this source cannot say.
-    fn movie_date(&self, _source: &str) -> Reply<Option<Released>> {
+    /// A movie's dates by kind (in cinemas, digital), either of which
+    /// may be unknown; `None` when this source cannot say.
+    fn movie_dates(&self, _source: &str) -> Reply<Option<MovieDates>> {
         Ok(None)
     }
 

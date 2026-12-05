@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use crate::model::{
     Date, Entry, EntryKind, EntryStatus, Library, MediaType, Plan, Series, TagCategory, tag_label,
 };
+use crate::movie_dates::Picked;
 
 /// A release decade in the filter: "Older" for everything before 1960,
 /// then one per decade.
@@ -107,7 +108,12 @@ impl Filter {
     }
 
     pub fn matches(&self, entry: &Entry, today: Date) -> bool {
-        if self.not_released && !is_coming(entry, today) {
+        self.matches_by(entry, today, &Picked::default())
+    }
+
+    /// `matches`, with the movies' picked dates for "not released".
+    pub fn matches_by(&self, entry: &Entry, today: Date, picked: &Picked) -> bool {
+        if self.not_released && !is_coming(entry, today, picked) {
             return false;
         }
         if self.recent && entry.added < today.month_before() {
@@ -925,7 +931,7 @@ pub struct Overview<'a> {
 }
 
 impl<'a> Overview<'a> {
-    pub fn of(library: &'a Library, today: Date) -> Overview<'a> {
+    pub fn of(library: &'a Library, today: Date, picked: &Picked) -> Overview<'a> {
         let main = || library.entries.iter().filter(|e| !e.seasonal_only);
         let newest = |mut list: Vec<&'a Entry>| {
             Sort::NewestAdded.apply(&mut list);
@@ -934,9 +940,9 @@ impl<'a> Overview<'a> {
         let mut coming: Vec<&Entry> = library
             .entries
             .iter()
-            .filter(|e| is_coming(e, today))
+            .filter(|e| is_coming(e, today, picked))
             .collect();
-        coming.sort_by_key(|e| e.released.map(|r| r.available_from()));
+        coming.sort_by_key(|e| picked.released(e).map(|r| r.available_from()));
         let since = today.month_before();
         Overview {
             in_progress: newest(
@@ -1103,9 +1109,10 @@ pub fn status_label(media: Option<MediaType>, status: EntryStatus) -> &'static s
     }
 }
 
-/// Wanted and not released yet, whatever the date's precision.
-pub fn is_coming(entry: &Entry, today: Date) -> bool {
-    entry.status == EntryStatus::Want && !entry.is_released_on(today)
+/// Wanted and not released yet, whatever the date's precision; a movie
+/// by the date Settings › Movies › Release dates picks.
+pub fn is_coming(entry: &Entry, today: Date, picked: &Picked) -> bool {
+    entry.status == EntryStatus::Want && !picked.is_released_on(entry, today)
 }
 
 /// The status chips for the picked types: a status shows when any of them
@@ -1671,7 +1678,7 @@ mod tests {
     #[test]
     fn the_overview_lists_now_and_next() {
         let library = library();
-        let overview = Overview::of(&library, today());
+        let overview = Overview::of(&library, today(), &Picked::default());
         assert!(
             overview
                 .in_progress

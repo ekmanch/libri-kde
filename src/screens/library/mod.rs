@@ -340,6 +340,9 @@ pub struct State {
     /// Where the right button last went down, in the window: a menu
     /// opens there.
     pub pointer: Point,
+    /// The movies listed by another date than their `released` (Settings
+    /// › Movies › Release dates), which the app keeps up to date.
+    pub picked: crate::movie_dates::Picked,
 }
 
 #[derive(Debug, Clone)]
@@ -1714,7 +1717,7 @@ impl State {
             .iter()
             .filter(of_type)
             .filter(|e| {
-                filter.matches(e, today)
+                filter.matches_by(e, today, &self.picked)
                     && (browse::matches_search(e, &self.query)
                         || tracks && crate::music::may_list_tracks(e, &self.query))
             })

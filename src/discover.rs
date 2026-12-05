@@ -52,6 +52,8 @@ use crate::follows::{self, Creator, Kind as Follow};
 use crate::lookup::store::Stores;
 use crate::lookup::{self, FailureKind, FollowKind, Match, Reply, SeriesParts, Service, Source};
 use crate::model::{Date, Entry, Library, MediaType, Released, Series, tag_display_name};
+use crate::movie_dates::{self, MovieDates};
+use crate::shared::ReleaseDates;
 use crate::shared::Settings;
 use crate::storage;
 
@@ -90,6 +92,15 @@ pub struct Found {
     pub creator: Option<String>,
     #[serde(default)]
     pub released: Option<Released>,
+    /// A movie's dates by kind, when the provider has them: `released`
+    /// is the first, and Settings › Movies › Release dates picks which
+    /// one the page shows (`Found::shown`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dates: Option<MovieDates>,
+    /// The date the page lists a row by when it is not `released`: a
+    /// movie's picked date (`State::list_by`). Never saved.
+    #[serde(skip)]
+    pub listed: Option<Released>,
     /// "Part of The Lord of the Rings · 2 in your library".
     pub why: String,
     #[serde(default)]
@@ -132,6 +143,18 @@ impl Found {
             Some(sub) => format!("{} · {sub}", self.title),
             None => self.title.clone(),
         }
+    }
+
+    /// The date the item goes by under the Release dates setting: a
+    /// movie's picked date, anything else its own.
+    pub fn shown(&self, setting: ReleaseDates) -> Option<Released> {
+        movie_dates::shown_release(self.released, self.dates, setting)
+    }
+
+    /// The date the page lists the item by: `listed` when the Release
+    /// dates setting picks another one than `released`.
+    pub fn date(&self) -> Option<Released> {
+        self.listed.or(self.released)
     }
 
     /// Whether the item is spoken for in `library`: its lookup id is on
@@ -720,6 +743,14 @@ impl State {
                         .any(|reason| self.is_followed(settings, reason))
             })
             .partition(|item| !settings.not_interested.contains(&item.key))
+    }
+
+    /// Lists the movies by the date `setting` picks (`Found::date`).
+    pub fn list_by(&mut self, setting: ReleaseDates) {
+        for row in &mut self.rows {
+            let shown = row.shown(setting);
+            row.listed = shown.filter(|_| shown != row.released);
+        }
     }
 
     pub fn item(&self, key: &str) -> Option<&Found> {
@@ -1348,6 +1379,8 @@ impl<'a> Check<'a> {
                     sub: Some(format!("Season {}", season.season)),
                     creator: show.creator.clone(),
                     released: Some(released),
+                    dates: None,
+                    listed: None,
                     why: format!("Next season of {}", show.title),
                     description: show.description.clone(),
                     found: self.first_found(&key),
@@ -1539,6 +1572,8 @@ impl<'a> Check<'a> {
                     sub: None,
                     creator: part.creator.clone().or_else(|| lead.creator.clone()),
                     released,
+                    dates: None,
+                    listed: None,
                     why: format!("Part of {display} · {in_library} in your library"),
                     description,
                     found: self.first_found(&key),
@@ -1637,6 +1672,7 @@ impl<'a> Check<'a> {
                         {
                             continue;
                         }
+                        let mut dates = None;
                         if media == MediaType::Books && !self.languages.is_empty() {
                             if let Some(edition) = self.edition(&hit.source)? {
                                 if !edition.in_languages {
@@ -1649,11 +1685,13 @@ impl<'a> Check<'a> {
                         } else if media == MediaType::Games {
                             hit.released = hit.released_for(self.settings.platform.as_deref());
                         } else if media == MediaType::Movies {
-                            let reply = || source.movie_date(&hit.source);
-                            if let Asked::Got(Some(date)) =
-                                self.ask(source, "a movie's date", reply)?
+                            let reply = || source.movie_dates(&hit.source);
+                            if let Asked::Got(Some(found)) =
+                                self.ask(source, "a movie's dates", reply)?
+                                && let Some(first) = found.first()
                             {
-                                hit.released = Some(date);
+                                hit.released = Some(first);
+                                dates = Some(found);
                             }
                         }
                         if !lookup::is_recent_or_ahead(hit.released, self.today, window) {
@@ -1665,6 +1703,8 @@ impl<'a> Check<'a> {
                             sub: None,
                             creator: hit.creator.clone(),
                             released: hit.released,
+                            dates,
+                            listed: None,
                             why: format!(
                                 "In the {} series you follow · {in_library} in your library",
                                 display.strip_prefix("The ").unwrap_or(&display)
@@ -1931,6 +1971,7 @@ impl<'a> Check<'a> {
             if !seen.insert(hit.source.clone()) {
                 continue;
             }
+            let mut dates = None;
             if hit.media == MediaType::Books && !self.languages.is_empty() {
                 if let Some(edition) = self.edition(&hit.source)? {
                     if !edition.in_languages {
@@ -1956,9 +1997,12 @@ impl<'a> Check<'a> {
             } else if hit.media == MediaType::Games {
                 hit.released = hit.released_for(self.settings.platform.as_deref());
             } else if hit.media == MediaType::Movies {
-                let reply = || source.movie_date(&hit.source);
-                if let Asked::Got(Some(date)) = self.ask(source, "a movie's date", reply)? {
-                    hit.released = Some(date);
+                let reply = || source.movie_dates(&hit.source);
+                if let Asked::Got(Some(found)) = self.ask(source, "a movie's dates", reply)?
+                    && let Some(first) = found.first()
+                {
+                    hit.released = Some(first);
+                    dates = Some(found);
                 }
             }
             if hit.released.is_some_and(|r| r.is_released_on(self.today)) {
@@ -1978,6 +2022,8 @@ impl<'a> Check<'a> {
                 sub: None,
                 creator: hit.creator.clone().or_else(|| Some(creator.name.clone())),
                 released: hit.released,
+                dates,
+                listed: None,
                 why: match &hit.credit_role {
                     Some(role) => format!("{} is in your library · {noun} · {role}", creator.name),
                     None => format!("{} is in your library · {noun}", creator.name),

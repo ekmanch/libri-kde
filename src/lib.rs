@@ -19,6 +19,7 @@ pub mod keep;
 pub mod keymap;
 pub mod lookup;
 pub mod model;
+pub mod movie_dates;
 pub mod music;
 pub mod plans;
 pub mod preferences;

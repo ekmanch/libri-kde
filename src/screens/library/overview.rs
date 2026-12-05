@@ -63,7 +63,7 @@ fn shelf_covers(app: &App) -> usize {
 /// so its covers are asked for up to the rows a window this tall could
 /// hold: a few more than are shown, never fewer.
 pub fn wanted(app: &App, view: View, wants: &mut crate::artwork::Wants) {
-    let overview = Overview::of(app.repo.library(), app.today);
+    let overview = Overview::of(app.repo.library(), app.today, &app.library.picked);
     match view {
         View::Grid => {
             let covers = shelf_covers(app);
@@ -116,7 +116,7 @@ pub fn wanted(app: &App, view: View, wants: &mut crate::artwork::Wants) {
 
 pub fn body<'a>(app: &'a App) -> Element<'a, AppMessage> {
     let tokens = app.tokens();
-    let overview = Overview::of(app.repo.library(), app.today);
+    let overview = Overview::of(app.repo.library(), app.today, &app.library.picked);
     // The details are part of Home's body here: a click on their empty
     // space stays in them, rather than closing them as the list's does.
     let details = super::panel::details(app).map(opaque);
@@ -313,7 +313,7 @@ fn shelf<'a>(
     let all_square = shown.iter().all(|e| ui::cover::is_square(e.media));
     let row = Row::with_children(shown.iter().map(|entry| {
         let dimmed = selected.is_some_and(|id| id != entry.id);
-        let meta = meta(entry, section, app.today);
+        let meta = meta(entry, section, app);
         shelf_cover(app, entry, meta, all_square, dimmed, tokens)
     }))
     .spacing(COVER_GAP);
@@ -517,7 +517,7 @@ fn section_rows<'a>(
         overview_row(
             app,
             entry,
-            meta(entry, section, app.today),
+            meta(entry, section, app),
             style,
             is_selected,
             tokens,
@@ -672,11 +672,12 @@ fn text_button(color: Color) -> impl Fn(&iced::Theme, button::Status) -> button:
 
 /// The detail on the right of a row or under a cover: the year, the
 /// release day, the day it was added, or the rating.
-fn meta(entry: &Entry, section: Section, today: Date) -> String {
+fn meta(entry: &Entry, section: Section, app: &App) -> String {
+    let today = app.today;
     match section {
         Section::InProgress => entry.year().map(|y| y.to_string()).unwrap_or_default(),
-        Section::ComingSoon => entry
-            .released
+        Section::ComingSoon => (app.library.picked)
+            .released(entry)
             .map(|r| short_release(r, today))
             .unwrap_or_default(),
         Section::RecentlyAdded => short_day(entry.added, today),
@@ -910,7 +911,7 @@ mod shelf_tests {
     fn the_grid_asks_for_recently_added_covers() {
         let mut app = App::new(Screen::Library);
         app.today = Date::parse("2026-10-19").unwrap();
-        let overview = Overview::of(app.repo.library(), app.today);
+        let overview = Overview::of(app.repo.library(), app.today, &app.library.picked);
         let recent = overview.list(Section::RecentlyAdded);
         assert!(!recent.is_empty());
         let mut wants = crate::artwork::Wants::default();

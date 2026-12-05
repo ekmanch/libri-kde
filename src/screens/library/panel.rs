@@ -551,8 +551,11 @@ fn gather<'a>(app: &'a App, listing: &Listing<'a>) -> Glance<'a> {
     let shown = &listing.shown;
     let mut soon = Vec::new();
     for &entry in shown {
-        if browse::is_coming(entry, today)
-            && let Some(released) = entry.first_released()
+        if browse::is_coming(entry, today, &state.picked)
+            && let Some(released) = match entry.media {
+                MediaType::Movies => state.picked.released(entry),
+                _ => entry.first_released(),
+            }
         {
             let sub = match &entry.creator {
                 Some(creator) => format!("{} · {creator}", browse::kind_label(entry)),
@@ -1039,7 +1042,8 @@ mod tests {
         assert!(app.library.is_overview(), "then goes back");
 
         // Home: Esc brings the plan back.
-        let id = Overview::of(app.repo.library(), app.today).list(Section::RecentlyAdded)[0]
+        let id = Overview::of(app.repo.library(), app.today, &app.library.picked)
+            .list(Section::RecentlyAdded)[0]
             .id
             .clone();
         let _ = app.update(msg(Message::Select(id)));

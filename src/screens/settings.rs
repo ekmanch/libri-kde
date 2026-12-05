@@ -20,16 +20,17 @@ use crate::app::{App, Message as AppMessage};
 use crate::keymap::{Action, Combo, Keymap};
 use crate::model::MediaType;
 use crate::settings::{Missing, PLATFORMS, SyncState, ThemeChoice};
-use crate::shared::Edit;
+use crate::shared::{Edit, ReleaseDates};
 use crate::theme::{self, Accent, Theme, Tokens, font};
 use crate::ui::{self, ButtonKind, FocusExt, Icon};
 
 /// The settings' scroll area, for the rail's jumps.
 pub const SCROLL_ID: &str = "settings-scroll";
-pub const SECTIONS: [&str; 7] = [
+pub const SECTIONS: [&str; 8] = [
     "Appearance",
     "Library source",
     "Plans",
+    "Movies",
     "Games",
     "Discover",
     "Keyboard and mouse",
@@ -121,6 +122,8 @@ pub enum Message {
     Timeline(bool),
     Seasonal(bool),
     Platform(Option<String>),
+    /// Movies › Release dates: which of a movie's dates is shown.
+    ReleaseDates(ReleaseDates),
     /// Discover's master switch, "Check for new releases".
     Discover(bool),
     /// "Show shortcuts": the Keyboard and mouse window.
@@ -223,6 +226,7 @@ pub fn update(app: &mut App, message: Message) -> Task<AppMessage> {
         // These four live in `settings.json` beside the library, so the
         // phone has them too.
         Message::Timeline(on) => change(app, Edit::Timeline(on)),
+        Message::ReleaseDates(dates) => change(app, Edit::ReleaseDates(dates)),
         Message::Seasonal(on) => change(app, Edit::Seasonal(on)),
         Message::Platform(platform) => change(app, Edit::Platform(platform)),
         Message::Discover(on) => {
@@ -337,6 +341,7 @@ pub fn view(app: &App) -> Element<'_, AppMessage> {
             appearance(app, &tokens),
             source(app, &tokens),
             plans(app, &tokens),
+            movies(app, &tokens),
             games(app, &tokens),
             discover(app, &tokens),
             keys(app, &tokens),
@@ -1158,6 +1163,45 @@ fn switch_row<'a>(
     .spacing(28)
     .align_y(Vertical::Top)
     .into()
+}
+
+/// What Settings says under Release dates for the value picked.
+pub fn release_dates_help(dates: ReleaseDates) -> &'static str {
+    match dates {
+        ReleaseDates::Cinema => "Coming soon uses the date a movie opens in cinemas.",
+        ReleaseDates::Digital => {
+            "Coming soon uses the date a movie can be rented or bought at home. Streaming \
+             premieres count as digital."
+        }
+        ReleaseDates::Both => {
+            "Coming soon uses the first date; details show both, “In cinemas Dec 18 · Digital \
+             Feb 2027”."
+        }
+    }
+}
+
+/// Movies: which release date Coming soon, Home and Just released go by,
+/// as three joined choices. Shared with the phone (`movies.release_dates`
+/// in `settings.json`).
+fn movies<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, AppMessage> {
+    let picked = app.shared.settings.release_dates;
+    let choices = ReleaseDates::ALL.map(|dates| {
+        let message = msg(Message::ReleaseDates(dates));
+        (dates.label(), dates == picked, message)
+    });
+    let control = container(ui::segmented(choices, 36.0, tokens)).width(330);
+    section(
+        "Movies",
+        vec![setting(
+            "Release dates",
+            release_dates_help(picked).into(),
+            control,
+            tokens,
+        )],
+        22.0,
+        0.0,
+        44.0,
+    )
 }
 
 /// Games: the default platform as pills.

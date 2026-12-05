@@ -15,6 +15,7 @@ use super::{
     SeriesParts, ShowSeasons, Source, is_recent_or_ahead,
 };
 use crate::model::{Date, MediaType, Released, Season, Series};
+use crate::movie_dates::MovieDates;
 
 const API: &str = "https://api.themoviedb.org/3/";
 const IMAGES: &str = "https://image.tmdb.org/t/p/";
@@ -190,10 +191,12 @@ impl Tmdb {
             .collect()
     }
 
-    /// A movie's first date from its `release_dates` answer: a theatrical
-    /// date (type 3), else a limited one (2), or a digital one (4) if
-    /// earlier.
-    fn movie_date_from(json: &Value) -> Option<Released> {
+    /// A movie's dates by kind from its `release_dates` answer, over
+    /// every country (the phone's `movieDatesFrom`; there is no region
+    /// setting): in cinemas the earliest theatrical date (type 3), else
+    /// the earliest limited one (2); digital the earliest digital date
+    /// (4; a streaming premiere is recorded so).
+    fn movie_dates_from(json: &Value) -> MovieDates {
         let earlier = |a: Option<Released>, b: Released| match a {
             Some(a) if a.available_from() <= b.available_from() => Some(a),
             _ => Some(b),
@@ -215,9 +218,9 @@ impl Tmdb {
                 }
             }
         }
-        match (theatrical.or(limited), digital) {
-            (Some(cinema), Some(digital)) => earlier(Some(cinema), digital),
-            (cinema, digital) => cinema.or(digital),
+        MovieDates {
+            cinema: theatrical.or(limited),
+            digital,
         }
     }
 
@@ -566,15 +569,14 @@ impl Source for Tmdb {
         Ok(found)
     }
 
-    /// The earliest of a movie's theatrical (else limited) and digital
-    /// dates, by `/movie/{id}/release_dates`.
-    fn movie_date(&self, source: &str) -> Reply<Option<Released>> {
+    /// A movie's dates by kind, by `/movie/{id}/release_dates`.
+    fn movie_dates(&self, source: &str) -> Reply<Option<MovieDates>> {
         let (kind, id) = Tmdb::parse(source)?;
         if kind != "movie" {
             return Ok(None);
         }
         let json = self.get(&format!("movie/{id}/release_dates"), &[])?;
-        Ok(Tmdb::movie_date_from(&json))
+        Ok(Some(Tmdb::movie_dates_from(&json)))
     }
 
     fn cover_url(&self, source: &str, _media: MediaType) -> Reply<Option<String>> {

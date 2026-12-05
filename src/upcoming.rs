@@ -16,6 +16,7 @@
 //! month ("November", "January 2027" outside this year), the year alone
 //! ("2027") and "Date not set", consecutive rows only, as the phone does.
 
+use crate::movie_dates::Picked;
 use std::cmp::Ordering;
 
 use crate::model::{Date, Entry, EntryStatus, Library, MediaType, Released};
@@ -180,7 +181,11 @@ pub fn date_label(released: Option<Released>, today: Date) -> String {
 
 /// Everything the owner has on the way in `library`, in the lists'
 /// order: the phone's `upcomingItems` kept to its wanted rows.
-pub fn library_upcoming(library: &Library, today: Date) -> Vec<Upcoming<'_>> {
+pub fn library_upcoming<'a>(
+    library: &'a Library,
+    today: Date,
+    picked: &Picked,
+) -> Vec<Upcoming<'a>> {
     let mut rows = Vec::new();
     for entry in &library.entries {
         if entry.seasonal_only {
@@ -208,7 +213,8 @@ pub fn library_upcoming(library: &Library, today: Date) -> Vec<Upcoming<'_>> {
         if entry.status != EntryStatus::Want {
             continue;
         }
-        match entry.released {
+        // A movie by the date Settings › Movies › Release dates picks.
+        match picked.released(entry) {
             Some(released) if released.is_released_on(today) => {}
             released => rows.push(Upcoming {
                 entry,
@@ -334,7 +340,7 @@ mod tests {
             .find(|e| e.id == "books/piranesi-2020")
             .unwrap()
             .released = None;
-        let rows = library_upcoming(&library, today());
+        let rows = library_upcoming(&library, today(), &Picked::default());
         let keys: Vec<String> = rows.iter().map(Upcoming::key).collect();
         assert_eq!(
             keys,
@@ -353,7 +359,7 @@ mod tests {
             .as_mut()
             .unwrap()[1]
             .status = Some(EntryStatus::Want);
-        let rows = library_upcoming(&library, today());
+        let rows = library_upcoming(&library, today(), &Picked::default());
         let keys: Vec<String> = rows.iter().map(Upcoming::key).collect();
         assert_eq!(
             keys[2], "shows/stranger-things-2016#2",

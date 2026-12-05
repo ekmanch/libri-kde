@@ -255,7 +255,7 @@ impl<'a> SoonRow<'a> {
     fn released(&self) -> Option<Released> {
         match self {
             SoonRow::Library(row) => row.released,
-            SoonRow::Found(found) => found.released,
+            SoonRow::Found(found) => found.date(),
         }
     }
 
@@ -324,7 +324,7 @@ impl<'a> Lists<'a> {
         let library = app.repo.library();
         let (discover, hidden) = app.discover.lists(library, &app.shared.settings);
         Lists {
-            library: upcoming::library_upcoming(library, app.today),
+            library: upcoming::library_upcoming(library, app.today, &app.library.picked),
             discover,
             hidden,
         }
@@ -415,7 +415,7 @@ pub fn entry_order(state: &State, library: &Library, today: Date) -> Vec<String>
     if state.slice == Slice::Discover {
         return Vec::new();
     }
-    let rows = upcoming::library_upcoming(library, today);
+    let rows = upcoming::library_upcoming(library, today, &state.picked);
     let types = state.soon_types();
     let mut ids: Vec<String> = Vec::new();
     for row in rows {
@@ -541,7 +541,7 @@ pub fn want_found(found: &Found, wants: &mut Wants) {
 
 /// The covers of the type panel's popover.
 pub fn popover_wanted(app: &App, wants: &mut Wants) {
-    let rows = upcoming::library_upcoming(app.repo.library(), app.today);
+    let rows = upcoming::library_upcoming(app.repo.library(), app.today, &app.library.picked);
     let types = &app.library.types;
     wants.covers.extend(
         rows.iter()
@@ -1602,7 +1602,7 @@ pub fn glance<'a>(app: &'a App, height: f32) -> Element<'a, AppMessage> {
             dot_row(
                 tokens.type_color(found.media),
                 found.full_title(),
-                upcoming::date_label(found.released, today),
+                upcoming::date_label(found.date(), today),
                 Some(msg(Message::OpenFound(found.key.clone()))),
                 None,
                 &tokens,
@@ -1873,7 +1873,7 @@ pub fn preview<'a>(app: &'a App, found: &'a Found) -> Element<'a, AppMessage> {
         facts = facts.push(text(creator.clone()).size(14).color(t.sub));
     }
     facts = facts.push(ui::figure(
-        upcoming::date_label(found.released, app.today),
+        upcoming::date_label(found.date(), app.today),
         12.5,
         t.sub,
     ));
@@ -1948,10 +1948,11 @@ pub fn type_popover<'a>(app: &'a App, height: f32) -> Element<'a, AppMessage> {
     let tokens = app.tokens();
     let t = tokens;
     let state = &app.library;
-    let rows: Vec<Upcoming<'a>> = upcoming::library_upcoming(app.repo.library(), app.today)
-        .into_iter()
-        .filter(|row| state.types.is_empty() || state.types.contains(&row.entry.media))
-        .collect();
+    let rows: Vec<Upcoming<'a>> =
+        upcoming::library_upcoming(app.repo.library(), app.today, &app.library.picked)
+            .into_iter()
+            .filter(|row| state.types.is_empty() || state.types.contains(&row.entry.media))
+            .collect();
     let (label, color) = match state.single() {
         Some(media) => (media.label().to_owned(), tokens.type_text(media)),
         None => (state.title(), t.sub),
