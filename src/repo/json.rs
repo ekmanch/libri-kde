@@ -118,6 +118,9 @@ pub fn encode(operation: &Operation) -> Value {
             "refreshShowStatus",
             json!({ "entryId": id, "today": today }),
         ),
+        Operation::SetSeasonsFrom { id, from } => {
+            ("setSeasonsFrom", json!({ "entryId": id, "from": from }))
+        }
         Operation::RemoveSeason { id, season, today } => (
             "removeSeason",
             json!({ "entryId": id, "season": season, "today": today }),
@@ -273,6 +276,10 @@ pub fn decode(value: &Value) -> Result<Operation, String> {
         "refreshShowStatus" => Operation::RefreshShowStatus {
             id: string("entryId")?,
             today: today(),
+        },
+        "setSeasonsFrom" => Operation::SetSeasonsFrom {
+            id: string("entryId")?,
+            from: string("from")?,
         },
         "removeSeason" => Operation::RemoveSeason {
             id: string("entryId")?,
@@ -430,6 +437,10 @@ mod tests {
                 today,
             },
             Operation::RefreshShowStatus { id: id(), today },
+            Operation::SetSeasonsFrom {
+                id: id(),
+                from: "tmdb:seasons".into(),
+            },
             Operation::RemoveSeason {
                 id: id(),
                 season: 2,

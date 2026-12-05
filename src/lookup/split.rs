@@ -396,6 +396,10 @@ pub struct InSplit {
     /// Whether the split is the provider's own list, the only one the
     /// later parts of a season are numbered in.
     pub own: bool,
+    /// The split's id when it was worked out from the seasons' shape (an
+    /// entry with seasons and no `seasons_from`): what the next change to
+    /// the entry writes as its `seasons_from`, so the guess is made once.
+    pub found: Option<String>,
 }
 
 /// The seasons of `show` as the split its seasons are in has them now
@@ -438,6 +442,12 @@ pub fn in_split(
         seasons: regular.seasons.clone(),
         from,
         own: true,
+        found: None,
+    };
+    // The own list, told by the seasons' shape.
+    let own_found = || InSplit {
+        found: regular_split_of(id).map(str::to_owned),
+        ..own_list(None)
     };
 
     if let Some(from) = show.seasons_from.as_deref() {
@@ -448,6 +458,7 @@ pub fn in_split(
             seasons: split.seasons,
             from: None,
             own: false,
+            found: None,
         }));
     }
     let splits = || -> Reply<Vec<SeasonSplit>> {
@@ -464,6 +475,7 @@ pub fn in_split(
                 seasons: seasons_of(auto),
                 from: Some(auto.id().to_owned()),
                 own: is_own(auto),
+                found: None,
             },
         }));
     }
@@ -479,7 +491,7 @@ pub fn in_split(
     // A show has one regular list, TMDB's: nothing else could fit it
     // exactly, so the groups are not read for it.
     if fits_own && (!anime || own.beyond(existing) == 0) {
-        return Ok(Some(own_list(None)));
+        return Ok(Some(own_found()));
     }
     let all = splits()?;
     if fits_own {
@@ -494,8 +506,9 @@ pub fn in_split(
                 seasons: s.to_seasons(),
                 from: None,
                 own: false,
+                found: Some(s.id().to_owned()),
             },
-            None => own_list(None),
+            None => own_found(),
         }));
     }
     Ok(
@@ -503,6 +516,11 @@ pub fn in_split(
             seasons: seasons_of(fit),
             from: None,
             own: is_own(fit),
+            found: Some(if is_own(fit) {
+                regular_split_of(id).unwrap_or(fit.id()).to_owned()
+            } else {
+                fit.id().to_owned()
+            }),
         }),
     )
 }
@@ -646,15 +664,46 @@ pub fn of_episodes(
     entry: &Entry,
     now: Timestamp,
 ) -> Option<String> {
+    episodes_split(source, stores, id, entry, now).from
+}
+
+/// The split a season's episodes are read in ([`of_episodes`]), and the
+/// split's id when it was worked out from the seasons' shape, for the
+/// next change to the entry to write as its `seasons_from`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EpisodeSplit {
+    pub from: Option<String>,
+    pub found: Option<String>,
+}
+
+pub fn episodes_split(
+    source: &dyn Source,
+    stores: &Stores,
+    id: &str,
+    entry: &Entry,
+    now: Timestamp,
+) -> EpisodeSplit {
+    let seasons = entry.season_list();
+    let mut found = None;
     let from = match entry.seasons_from.as_deref() {
         Some(from) => from.to_owned(),
-        None if by_hand(entry.season_list()) => return None,
+        None if by_hand(seasons) => return EpisodeSplit::default(),
         None => {
-            let splits = load(source, stores, id, entry, now)?;
-            current(entry, &splits, now.local_date())?.id().to_owned()
+            let split = load(source, stores, id, entry, now);
+            let split = split.and_then(|splits| {
+                current(entry, &splits, now.local_date()).map(|s| s.id().to_owned())
+            });
+            let Some(split) = split else {
+                return EpisodeSplit::default();
+            };
+            found = (!seasons.is_empty()).then(|| split.clone());
+            split
         }
     };
-    (!source.is_own_split(Some(&from))).then_some(from)
+    EpisodeSplit {
+        from: (!source.is_own_split(Some(&from))).then_some(from),
+        found,
+    }
 }
 
 /// The id a season's episodes are kept under: the show's id, with the

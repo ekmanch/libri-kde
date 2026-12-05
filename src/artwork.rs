@@ -275,7 +275,15 @@ pub enum Step<T> {
     Failed(FailureKind),
 }
 
+/// The splits found from the seasons' shape, by entry id, shared with
+/// the episode loads.
+type FoundSplits = Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>;
+
 pub struct Artwork {
+    /// The split each show's seasons were found to be in from their
+    /// shape while its episodes were read, by entry id
+    /// (`split::episodes_split`); the next change to the entry writes it.
+    found_splits: FoundSplits,
     stores: Stores,
     images: Arc<ImageStore>,
     file: Option<JsonFile>,
@@ -334,11 +342,19 @@ impl Default for Artwork {
 }
 
 impl Artwork {
+    /// The split the seasons of the entry `id` were found to be in when
+    /// its episodes were read.
+    pub fn found_split(&self, id: &str) -> Option<String> {
+        let found = self.found_splits.lock().unwrap_or_else(|e| e.into_inner());
+        found.get(id).cloned()
+    }
+
     /// The state over the cache folder `dir`; none keeps everything in
     /// memory (the tests, the mock runs).
     pub fn at(dir: Option<PathBuf>) -> Artwork {
         let file = dir.as_ref().map(|d| JsonFile(d.join("artwork.json")));
         let mut artwork = Artwork {
+            found_splits: FoundSplits::default(),
             stores: Stores::at(dir.clone()),
             images: Arc::new(ImageStore::at(dir)),
             file,
@@ -1007,9 +1023,10 @@ impl Artwork {
         let (id, number) = key;
         let own = self.source_of(entry).unwrap_or_default();
         let show = entry.clone();
+        let found = self.found_splits.clone();
         Some(
             crate::app::steps(move |step: &mut dyn FnMut(Step<Vec<Episode>>)| {
-                load_episodes(&service, &stores, &own, &show, number, step);
+                load_episodes(&service, &stores, &own, &show, number, &found, step);
             })
             .map(move |step| Message::Episodes {
                 id: id.clone(),
@@ -1539,11 +1556,21 @@ fn load_episodes(
     own: &str,
     show: &Entry,
     season: u32,
+    found: &FoundSplits,
     step: &mut dyn FnMut(Step<Vec<Episode>>),
 ) {
     let now = Timestamp::now();
     let lookup = service.source_of(own);
-    let from = lookup.and_then(|lookup| split::of_episodes(lookup, stores, own, show, now));
+    let split = lookup
+        .map(|lookup| split::episodes_split(lookup, stores, own, show, now))
+        .unwrap_or_default();
+    // Told by the seasons' shape: kept for the entry's next change (an
+    // entry carrying the lookup id itself only, not a title's match).
+    if let Some(id) = split.found.filter(|_| show.source.as_deref() == Some(own)) {
+        let mut found = found.lock().unwrap_or_else(|e| e.into_inner());
+        found.insert(show.id.clone(), id);
+    }
+    let from = split.from;
     let key = split::episodes_key(own, from.as_deref());
     let stored = stores.read_episodes(&key, season);
     let settled = stored

@@ -2225,6 +2225,69 @@ mod tests {
         assert_eq!(app.library.status, Some(EntryStatus::InProgress));
     }
 
+    /// The split the daily check told from a show's seasons is written
+    /// with the next change to the show, once.
+    #[test]
+    fn a_shows_next_change_writes_the_split_its_seasons_were_found_in() {
+        use crate::repo::Operation;
+        let mut app = on_page();
+        let id = "shows/severance-2022";
+        let mut record = app.discover.record().clone();
+        record
+            .splits
+            .insert(id.to_owned(), "tmdb:seasons".to_owned());
+        record.splits.insert(
+            "movies/the-thing-1982".to_owned(),
+            "tmdb:seasons".to_owned(),
+        );
+        let mut outcome = crate::discover::Outcome::failed("test");
+        outcome.record = Some(record);
+        app.discover.finish(outcome, crate::clock::Timestamp::now());
+        let from = |app: &App, id: &str| app.repo.library().entry(id).unwrap().seasons_from.clone();
+        assert_eq!(from(&app, id), None);
+        // A change to another entry writes nothing for the show.
+        app.apply(Operation::SetNote {
+            id: "movies/the-thing-1982".into(),
+            note: "Again".into(),
+        });
+        assert_eq!(from(&app, id), None);
+        assert_eq!(from(&app, "movies/the-thing-1982"), None, "not a show");
+        app.apply(Operation::SetNote {
+            id: id.into(),
+            note: "Rewatch before season 3".into(),
+        });
+        assert_eq!(from(&app, id).as_deref(), Some("tmdb:seasons"));
+        // Seasons all set by hand never get one.
+        let frieren = "anime/frieren-beyond-journeys-end-2023";
+        let mut record = app.discover.record().clone();
+        record
+            .splits
+            .insert(frieren.to_owned(), "anilist".to_owned());
+        let mut outcome = crate::discover::Outcome::failed("test");
+        outcome.record = Some(record);
+        app.discover.finish(outcome, crate::clock::Timestamp::now());
+        let mut seasons = app
+            .repo
+            .library()
+            .entry(frieren)
+            .unwrap()
+            .season_list()
+            .to_vec();
+        for season in &mut seasons {
+            season.manual = Some(true);
+        }
+        app.apply(Operation::SetSeasons {
+            id: frieren.into(),
+            seasons,
+            today: app.today,
+        });
+        app.apply(Operation::SetNote {
+            id: frieren.into(),
+            note: "By hand".into(),
+        });
+        assert_eq!(from(&app, frieren), None);
+    }
+
     #[test]
     fn adding_a_found_season_puts_it_on_the_show_and_a_title_opens_the_add_form() {
         let mut app = on_page();

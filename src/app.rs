@@ -872,6 +872,23 @@ impl App {
     /// With a repository connected the change is queued for GitHub before
     /// the local file applies it, and the gathered edits go out as one
     /// commit after a short pause.
+    /// The change that writes the split the seasons of the entry `id`
+    /// were found to be in from their shape (by the daily check, else
+    /// when its episodes were read): for a show with seasons that names
+    /// no split, never one whose seasons are all set by hand.
+    fn found_split(&self, id: &str) -> Option<Operation> {
+        let entry = self.repo.library().entry(id)?;
+        if !crate::repo::lacks_split(entry) {
+            return None;
+        }
+        let checked = self.discover.record().splits.get(id).cloned();
+        let from = checked.or_else(|| self.artwork.found_split(id))?;
+        Some(Operation::SetSeasonsFrom {
+            id: id.to_owned(),
+            from,
+        })
+    }
+
     pub fn apply(&mut self, operation: Operation) {
         let summary = operation.summary(self.repo.library());
         if let Some(engine) = &mut self.engine {
@@ -888,8 +905,14 @@ impl App {
         // What is in a plan before the change, to see what it adds to one.
         let waiting = !self.shared.settings.just_released().is_empty();
         let planned = waiting.then(|| just_released::planned(self.repo.library()));
+        // The split the entry's seasons were found to be in from their
+        // shape is written with this change, so it is never guessed again.
+        let split = operation.entry_id().and_then(|id| self.found_split(id));
         if let Err(error) = self.repo.apply(operation) {
             eprintln!("libri: change not applied ({summary}): {error}");
+        }
+        if let Some(split) = split {
+            self.apply(split);
         }
         self.artwork.library_changed();
         self.refresh_follows();

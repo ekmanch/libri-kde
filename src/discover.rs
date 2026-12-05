@@ -578,6 +578,10 @@ pub struct Record {
     /// check of their show, as "<entry id>#<season>" (the phone's
     /// `season_check.json`): one missing twice in a row is dropped.
     pub missing: BTreeSet<String>,
+    /// The split each show's seasons were found to be in from their
+    /// shape, by entry id, for a show that names none (`seasons_from`):
+    /// the next change to the entry writes it.
+    pub splits: BTreeMap<String, String>,
 }
 
 /// A creator's provider id and whether they are still active.
@@ -651,6 +655,7 @@ impl Record {
             new: json["new"].as_u64().unwrap_or(0) as usize,
             new_on: day("new_on"),
             missing: serde_json::from_value(json["missing"].clone()).unwrap_or_default(),
+            splits: serde_json::from_value(json["splits"].clone()).unwrap_or_default(),
         })
     }
 
@@ -668,6 +673,7 @@ impl Record {
             "new": self.new,
             "new_on": self.new_on.map(|d| d.to_string()),
             "missing": self.missing,
+            "splits": self.splits,
         })
     }
 }
@@ -1014,6 +1020,10 @@ pub fn run_with(
         key.rsplit_once('#')
             .is_some_and(|(id, _)| library.entry(id).is_some())
     });
+    check
+        .record
+        .splits
+        .retain(|id, _| library.entry(id).is_some_and(crate::repo::lacks_split));
     let complete = !cancelled && check.all_complete;
     if complete {
         check.record.last_run = Some(today);
@@ -1440,6 +1450,7 @@ impl<'a> Check<'a> {
             // asked about them.
             if lookup::split::by_hand(show.season_list()) {
                 self.forget_missing(&show.id);
+                self.record.splits.remove(&show.id);
                 self.answered(&owner, Vec::new());
                 continue;
             }
@@ -1488,6 +1499,12 @@ impl<'a> Check<'a> {
             // What the phone's season check writes (the entry's own lookup
             // id only: a show matched by its title is not written to).
             let writes = show.source.as_deref() == Some(id.as_str());
+            // A split told by the seasons' shape is kept for the show's
+            // next change to write, so it is not guessed again.
+            match in_split.found.clone().filter(|_| writes) {
+                Some(found) => self.record.splits.insert(show.id.clone(), found),
+                None => self.record.splits.remove(&show.id),
+            };
             let coming = self.season_changes(show, &in_split, listed.canceled, writes);
             let mut items = Vec::new();
             for season in coming {
@@ -3564,6 +3581,35 @@ mod tests {
         // The record keeps what is missing across a restart.
         let read = Record::from_json(&record.to_json()).unwrap();
         assert_eq!(read.missing, record.missing);
+    }
+
+    /// A split told by the seasons' shape is kept for the show's next
+    /// change to write; one the entry names, or seasons all set by hand,
+    /// leave nothing to keep.
+    #[test]
+    fn the_check_keeps_the_split_it_told_by_the_seasons_shape() {
+        use lookup::split::scripted::{FRIEREN, frieren, frieren_chain};
+        let splits =
+            |entry: &Entry, previous: &Record| show_run(entry, previous).record.unwrap().splits;
+        let old = frieren(&frieren_chain()[..2], None);
+        let found = splits(&old, &Record::default());
+        assert_eq!(
+            found.get(FRIEREN).map(String::as_str),
+            Some(lookup::split::ANILIST)
+        );
+        let previous = Record {
+            splits: found,
+            ..Record::default()
+        };
+        let named = frieren(&frieren_chain()[..2], Some(lookup::split::ANILIST));
+        assert!(splits(&named, &previous).is_empty());
+        let mut by_hand = old.clone();
+        for season in by_hand.seasons.iter_mut().flatten() {
+            season.manual = Some(true);
+        }
+        assert!(splits(&by_hand, &previous).is_empty());
+        let read = Record::from_json(&previous.to_json()).unwrap();
+        assert_eq!(read.splits, previous.splits);
     }
 
     /// A show whose stored status its seasons no longer give (a season

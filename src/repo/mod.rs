@@ -178,6 +178,14 @@ pub enum Operation {
         id: String,
         today: Date,
     },
+    /// Writes the split a show's seasons are in (`seasons_from`), once
+    /// it was worked out from their shape, so it is not guessed again.
+    /// Only for a show with seasons that names no split yet; never for
+    /// seasons all set by hand.
+    SetSeasonsFrom {
+        id: String,
+        from: String,
+    },
     /// Removes a season the lookup dropped.
     RemoveSeason {
         id: String,
@@ -198,6 +206,29 @@ pub enum Operation {
 }
 
 impl Operation {
+    /// The entry the operation changes, for one that changes an entry's
+    /// own fields.
+    pub fn entry_id(&self) -> Option<&str> {
+        match self {
+            Operation::UpdateEntry(entry) => Some(&entry.id),
+            Operation::SetStatus { id, .. }
+            | Operation::SetSource { id, .. }
+            | Operation::SetRating { id, .. }
+            | Operation::SetTags { id, .. }
+            | Operation::SetNote { id, .. }
+            | Operation::SetSeasonStatus { id, .. }
+            | Operation::MarkSeasonsDone { id, .. }
+            | Operation::SetSeasons { id, .. }
+            | Operation::AddSeasons { id, .. }
+            | Operation::SetSeasonDates { id, .. }
+            | Operation::RefreshShowStatus { id, .. }
+            | Operation::RemoveSeason { id, .. }
+            | Operation::KeepSeason { id, .. }
+            | Operation::SetSeriesCover { id } => Some(id),
+            _ => None,
+        }
+    }
+
     /// A one-line account of the change in the imperative, worded as on
     /// the phone ("Mark The Mummy as done", "Tick The Mummy in Halloween
     /// 2026"): the commit messages and `pending.json`.
@@ -354,6 +385,9 @@ impl Operation {
             }
             Operation::RefreshShowStatus { id, .. } => {
                 format!("Update the status of {} from its seasons", title(id))
+            }
+            Operation::SetSeasonsFrom { id, from } => {
+                format!("Save the split of the seasons of {} ({from})", title(id))
             }
             Operation::RemoveSeason { id, season, .. } => {
                 format!("Remove season {season} of {}", title(id))
@@ -616,6 +650,12 @@ impl Operation {
             Operation::RefreshShowStatus { id, today } => {
                 entry_mut(library, &id)?.refresh_status(today);
             }
+            Operation::SetSeasonsFrom { id, from } => {
+                let show = entry_mut(library, &id)?;
+                if lacks_split(show) {
+                    show.seasons_from = Some(from);
+                }
+            }
             Operation::RemoveSeason { id, season, today } => {
                 let show = entry_mut(library, &id)?;
                 let seasons = show.seasons.get_or_insert_with(Vec::new);
@@ -681,6 +721,16 @@ fn status_word(status: Option<EntryStatus>) -> &'static str {
 }
 
 /// "season 3", "seasons 1–5", "seasons 2, 4 and 5".
+/// Whether a show's seasons are in a split nobody wrote down yet: it has
+/// seasons, not all set by hand, and no `seasons_from`.
+pub fn lacks_split(show: &Entry) -> bool {
+    let seasons = show.season_list();
+    show.uses_seasons()
+        && show.seasons_from.is_none()
+        && !seasons.is_empty()
+        && !seasons.iter().all(|s| s.manual == Some(true))
+}
+
 /// The highest season number a show has, 0 with none.
 fn highest_season(show: &Entry) -> u32 {
     let seasons = show.season_list().iter();
