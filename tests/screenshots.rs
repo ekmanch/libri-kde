@@ -27,6 +27,22 @@ use libri::tags::PickerMessage;
 use libri::theme::Theme;
 
 /// A capture: its file name and how it differs from the screen's start.
+/// The captures are drawn on the GPU, as the app is, where the other
+/// tests use the software renderer (`.cargo/config.toml`). The first
+/// renderer is started here, by one thread alone: two capture tests
+/// starting Vulkan at once can crash in its loader.
+fn on_the_gpu() {
+    static START: std::sync::Once = std::sync::Once::new();
+    START.call_once(|| {
+        // SAFETY: the capture tests call this before anything else, and
+        // `Once` lets no other of them run until it is done; nothing else
+        // in the process reads or writes the environment meanwhile.
+        unsafe { std::env::set_var("ICED_TEST_BACKEND", "wgpu") };
+        let first: iced_test::Simulator<'_, ()> = iced_test::simulator(iced::widget::space());
+        drop(first);
+    });
+}
+
 type Variant = (&'static str, fn(&mut App));
 
 fn nothing(_: &mut App) {}
@@ -435,6 +451,7 @@ fn announced(app: &mut App, status: Option<EntryStatus>) {
 #[test]
 #[ignore = "writes PNGs; run with --ignored"]
 fn capture_every_screen() {
+    on_the_gpu();
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("screenshots");
     std::fs::create_dir_all(&folder).unwrap();
 
@@ -2481,6 +2498,7 @@ fn capture_every_screen() {
 #[test]
 #[ignore = "writes PNGs; run with --ignored"]
 fn capture_window_sizes() {
+    on_the_gpu();
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("screenshots/sizes");
     std::fs::create_dir_all(&folder).unwrap();
 

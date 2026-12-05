@@ -107,4 +107,6 @@ Compare each capture with its board in `design/canvas.html`. When a screen is bu
 
 The pre-commit hook in `.githooks/` runs the formatter and clippy; enable it once per clone with `git config core.hooksPath .githooks`.
 
+The tests draw on the software renderer (`ICED_TEST_BACKEND=tiny-skia`, set in `.cargo/config.toml`), since test threads starting Vulkan at once crashed the run now and then; a test that builds a renderer by hand passes `Some("tiny-skia")`. Only the captures use the GPU.
+
 Screen tests use `iced_test::simulator` on the app's `view` (see the tests in `screens/library/entries.rs`); logic tests call `App::update` directly (message in, state out).

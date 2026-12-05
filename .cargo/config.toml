@@ -1,0 +1,7 @@
+# The tests draw on the software renderer. Each simulator test starts a
+# renderer of its own, and several threads starting Vulkan at once crashed
+# the test run now and then (SIGSEGV in the Vulkan loader while the driver
+# was still loading; DESIGN.md "Tests on the software renderer"). The
+# captures (`tests/screenshots.rs`) pick the GPU themselves.
+[env]
+ICED_TEST_BACKEND = "tiny-skia"

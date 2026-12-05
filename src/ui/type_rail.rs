@@ -314,7 +314,7 @@ mod tests {
         use iced_test::runtime::user_interface::{Cache, UserInterface};
 
         let mut renderer = iced_test::futures::futures::executor::block_on(
-            <iced::Renderer as Headless>::new(iced::Font::default(), 14.into(), None),
+            <iced::Renderer as Headless>::new(iced::Font::default(), 14.into(), Some("tiny-skia")),
         )
         .expect("a headless renderer");
         let rail: Element<'_, f32> = TypeRail::new(track(0.0), Color::WHITE, |o| o).into();
