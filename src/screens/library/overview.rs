@@ -42,6 +42,12 @@ const COVER_GAP: f32 = 14.0;
 const PADDING: f32 = 24.0;
 const COLUMN_GAP: f32 = 40.0;
 const SIDE_MAX: f32 = 560.0;
+/// The gap between the two columns of the text and list views: half of
+/// it on each side, the left half inside the scroll area, where the plan
+/// card's shadow falls.
+const LIST_COLUMN_GAP: f32 = 36.0;
+const _: () =
+    assert!(LIST_COLUMN_GAP / 2.0 >= theme::Lifted::REACH && PADDING >= theme::Lifted::REACH);
 
 /// How many covers a shelf shows: the seven of the mockup, fewer when the
 /// side column would be narrower than the details it shows on a
@@ -135,16 +141,27 @@ pub fn body<'a>(app: &'a App) -> Element<'a, AppMessage> {
             row![left, container(side).width(Fill).max_width(SIDE_MAX)].spacing(COLUMN_GAP)
         }
         view => {
+            // The plan card is in the left column, and a scroll area
+            // cuts what it holds to its place: this one reaches the
+            // pane's edge and into the gap, the room its shadow takes.
             let (left, right) = columns(app, &overview, view, &tokens);
-            let left = scroll(left)
-                .width(Fill)
-                .id(super::HOME_ID)
-                .on_scroll(|viewport| msg(Message::HomeScrolled(viewport.absolute_offset().y)));
+            let left = ui::scroll(container(left).padding(Padding {
+                left: PADDING,
+                right: LIST_COLUMN_GAP / 2.0,
+                ..padding
+            }))
+            .height(Fill)
+            .width(Fill)
+            .id(super::HOME_ID)
+            .on_scroll(|viewport| msg(Message::HomeScrolled(viewport.absolute_offset().y)));
             let right = match details {
                 Some(details) => details,
                 None => fitted(right),
             };
-            row![left, container(right).width(Fill)].spacing(36)
+            let right = container(right)
+                .width(Fill)
+                .padding(Padding::new(0.0).left(LIST_COLUMN_GAP / 2.0).right(PADDING));
+            return container(row![left, right]).height(Fill).into();
         }
     };
     container(row)
@@ -572,7 +589,9 @@ pub(super) fn overview_row<'a>(
 }
 
 /// The active plan: its name and year, "n of m done", a progress bar in
-/// the regular accent (never the seasonal look), and what is next.
+/// the regular accent (never the seasonal look), and what is next. A
+/// lifted card (`theme::lifted_card`): whatever holds it leaves its
+/// shadow room at the sides and below.
 pub(super) fn plan_card<'a>(active: &ActivePlan<'a>, tokens: &Tokens) -> Element<'a, AppMessage> {
     let open = button(
         row![
@@ -616,7 +635,7 @@ pub(super) fn plan_card<'a>(active: &ActivePlan<'a>, tokens: &Tokens) -> Element
         Some(n) => next.push(format!("{n} days left")),
         None => {}
     }
-    let raised = tokens.raised;
+    let lifted = theme::lifted_card(tokens);
     container(
         column![
             row![
@@ -634,7 +653,11 @@ pub(super) fn plan_card<'a>(active: &ActivePlan<'a>, tokens: &Tokens) -> Element
     )
     .width(Fill)
     .padding([14, 16])
-    .style(move |_| container::background(raised).border(Border::default().rounded(12)))
+    .style(move |_| {
+        container::background(lifted.background)
+            .border(Border::default().rounded(12).width(1).color(lifted.edge))
+            .shadow(lifted.shadow)
+    })
     .into()
 }
 

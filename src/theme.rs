@@ -607,6 +607,49 @@ pub fn card_background(tokens: &Tokens) -> Color {
     }
 }
 
+/// A card lifted off the page: Home's active plan (canvas 2026-11-29).
+pub struct Lifted {
+    pub background: Color,
+    /// The 1 px hairline around it.
+    pub edge: Color,
+    pub shadow: iced::Shadow,
+}
+
+impl Lifted {
+    /// How far the shadow reaches past the card at most; a scroll area
+    /// holding the card keeps this much room around it.
+    pub const REACH: f32 = 18.0;
+}
+
+/// The lifted card of a theme. Light: the content's white, a dark
+/// hairline and a soft shadow. The dark themes: the content 3 % toward
+/// white, a light hairline and a deeper shadow. Glass: the same edge and
+/// shadow over a faint white wash, so the blur still shows through.
+pub fn lifted_card(tokens: &Tokens) -> Lifted {
+    let shadow = |color, y, blur_radius| iced::Shadow {
+        color,
+        offset: iced::Vector::new(0.0, y),
+        blur_radius,
+    };
+    if tokens.light {
+        Lifted {
+            background: tokens.content,
+            edge: Color::from_rgba8(20, 22, 28, 0.08),
+            shadow: shadow(Color::from_rgba8(20, 22, 28, 0.10), 4.0, 14.0),
+        }
+    } else {
+        Lifted {
+            background: if tokens.theme.is_glass() {
+                white(0.03)
+            } else {
+                mix_white(tokens.content, 0.03)
+            },
+            edge: white(0.08),
+            shadow: shadow(Color::from_rgba8(0, 0, 0, 0.45), 6.0, Lifted::REACH),
+        }
+    }
+}
+
 /// Figtree for everything, numbers included. Headings are ExtraBold, body
 /// Regular, labels and buttons SemiBold. DejaVu Sans Mono only for text
 /// that is code or an identifier.
@@ -764,6 +807,34 @@ mod tests {
             for theme in [Theme::Graphite, Theme::Charcoal, Theme::Mocha, Theme::Glass] {
                 let dark = Tokens::new(theme, accent);
                 assert_eq!(bar_fill(&dark, dark.accent), dark.accent);
+            }
+        }
+    }
+
+    /// The lifted card: white on Light, the content a touch lighter on
+    /// the dark themes, a see-through wash on Glass; a hairline and a
+    /// shadow on all of them, the shadow never past `Lifted::REACH`.
+    #[test]
+    fn a_lifted_card_stands_off_the_page_on_every_theme() {
+        let card = |theme| lifted_card(&Tokens::new(theme, PEACH));
+        let light = card(Theme::Light);
+        assert_eq!(light.background, Color::WHITE);
+        assert_eq!(light.edge, Color::from_rgba8(20, 22, 28, 0.08));
+        assert_eq!(card(Theme::Graphite).background, hex(0x242629));
+        assert_eq!(card(Theme::Glass).background, white(0.03));
+        for theme in [
+            Theme::Light,
+            Theme::Graphite,
+            Theme::Charcoal,
+            Theme::Mocha,
+            Theme::Glass,
+        ] {
+            let lifted = card(theme);
+            assert!(lifted.edge.a > 0.0 && lifted.shadow.color.a > 0.0);
+            assert!(lifted.shadow.blur_radius <= Lifted::REACH, "{theme:?}");
+            if theme != Theme::Light {
+                assert_eq!(lifted.edge, white(0.08));
+                assert_eq!(lifted.shadow.offset.y, 6.0);
             }
         }
     }
