@@ -126,6 +126,8 @@ pub enum Message {
     ReleaseDates(ReleaseDates),
     /// Discover's master switch, "Check for new releases".
     Discover(bool),
+    /// Discover › Just released › Show on Home, on this computer.
+    JustReleasedOnHome(bool),
     /// "Show shortcuts": the Keyboard and mouse window.
     OpenKeys,
     /// Its Done or a click beside it; a shortcut waiting for keys stops
@@ -227,6 +229,8 @@ pub fn update(app: &mut App, message: Message) -> Task<AppMessage> {
         // phone has them too.
         Message::Timeline(on) => change(app, Edit::Timeline(on)),
         Message::ReleaseDates(dates) => change(app, Edit::ReleaseDates(dates)),
+        // On this computer alone (`preferences.json`).
+        Message::JustReleasedOnHome(on) => app.library.released.on_home = on,
         Message::Seasonal(on) => change(app, Edit::Seasonal(on)),
         Message::Platform(platform) => change(app, Edit::Platform(platform)),
         Message::Discover(on) => {
@@ -1204,6 +1208,50 @@ fn movies<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, AppMessage> {
     )
 }
 
+/// What Settings says under Show on Home, on and off.
+pub fn show_on_home_help(on: bool) -> &'static str {
+    if on {
+        "Wanted titles and new seasons that came out since you last opened Libri, here or on \
+         your phone, at most a month ago. Each stays a week, or until you dismiss it."
+    } else {
+        "Hidden on this computer. Your phone still shows them, and they still leave after a week."
+    }
+}
+
+/// Discover › Just released: the Show on Home switch with its name and
+/// help beside it; the whole control toggles it.
+fn just_released<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, AppMessage> {
+    let on = app.library.released.on_home;
+    let text_color = tokens.text;
+    let words = column![
+        text("Show on Home").size(14).font(font::SEMIBOLD),
+        text(show_on_home_help(on))
+            .size(13)
+            .line_height(1.45)
+            .color(tokens.sub),
+    ]
+    .width(Fill);
+    let control = button(
+        row![ui::switch::track(on, 38.0, tokens), words]
+            .spacing(14)
+            .align_y(Vertical::Top),
+    )
+    .width(Fill)
+    .padding(0)
+    .on_press(msg(Message::JustReleasedOnHome(!on)))
+    .style(move |_, _| button::Style {
+        text_color,
+        ..button::Style::default()
+    })
+    .focusable(6.0, tokens);
+    setting(
+        "Just released",
+        "On this computer only.".into(),
+        control,
+        tokens,
+    )
+}
+
 /// Games: the default platform as pills.
 fn games<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, AppMessage> {
     let current = app.settings.platform.as_deref();
@@ -1304,6 +1352,8 @@ fn discover<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, AppMessage> {
             tokens,
         ));
     }
+    // The list is shared and kept whatever the check's switch says.
+    rows.push(just_released(app, tokens));
     section("Discover", rows, 22.0, 0.0, 44.0)
 }
 

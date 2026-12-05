@@ -21,6 +21,10 @@ pub struct Slide<'a, Message, Theme, Renderer> {
     /// Laid out as a vertical scroll area lays out its content, at its
     /// full height, and cut to the slide's place.
     scrolled: bool,
+    /// Moved sideways by this many of its own widths, each with `gap` px
+    /// more, in place of `offset`: the slide's width is only known once
+    /// it is laid out.
+    widths: Option<(f32, f32)>,
 }
 
 /// `content` placed `offset` px to the right of where it would be.
@@ -40,6 +44,24 @@ pub fn slide_by<'a, Message, Theme, Renderer>(
         content: content.into(),
         offset,
         scrolled: false,
+        widths: None,
+    }
+}
+
+/// `content` moved sideways by `widths` of its own width, each with `gap`
+/// px more: -1 is wholly out to the left with the gap beside it, 1 out to
+/// the right. Home's panel and its Just released list change places
+/// through it.
+pub fn slide_widths<'a, Message, Theme, Renderer>(
+    content: impl Into<Element<'a, Message, Theme, Renderer>>,
+    widths: f32,
+    gap: f32,
+) -> Slide<'a, Message, Theme, Renderer> {
+    Slide {
+        content: content.into(),
+        offset: Vector::ZERO,
+        scrolled: false,
+        widths: Some((widths, gap)),
     }
 }
 
@@ -58,6 +80,19 @@ pub fn scrolled<'a, Message, Theme, Renderer>(
         content: content.into(),
         offset: Vector::new(0.0, -y),
         scrolled: true,
+        widths: None,
+    }
+}
+
+impl<Message, Theme, Renderer> Slide<'_, Message, Theme, Renderer> {
+    /// How far the content is moved, for a slide laid out in `bounds`:
+    /// in whole pixels when it goes by its width, so text stays sharp on
+    /// the way.
+    fn offset_in(&self, bounds: Rectangle) -> Vector {
+        match self.widths {
+            Some((widths, gap)) => Vector::new((widths * (bounds.width + gap)).round(), 0.0),
+            None => self.offset,
+        }
     }
 }
 
@@ -118,16 +153,17 @@ where
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        let offset = self.offset_in(layout.bounds());
         if let Some(inner) = layout.children().next() {
             self.content.as_widget_mut().update(
                 tree,
                 event,
                 inner,
-                cursor - self.offset,
+                cursor - offset,
                 renderer,
                 clipboard,
                 shell,
-                &(*viewport - self.offset),
+                &(*viewport - offset),
             );
         }
     }
@@ -140,6 +176,7 @@ where
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
+        let offset = self.offset_in(layout.bounds());
         layout
             .children()
             .next()
@@ -147,8 +184,8 @@ where
                 self.content.as_widget().mouse_interaction(
                     tree,
                     inner,
-                    cursor - self.offset,
-                    &(*viewport - self.offset),
+                    cursor - offset,
+                    &(*viewport - offset),
                     renderer,
                 )
             })
@@ -167,7 +204,8 @@ where
         let Some(inner) = layout.children().next() else {
             return;
         };
-        if self.offset == Vector::ZERO && !self.scrolled {
+        let offset = self.offset_in(layout.bounds());
+        if offset == Vector::ZERO && !self.scrolled {
             self.content
                 .as_widget()
                 .draw(tree, renderer, theme, style, inner, cursor, viewport);
@@ -181,9 +219,9 @@ where
         let Some(clip) = layout.bounds().intersection(viewport) else {
             return;
         };
-        let (cursor, viewport) = (cursor - self.offset, clip - self.offset);
+        let (cursor, viewport) = (cursor - offset, clip - offset);
         renderer.with_layer(clip, |renderer| {
-            renderer.with_translation(self.offset, |renderer| {
+            renderer.with_translation(offset, |renderer| {
                 self.content
                     .as_widget()
                     .draw(tree, renderer, theme, style, inner, cursor, &viewport);
@@ -213,14 +251,11 @@ where
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        let offset = self.offset_in(layout.bounds());
         let inner = layout.children().next()?;
-        self.content.as_widget_mut().overlay(
-            tree,
-            inner,
-            renderer,
-            viewport,
-            translation + self.offset,
-        )
+        self.content
+            .as_widget_mut()
+            .overlay(tree, inner, renderer, viewport, translation + offset)
     }
 }
 

@@ -196,7 +196,7 @@ pub fn artist_id(name: &str) -> String {
 /// Whether a show is asked for new seasons: linked to a lookup that lists
 /// seasons, and not dropped. `instant` is the fake, which knows the
 /// fixture's shows without ids.
-fn is_asked(entry: &Entry, instant: bool) -> bool {
+pub fn is_asked(entry: &Entry, instant: bool) -> bool {
     let linked = instant
         || entry
             .source

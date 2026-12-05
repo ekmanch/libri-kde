@@ -971,6 +971,52 @@ fn capture_every_screen() {
             }),
         ),
         (Screen::Library, ("home-no-plan", no_plans)),
+        // Just released (decided 2026-12-05): six titles with "See all",
+        // three with "Dismiss all", the whole list drilled in, first in
+        // the panel with no plan, and in the list and text views.
+        (
+            Screen::Library,
+            ("home-just-released", |app| app.look_just_released(6)),
+        ),
+        (
+            Screen::Library,
+            ("home-just-released-3", |app| app.look_just_released(3)),
+        ),
+        (
+            Screen::Library,
+            ("home-just-released-all", |app| {
+                app.look_just_released(9);
+                app.library.released.all = true;
+            }),
+        ),
+        (
+            Screen::Library,
+            ("home-just-released-off", |app| {
+                app.look_just_released(6);
+                app.library.released.on_home = false;
+            }),
+        ),
+        (
+            Screen::Library,
+            ("home-just-released-no-plan", |app| {
+                no_plans(app);
+                app.look_just_released(6);
+            }),
+        ),
+        (
+            Screen::Library,
+            ("home-just-released-list", |app| {
+                app.look_just_released(6);
+                let _ = app.update(Message::Library(library::Message::SetView(View::List)));
+            }),
+        ),
+        (
+            Screen::Library,
+            ("home-just-released-text", |app| {
+                app.look_just_released(6);
+                let _ = app.update(Message::Library(library::Message::SetView(View::Text)));
+            }),
+        ),
         // With an album first in Recently added: its square thumbnail
         // still starts level with the shelf's covers.
         (

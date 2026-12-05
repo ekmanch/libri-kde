@@ -64,6 +64,9 @@ fn shelf_covers(app: &App) -> usize {
 /// hold: a few more than are shown, never fewer.
 pub fn wanted(app: &App, view: View, wants: &mut crate::artwork::Wants) {
     let overview = Overview::of(app.repo.library(), app.today, &app.library.picked);
+    if view != View::Text {
+        super::released::wanted(app, wants);
+    }
     match view {
         View::Grid => {
             let covers = shelf_covers(app);
@@ -136,7 +139,13 @@ pub fn body<'a>(app: &'a App) -> Element<'a, AppMessage> {
                 .on_scroll(|viewport| msg(Message::HomeScrolled(viewport.absolute_offset().y)));
             let side = match details {
                 Some(details) => details,
-                None => fitted(side(app, &overview, &tokens)),
+                None => super::released::panel(
+                    app,
+                    RowStyle::Cover,
+                    || side(app, &overview, &tokens),
+                    fitted,
+                    &tokens,
+                ),
             };
             row![left, container(side).width(Fill).max_width(SIDE_MAX)].spacing(COLUMN_GAP)
         }
@@ -154,9 +163,10 @@ pub fn body<'a>(app: &'a App) -> Element<'a, AppMessage> {
             .width(Fill)
             .id(super::HOME_ID)
             .on_scroll(|viewport| msg(Message::HomeScrolled(viewport.absolute_offset().y)));
+            let style = RowStyle::of(view);
             let right = match details {
                 Some(details) => details,
-                None => fitted(right),
+                None => super::released::panel(app, style, move || right, fitted, &tokens),
             };
             let right = container(right)
                 .width(Fill)
@@ -184,11 +194,7 @@ fn columns<'a>(
         (Section::TopRated, false) => 3,
         (_, false) => 4,
     };
-    let style = if text_view {
-        RowStyle::Dot
-    } else {
-        RowStyle::Cover
-    };
+    let style = RowStyle::of(view);
     let list = |section: Section| list_section(app, overview, section, cap(section), style, tokens);
 
     let mut left = Column::new().spacing(28).width(Fill);
@@ -202,6 +208,7 @@ fn columns<'a>(
     );
     let right = Column::new().spacing(28).width(Fill).height(Fill).extend(
         [
+            super::released::section(app, style, tokens),
             list(Section::ComingSoon),
             filling_section(
                 app,
@@ -241,28 +248,32 @@ fn shelves<'a>(app: &'a App, overview: &Overview<'a>, tokens: &Tokens) -> Elemen
 fn side<'a>(app: &'a App, overview: &Overview<'a>, tokens: &Tokens) -> Element<'a, AppMessage> {
     let mut side = Column::new().spacing(28).width(Fill).height(Fill);
     let mut gap = LIST_GAP;
+    let released = super::released::section(app, RowStyle::Cover, tokens);
     if let Some(plan) = &overview.plan {
         side = side.push(plan_card(plan, tokens));
-    } else if let Some(first) = overview.list(Section::RecentlyAdded).first() {
+    } else if released.is_none()
+        && let Some(first) = overview.list(Section::RecentlyAdded).first()
+    {
         gap = level_gap(ui::cover::is_square(first.media));
     }
-    side.extend(filling_section(
-        app,
-        overview,
-        Section::RecentlyAdded,
-        RowStyle::Cover,
-        gap,
-        tokens,
-    ))
-    .into()
+    side.extend(released)
+        .extend(filling_section(
+            app,
+            overview,
+            Section::RecentlyAdded,
+            RowStyle::Cover,
+            gap,
+            tokens,
+        ))
+        .into()
 }
 
 /// The space between a list's header and its first row, and between a
 /// shelf's header and its covers.
-const LIST_GAP: f32 = 4.0;
+pub(super) const LIST_GAP: f32 = 4.0;
 const SHELF_GAP: f32 = 10.0;
 /// A row's thumbnail is this wide.
-const THUMB_WIDTH: f32 = 30.0;
+pub(super) const THUMB_WIDTH: f32 = 30.0;
 
 /// The space under the Recently added header that puts the top of the
 /// first row's thumbnail level with a shelf's covers, in whole pixels
@@ -409,8 +420,17 @@ pub(super) enum RowStyle {
 }
 
 impl RowStyle {
+    /// The rows of Home's lists in `view`: dots in the text view, covers
+    /// in the list view and beside the grid's shelves.
+    pub(super) fn of(view: View) -> RowStyle {
+        match view {
+            View::Text => RowStyle::Dot,
+            _ => RowStyle::Cover,
+        }
+    }
+
     /// A row's height, without the line under it.
-    fn height(self) -> f32 {
+    pub(super) fn height(self) -> f32 {
         match self {
             RowStyle::Dot => 38.0,
             RowStyle::Cover => 56.0,

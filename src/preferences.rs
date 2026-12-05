@@ -51,6 +51,10 @@ pub struct Preferences {
     pub sidebar_tags: String,
     pub pins: Vec<String>,
     pub type_boxes: bool,
+    /// Settings › Discover › Just released › Show on Home: whether Home
+    /// lists what just came out, on this computer. The list itself is
+    /// shared (`settings.json`).
+    pub just_released_on_home: bool,
     /// The view ("grid", "list", "text") per list: "all", "several" or a
     /// type ("movies").
     pub views: BTreeMap<String, String>,
@@ -91,6 +95,7 @@ impl Default for Preferences {
             sidebar_tags: sidebar_key(SidebarTags::default()).to_owned(),
             pins: Vec::new(),
             type_boxes: false,
+            just_released_on_home: true,
             views: BTreeMap::new(),
             panels: BTreeMap::new(),
             music_sorts: BTreeMap::new(),
@@ -116,6 +121,7 @@ impl Preferences {
             sidebar_tags: sidebar_key(app.library.sidebar_tags).to_owned(),
             pins: app.library.pins.clone(),
             type_boxes: app.library.type_boxes,
+            just_released_on_home: app.library.released.on_home,
             views: app
                 .library
                 .views
@@ -178,6 +184,7 @@ impl Preferences {
         }
         app.library.pins = self.pins.clone();
         app.library.type_boxes = self.type_boxes;
+        app.library.released.on_home = self.just_released_on_home;
         app.library.views = self
             .views
             .iter()
@@ -413,6 +420,7 @@ mod tests {
         app.library.sidebar_tags = SidebarTags::MostUsed;
         app.library.pins = vec!["horror".into(), "classic".into()];
         app.library.type_boxes = true;
+        app.library.released.on_home = false;
         app.library
             .views
             .insert(ViewKey::Type(MediaType::Books), View::Text);
@@ -460,6 +468,11 @@ mod tests {
         assert!(text.contains("\"panel\": \"Ctrl+P\""));
         assert_eq!(again.library.sidebar_tags, SidebarTags::MostUsed);
         assert!(again.library.type_boxes);
+        assert!(text.contains("\"justReleasedOnHome\": false"));
+        assert!(!again.library.released.on_home);
+        // A file from before the switch has it on.
+        let old = Preferences::from_json("{\"version\": 1}").unwrap();
+        assert!(old.just_released_on_home);
         assert_eq!(again.plans.styles, app.plans.styles);
     }
 

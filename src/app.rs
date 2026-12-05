@@ -1,5 +1,6 @@
 //! Application state, messages, `update` and `view`.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,7 @@ use crate::discover;
 use crate::follows::Follows;
 use crate::github;
 use crate::history::{Direction, History, Place};
+use crate::just_released;
 use crate::keep;
 use crate::keymap::{Action, Combo, Keymap};
 use crate::lookup::{self, Service};
@@ -448,6 +450,13 @@ impl Message {
                     | L::Pointer(_)
                     | L::MenuSub(_)
                     | L::CloseMenu
+                    | L::ReleasedAll
+                    | L::ReleasedBack
+                    | L::ReleasedHover(_)
+                    | L::ReleasedLeave(_)
+                    | L::ReleasedMoved
+                    | L::ReleasedScrolled(_)
+                    | L::ReleasedDismiss(_)
             ),
             Message::Key(key) => matches!(
                 key,
@@ -558,6 +567,7 @@ impl App {
             "LIBRI_LOCAL",
             "LIBRI_SOON",
             "LIBRI_DISCOVER",
+            "LIBRI_JUST_RELEASED",
         ]
         .iter()
         .any(|name| var(name).is_some());
@@ -584,6 +594,7 @@ impl App {
             app.lookups = Arc::new(Service::real(&keys, cache.as_deref()));
             app.discover = discover::State::at(cache.as_deref());
             app.movie_dates = movie_dates::Store::at(cache.as_deref());
+            app.today = Timestamp::now().local_date();
             if let Some(dir) = storage::data_dir() {
                 app.shared = shared::Store::at(&dir);
             }
@@ -673,6 +684,15 @@ impl App {
             // The fake answers at once, so the mock screens have Discover
             // rows to look at.
             let _ = app.check_discover(false);
+        }
+        // `LIBRI_JUST_RELEASED=6`: Home's Just released with that many
+        // titles; `all` after the number drills the panel in.
+        if let Some(look) = var("LIBRI_JUST_RELEASED") {
+            let count = look.split(':').next().and_then(|n| n.parse().ok());
+            app.look_just_released(count.unwrap_or(6));
+            if look.ends_with(":all") {
+                app.library.released.all = true;
+            }
         }
         // `LIBRI_DISCOVER=checking|off`: Settings' Discover section while
         // a check runs (the canvas's numbers), or switched off.
@@ -855,6 +875,9 @@ impl App {
             }
             engine.queue(operation.clone(), summary.clone());
         }
+        // What is in a plan before the change, to see what it adds to one.
+        let waiting = !self.shared.settings.just_released().is_empty();
+        let planned = waiting.then(|| just_released::planned(self.repo.library()));
         if let Err(error) = self.repo.apply(operation) {
             eprintln!("libri: change not applied ({summary}): {error}");
         }
@@ -864,6 +887,97 @@ impl App {
             self.save_due = Some(Instant::now() + sync::DEBOUNCE);
             self.refresh_sync_state();
         }
+        if let Some(planned) = planned {
+            self.library_changed_under_released(&planned);
+        }
+    }
+
+    // Just released (`just_released`, `shared`): the open that lists what
+    // came out, and what leaves the list.
+
+    /// A look at Home's Just released (`LIBRI_JUST_RELEASED`, the
+    /// captures): the `count` titles of the library that came out last
+    /// are listed, on this run's settings alone. The library is not
+    /// touched.
+    pub fn look_just_released(&mut self, count: usize) {
+        let items = just_released::look(self.repo.library(), self.today, count);
+        self.shared.settings.list_just_released(items);
+    }
+
+    /// Today as this computer's calendar has it, which `last_opened` and
+    /// the lists of what is out go by. A mock run and the tests keep the
+    /// day they were given.
+    fn refresh_today(&mut self) {
+        if !self.mock {
+            self.today = Timestamp::now().local_date();
+        }
+    }
+
+    /// Libri is open today (the phone's `OpenLibri`): what has waited its
+    /// week or was started since leaves `just_released`, what came out
+    /// since `last_opened` is listed, and `last_opened` moves to today.
+    /// The old `last_opened` is read by the edit itself, on this
+    /// computer's copy here and on GitHub's when the commit is made, and
+    /// an open that changes nothing writes nothing. Not before the
+    /// library and GitHub's `settings.json` are here.
+    pub fn open_libri(&mut self) {
+        if self.loading || (self.engine.is_some() && !self.shared.known) {
+            return;
+        }
+        if self.source.is_none() && !self.kept_locally {
+            return;
+        }
+        let (library, settings) = (self.repo.library(), &self.shared.settings);
+        let edit = shared::Edit::Open {
+            today: self.today,
+            candidates: just_released::candidates(
+                library,
+                settings,
+                &self.movie_dates,
+                self.today,
+                self.lookups.is_instant(),
+            ),
+            gone: just_released::no_longer_waiting(
+                settings.just_released(),
+                library,
+                &BTreeSet::new(),
+            ),
+        };
+        let summary = shared::summary(&edit, None, settings);
+        self.change_shared(edit, summary);
+    }
+
+    /// The library changed on this computer: a title started, set aside
+    /// or deleted, or one of `planned_before`'s newcomers (added to a
+    /// plan by the change), leaves `just_released`.
+    fn library_changed_under_released(&mut self, planned_before: &BTreeSet<String>) {
+        let library = self.repo.library();
+        let newly: BTreeSet<String> = just_released::planned(library)
+            .difference(planned_before)
+            .cloned()
+            .collect();
+        let settings = &self.shared.settings;
+        let gone = just_released::no_longer_waiting(settings.just_released(), library, &newly);
+        self.dismiss_released(gone);
+    }
+
+    /// Takes the items with these keys out of `just_released`: Dismiss,
+    /// Dismiss all, and what was started or planned.
+    pub fn dismiss_released(&mut self, keys: Vec<String>) {
+        if keys.is_empty() {
+            return;
+        }
+        let title = match keys.as_slice() {
+            [key] => {
+                let id = key.split('#').next().unwrap_or(key);
+                let entry = self.repo.library().entry(id);
+                entry.map(|entry| entry.title.clone()).unwrap_or_default()
+            }
+            _ => String::new(),
+        };
+        let edit = shared::Edit::Dismiss { keys, title };
+        let summary = shared::summary(&edit, None, &self.shared.settings);
+        self.change_shared(edit, summary);
     }
 
     /// Once a day, the movies' dates by kind are asked for
@@ -892,9 +1006,33 @@ impl App {
         )
     }
 
-    /// The movies' dates came: they are kept.
+    /// The movies' dates came: they are kept, and a movie whose picked
+    /// date turned out to have passed already counts as just released
+    /// from today (`just_released::late_found`).
     fn movie_dates_checked(&mut self, checked: movie_dates::Checked) {
-        self.movie_dates.take(checked, self.today);
+        let settings = &self.shared.settings;
+        let library = self.repo.library();
+        let known = just_released::exact_out(library, settings, &self.movie_dates, self.today);
+        if !self.movie_dates.take(checked, self.today) {
+            return;
+        }
+        let after = just_released::candidates(
+            self.repo.library(),
+            &self.shared.settings,
+            &self.movie_dates,
+            self.today,
+            self.lookups.is_instant(),
+        );
+        let late = just_released::late_found(&known, after);
+        if late.is_empty() || self.shared.settings.last_opened.is_none() {
+            return;
+        }
+        let edit = shared::Edit::Found {
+            today: self.today,
+            candidates: late,
+        };
+        let summary = shared::summary(&edit, None, &self.shared.settings);
+        self.change_shared(edit, summary);
     }
 
     // `settings.json` beside the library (`shared`): what the phone and
@@ -1028,6 +1166,9 @@ impl App {
             Ok(false) => {}
             Err(error) => eprintln!("libri: settings.json on GitHub was not read: {error}"),
         }
+        // GitHub's copy is here: what came out since Libri was last
+        // opened, on either app, is listed over it.
+        self.open_libri();
         // The daily check waited for what to follow.
         if !known && self.shared.known {
             return Task::batch([self.check_movie_dates(), self.check_discover(false)]);
@@ -2143,6 +2284,7 @@ impl App {
             message => message,
         };
         self.now = now;
+        self.library.released.settle(now);
         self.library.motion.settle(now);
         self.plans.motion.settle(now);
         if self
@@ -2286,6 +2428,7 @@ impl App {
                     | library::Message::Pointer(_)
             )
         );
+        let pane = self.library.pane_open();
         let task = self.handle(message);
         self.library.picked = movie_dates::Picked::of(
             self.repo.library(),
@@ -2293,6 +2436,7 @@ impl App {
             self.shared.settings.release_dates,
         );
         self.discover.list_by(self.shared.settings.release_dates);
+        let task = Task::batch([task, self.released_follows(pane)]);
         let task = Task::batch([task, plans::page_turned(self, plan_page, now)]);
         if self.library.selected != selected {
             self.library.selection_moved();
@@ -2339,6 +2483,36 @@ impl App {
             Task::none()
         };
         Task::batch([task, lookups, photos])
+    }
+
+    /// Home's Just released after a message: away from Home the panel is
+    /// as it starts; with nothing left to list the whole list slides
+    /// back by itself; and when a title's details close (`pane`: they
+    /// were open before) the list is scrolled where it was.
+    fn released_follows(&mut self, pane: bool) -> Task<Message> {
+        let home = self.screen == Screen::Library
+            && self.library.is_overview()
+            && self.library.page.is_none()
+            && self.library.artist.is_none();
+        if !home {
+            self.library.released.reset();
+            return Task::none();
+        }
+        if !self.library.released.all {
+            return Task::none();
+        }
+        if library::released::titles(self).is_empty() {
+            self.library.released.close(self.speed, self.now);
+            return Task::none();
+        }
+        if pane && !self.library.pane_open() {
+            let offset = scrollable::AbsoluteOffset {
+                x: None,
+                y: Some(self.library.released.offset),
+            };
+            return operation::scroll_to(library::released::LIST_ID, offset);
+        }
+        Task::none()
     }
 
     /// Writes the online matches found on this computer for albums with
@@ -2603,6 +2777,11 @@ impl App {
         }
         if self.library.pane_open() {
             self.library.update(library::Message::ClosePanel);
+            return Some(Task::none());
+        }
+        // Home's Just released, drilled in: back to the panel.
+        if self.library.released.all {
+            self.library.released.close(self.speed, self.now);
             return Some(Task::none());
         }
         None
@@ -2890,6 +3069,20 @@ impl App {
                     || self.token_warning
                     || self.conflict_open
                     || self.screen != Screen::Library => {}
+            // Home's Just released: the drill-in's slides, and Dismiss.
+            Message::Library(library::Message::ReleasedAll) => {
+                self.library.update(library::Message::ReleasedAll);
+                self.library.released.open(self.speed, self.now);
+            }
+            Message::Library(library::Message::ReleasedBack) => {
+                self.library.update(library::Message::ReleasedBack);
+                self.library.released.close(self.speed, self.now);
+            }
+            Message::Library(library::Message::ReleasedDismiss(keys)) => {
+                self.library
+                    .update(library::Message::ReleasedDismiss(keys.clone()));
+                self.dismiss_released(keys);
+            }
             // The ✕ leaves the cursor in the field.
             Message::Library(library::Message::ClearSearch) => {
                 self.library.update(library::Message::ClearSearch);
@@ -3067,9 +3260,13 @@ impl App {
                 let summary = shared::summary(&edit, title.as_deref(), &self.shared.settings);
                 self.change_shared(edit, summary);
             }
-            // The hour's look asks for the movies' dates before the check
-            // behind Discover.
+            // The hour's look: a new day lists what came out, and asks
+            // for the movies' dates before the check behind Discover.
             Message::Discover(discover::Message::Check) => {
+                self.refresh_today();
+                if self.engine.is_none() && !self.mock {
+                    self.open_libri();
+                }
                 return Task::batch([self.check_movie_dates(), self.check_discover(false)]);
             }
             Message::MovieDates(checked) => self.movie_dates_checked(*checked),
@@ -3291,12 +3488,24 @@ impl App {
         // The drawer's slide, the Coming soon page's slice slide and the
         // slide between Music's tabs draw every frame while they run.
         if self.library.motion.running()
+            || self.library.released.running()
             || self.plans.motion.running()
             || self.plans.tab_slide.is_some()
             || self.library.slide.is_some()
             || self.library.tab_slide.is_some()
         {
             subscriptions.push(window::frames().map(Message::Frame));
+        }
+        // After Just released slid, its rows show no × until the mouse
+        // has really moved: a move the window system reports, not a row
+        // that came to rest under the pointer.
+        if !self.library.released.moved {
+            subscriptions.push(event::listen_with(|event, _status, _window| match event {
+                Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                    Some(Message::Library(library::Message::ReleasedMoved))
+                }
+                _ => None,
+            }));
         }
         // The debounce clock runs only while edits wait; while a
         // repository is connected GitHub is asked for changes every half
@@ -3337,6 +3546,13 @@ impl App {
             window::Event::CloseRequested => return quit(),
             window::Event::Focused => {
                 self.focused = true;
+                // A new day may have come while the window was away. With
+                // a repository the open follows GitHub's `settings.json`,
+                // which every round of the sync reads.
+                self.refresh_today();
+                if self.engine.is_none() && !self.mock {
+                    self.open_libri();
+                }
                 if self.check_is_stale() {
                     return self.sync_now();
                 }

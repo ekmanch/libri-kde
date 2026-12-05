@@ -8,6 +8,7 @@ mod overview;
 mod page;
 mod panel;
 mod rail;
+pub mod released;
 mod reveal;
 pub mod soon;
 mod tags;
@@ -343,6 +344,9 @@ pub struct State {
     /// The movies listed by another date than their `released` (Settings
     /// › Movies › Release dates), which the app keeps up to date.
     pub picked: crate::movie_dates::Picked,
+    /// Home's Just released: Show on Home, the drill-in and the row
+    /// under the pointer.
+    pub released: released::State,
 }
 
 #[derive(Debug, Clone)]
@@ -441,6 +445,22 @@ pub enum Message {
     BackToSeries,
     /// Home scrolled to this offset.
     HomeScrolled(f32),
+    // Home's Just released (decided 2026-12-05).
+    /// "See all N ›": the panel drills in to the whole list (the app
+    /// times the slide).
+    ReleasedAll,
+    /// ‹ over the whole list: back to the panel.
+    ReleasedBack,
+    /// The pointer came over the row with this item key, or left it.
+    ReleasedHover(String),
+    ReleasedLeave(String),
+    /// The mouse really moved after a slide: the rows show their × again.
+    ReleasedMoved,
+    /// The whole list scrolled to this offset.
+    ReleasedScrolled(f32),
+    /// × on a row, the menu's Dismiss, or Dismiss all: these item keys
+    /// leave `just_released` (the app writes the settings).
+    ReleasedDismiss(Vec<String>),
     SeasonMenu(Option<SeasonMenu>),
     OpenSeriesCover(MediaType, String),
     CloseSeriesCover,
@@ -812,6 +832,10 @@ impl State {
                 | Message::GroupsMeasured(_)
                 | Message::Wheel(_)
                 | Message::RailReleased
+                | Message::ReleasedHover(_)
+                | Message::ReleasedLeave(_)
+                | Message::ReleasedMoved
+                | Message::ReleasedScrolled(_)
         ) {
             self.menu = None;
         }
@@ -1143,6 +1167,16 @@ impl State {
                 }
             }
             Message::HomeScrolled(offset) => self.home_offset = offset,
+            // The app starts the slides and writes the settings.
+            Message::ReleasedAll | Message::ReleasedBack | Message::ReleasedDismiss(_) => {}
+            Message::ReleasedHover(key) => self.released.hover = Some(key),
+            Message::ReleasedLeave(key) => {
+                if self.released.hover.as_deref() == Some(key.as_str()) {
+                    self.released.hover = None;
+                }
+            }
+            Message::ReleasedMoved => self.released.moved = true,
+            Message::ReleasedScrolled(offset) => self.released.offset = offset,
             Message::SeasonMenu(menu) => self.season_menu = menu,
             Message::OpenSeriesCover(media, name) => self.cover_dialog = Some((media, name)),
             Message::CloseSeriesCover => self.cover_dialog = None,
@@ -1200,6 +1234,12 @@ impl State {
     /// marked like a selected one meanwhile.
     pub fn menu_on_entry(&self, id: &str) -> bool {
         matches!(&self.menu, Some(menu::Menu { target: menu::Target::Entry(on), .. }) if on == id)
+    }
+
+    /// Whether the right-click menu is open on the Just released row
+    /// with this item key.
+    pub fn menu_on_released(&self, key: &str) -> bool {
+        matches!(&self.menu, Some(menu::Menu { target: menu::Target::Released(on), .. }) if on == key)
     }
 
     /// Whether the right-click menu is open on the artist `name`.

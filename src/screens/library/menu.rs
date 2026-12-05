@@ -37,6 +37,22 @@ pub enum Target {
     Artist(String),
     /// A title Discover found, by its key.
     Found(String),
+    /// A row of Home's Just released, by its item key (the entry's id,
+    /// or "id#season"): the title's own menu, with Dismiss and Dismiss
+    /// all.
+    Released(String),
+}
+
+impl Target {
+    /// The entry the menu is for: a title's own, or the one a Just
+    /// released row names.
+    pub fn entry_id(&self) -> Option<&str> {
+        match self {
+            Target::Entry(id) => Some(id),
+            Target::Released(key) => Some(key.split('#').next().unwrap_or(key)),
+            _ => None,
+        }
+    }
 }
 
 /// The rows that open a submenu.
@@ -101,6 +117,9 @@ pub enum Action {
     NotInterested,
     /// A hidden title's "Restore".
     Restore,
+    /// A Just released row's "Dismiss" and "Dismiss all".
+    Dismiss,
+    DismissAll,
 }
 
 /// A row of the menu, or the line between two groups.
@@ -220,6 +239,24 @@ pub fn items(app: &App, target: &Target) -> Option<(String, Vec<Item>)> {
                 does: Does::Run(Action::Delete),
             });
             Some((entry.title.clone(), items))
+        }
+        Target::Released(key) => {
+            // The usual title menu, with the two ways out of the list
+            // before Copy title.
+            let entry = Target::Entry(target.entry_id()?.to_owned());
+            let (_, mut items) = items(app, &entry)?;
+            let listed = super::released::titles(app);
+            let title = listed.iter().find(|title| title.key() == *key)?;
+            let at = items.len().saturating_sub(3);
+            items.splice(
+                at..at,
+                [
+                    Item::Separator,
+                    row("Dismiss", "", Action::Dismiss),
+                    row("Dismiss all", listed.len().to_string(), Action::DismissAll),
+                ],
+            );
+            Some((title.title(), items))
         }
         Target::Series { media, name } => {
             let parts = crate::series::entries_in(library, *media, name);
@@ -343,10 +380,7 @@ pub fn sub_items(app: &App, target: &Target, sub: Sub) -> Vec<SubItem> {
             })
             .collect();
     }
-    let Target::Entry(id) = target else {
-        return Vec::new();
-    };
-    let Some(entry) = library.entry(id) else {
+    let Some(entry) = target.entry_id().and_then(|id| library.entry(id)) else {
         return Vec::new();
     };
     match sub {
@@ -364,7 +398,7 @@ pub fn sub_items(app: &App, target: &Target, sub: Sub) -> Vec<SubItem> {
                 .iter()
                 .map(|plan| SubItem::Row {
                     label: plan.title(),
-                    on: plan.item_for(id).is_some(),
+                    on: plan.item_for(&entry.id).is_some(),
                     action: Action::TogglePlan(plan.id.clone()),
                 })
                 .collect();
@@ -476,6 +510,18 @@ pub fn run(app: &mut App, action: Action) -> Task<AppMessage> {
         Target::Series { media, name } => run_on_series(app, media, name, action),
         Target::Artist(name) => run_on_artist(app, name, action),
         Target::Found(key) => run_on_found(app, key, action),
+        Target::Released(key) => match action {
+            Action::Dismiss => app.act(msg(Message::ReleasedDismiss(vec![key]))),
+            Action::DismissAll => {
+                let titles = super::released::titles(app);
+                let keys = titles.iter().map(|title| title.key()).collect();
+                app.act(msg(Message::ReleasedDismiss(keys)))
+            }
+            action => {
+                let id = key.split('#').next().unwrap_or(&key).to_owned();
+                run_on_entry(app, id, action)
+            }
+        },
     }
 }
 

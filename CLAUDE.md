@@ -26,6 +26,7 @@ Desktop front end (KDE Plasma on CachyOS) for my personal media library: movies,
 - `storage`: the folders under the XDG homes and the atomic file write.
 - `preferences`: the display preferences file, what it holds and when it is written.
 - `shared`: `settings.json` beside the library, which the phone reads too (the timeline default, the seasonal touches, the default platform, the movies' release dates, what Discover follows and hides, `last_opened` and `just_released`): the model, the canonical encoding, every change as an `Edit`, and the copy on this computer. Keys it does not know are kept where they were, and the key names are in `shared::names`. An edit is queued beside the cover files and merged into GitHub's copy when the commit is made.
+- `just_released`: what counts as just released (a wanted entry or a followed show's new season with an exact date, out since Libri was last opened and at most a month ago), what no longer waits, and the rows Home lists; the list itself is `just_released` in `settings.json` (`shared`), and `screens::library::released` draws it in Home's panel with its drill-in.
 - `movie_dates`: the movies' cinema and digital dates from TMDB, asked once a day and kept in the cache, and the date Settings › Movies › Release dates picks from them (`Picked`), which every list of what is coming goes by.
 - `follows`: what Discover follows, derived from the library (shows, series, authors, artists, directors, studios, actors) with `shared` saying which are on; the daily check, the Following window and the menus all read it.
 - `connection`: `connection.json`, the repo, branch, file, local mode and the token's expiry.
@@ -65,7 +66,7 @@ Desktop front end (KDE Plasma on CachyOS) for my personal media library: movies,
 
 ```fish
 cargo run                          # the real app: connection.json, KDE Wallet and GitHub; the setup on a first run
-LIBRI_SCREEN=plans cargo run       # a mock run on another screen: splash, setup, library, plans, settings. LIBRI_SCREEN, LIBRI_SYNC, LIBRI_SETUP, LIBRI_FIRST_RUN, LIBRI_LOCAL, LIBRI_SOON and LIBRI_DISCOVER all make the run a mock: the mockup's source, the fixture library, no GitHub and no wallet
+LIBRI_SCREEN=plans cargo run       # a mock run on another screen: splash, setup, library, plans, settings. LIBRI_SCREEN, LIBRI_SYNC, LIBRI_SETUP, LIBRI_FIRST_RUN, LIBRI_LOCAL, LIBRI_SOON, LIBRI_DISCOVER and LIBRI_JUST_RELEASED all make the run a mock: the mockup's source, the fixture library, no GitHub and no wallet
 LIBRI_SYNC=expired cargo run       # the sync row's state: synced, saving, offline, error, not-found, conflict, unreadable, expired; expires-in-6 shows the warning
 LIBRI_LOCAL=1 cargo run            # disconnected with the library kept on this computer (local mode)
 LIBRI_SHOT=settings cargo test --test screenshots -- --ignored capture_every_screen   # only the captures whose name contains it; LIBRI_SHOT_THEME=charcoal,mocha picks other themes than Graphite, Light and Glass, LIBRI_SHOT_FLAT=1 the flat style (named "-flat")
@@ -75,6 +76,7 @@ LIBRI_FIRST_RUN=1 cargo run        # no repository yet (the splash's first-run l
 LIBRI_SETUP=branch cargo run       # with LIBRI_SCREEN=setup: welcome, connect, branch, file, create, existing, done
 LIBRI_LONG_LISTS=1 cargo run       # section headers and the jump rail on every list, and tag groups of four or more as long groups, since the fixture is short
 LIBRI_DROPPED=shows/stranger-things-2016:1 cargo run  # the "season no longer listed" dialog for a show's season
+LIBRI_JUST_RELEASED=6 cargo run   # Home's Just released with that many titles (the library's last releases); 6:all drills the panel in; a mock run
 LIBRI_SOON=discover cargo run      # the Coming soon page on a slice (library, discover, all), with the fake's Discover rows; a mock run
 LIBRI_TRACKS=failed cargo run      # an album's track list on a state: failed ("Couldn't load the track list." with Retry) or loading; in a mock run an album the fake has no list for (Kind of Blue) has no online match, so its tracks are added by hand
 LIBRI_DISCOVER=checking cargo run  # Settings' Discover section on a state: checking (the canvas's numbers) or off; a mock run
