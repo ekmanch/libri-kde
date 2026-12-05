@@ -836,6 +836,32 @@ mod shelf_tests {
         }
     }
 
+    /// The page's title starts on the content's left edge, in line with
+    /// the first section header, in every view.
+    #[test]
+    fn the_title_starts_where_the_content_does() {
+        for (view, header) in [
+            (View::Grid, "COMING SOON"),
+            (View::List, "ACTIVE PLAN"),
+            (View::Text, "ACTIVE PLAN"),
+        ] {
+            let mut app = App::new(Screen::Library);
+            app.today = Date::parse("2026-10-19").unwrap();
+            app.window = crate::app::WINDOW_SIZE;
+            let _ = app.update(msg(Message::SetView(view)));
+            let mut ui = iced_test::Simulator::with_size(
+                crate::app::settings(),
+                crate::app::WINDOW_SIZE,
+                app.view(),
+            );
+            let title = ui.find("Library").expect("the title").bounds().x;
+            let content = ui.find(header).expect(header).bounds().x;
+            // The plan card's header is 16 px inside the card.
+            let inset = if header == "ACTIVE PLAN" { 16.0 } else { 0.0 };
+            assert_eq!(title, content - inset, "{view:?}");
+        }
+    }
+
     /// In the grid with no plan, Recently added's first thumbnail starts
     /// level with the first shelf's covers, whatever its shape and the
     /// window's size: a 30 × 45 one (the fixture's first, a book) and a

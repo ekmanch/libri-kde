@@ -120,27 +120,34 @@ pub fn toolbar<'a>(app: &'a App, listing: &Listing<'a>) -> Element<'a, AppMessag
         .artist
         .is_some()
         .then(|| ui::icon_button(Icon::ChevronLeft, 18.0, &tokens, msg(Message::CloseArtist)));
-    let bar = row![
-        row(back),
-        text(state.title())
-            .size(26)
-            .font(font::EXTRABOLD)
-            .color(title_color),
-        ui::figure(count.to_string(), 13.0, tokens.sub),
-        space::horizontal(),
-        search,
-        filter,
-        sort,
-        views,
-        row(toggle),
-        ui::add_button(
-            if density == Density::Tight { "" } else { "Add" },
-            &tokens,
-            msg(Message::Add)
-        ),
-    ]
-    .spacing(10)
-    .align_y(Center);
+    // The back arrow and the panel button are only in the row when they
+    // show: an empty place would still take the row's spacing, which set
+    // the title 10 px in from the content's left edge.
+    let mut bar = Row::new().spacing(10).align_y(Center);
+    if let Some(back) = back {
+        bar = bar.push(back);
+    }
+    bar = bar
+        .push(
+            text(state.title())
+                .size(26)
+                .font(font::EXTRABOLD)
+                .color(title_color),
+        )
+        .push(ui::figure(count.to_string(), 13.0, tokens.sub))
+        .push(space::horizontal())
+        .push(search)
+        .push(filter)
+        .push(sort)
+        .push(views);
+    if let Some(toggle) = toggle {
+        bar = bar.push(toggle);
+    }
+    let bar = bar.push(ui::add_button(
+        if density == Density::Tight { "" } else { "Add" },
+        &tokens,
+        msg(Message::Add),
+    ));
     container(bar)
         .height(64)
         .padding(Padding::new(0.0).left(24).right(20))
