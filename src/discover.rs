@@ -57,8 +57,9 @@ use crate::clock::Timestamp;
 use crate::follows::{self, Creator, Kind as Follow};
 use crate::lookup::store::Stores;
 use crate::lookup::{self, FailureKind, FollowKind, Match, Reply, SeriesParts, Service, Source};
-use crate::model::{Date, Entry, Library, MediaType, Released, Series, tag_display_name};
+use crate::model::{Date, Entry, Library, MediaType, Released, Season, Series, tag_display_name};
 use crate::movie_dates::{self, MovieDates};
+use crate::repo::Operation;
 use crate::season_parts::{self, ComingPart};
 use crate::shared::ReleaseDates;
 use crate::shared::Settings;
@@ -173,10 +174,14 @@ impl Found {
 
     fn in_owned(&self, owned: &Owned<'_>) -> bool {
         match &self.kind {
-            Kind::Season { show, number } => owned
-                .library
-                .entry(show)
-                .is_none_or(|e| e.season_list().iter().any(|s| s.season == *number)),
+            // A season the check added stays offered until it is set, or
+            // while its show is Want (Coming soon's Library lists it).
+            Kind::Season { show, number } => owned.library.entry(show).is_none_or(|e| {
+                let mut seasons = e.season_list().iter();
+                seasons.find(|s| s.season == *number).is_some_and(|s| {
+                    s.status.is_some() || e.status == crate::model::EntryStatus::Want
+                })
+            }),
             Kind::Part { .. } | Kind::Creator | Kind::Franchise { .. } => {
                 owned.sources.contains(self.source.as_str())
                     || owned
@@ -316,9 +321,35 @@ pub struct Outcome {
     /// The later parts of seasons still to come as the run left them;
     /// `None` when they are as they were.
     pub parts: Option<Vec<ComingPart>>,
+    /// What the season check found to write to the library, for the app
+    /// to apply (the phone's season check, rule for rule): seasons added
+    /// above a show's highest, the new dates of seasons not out yet, a
+    /// season the lookup dropped that has no status removed, and the
+    /// status of a show whose season came out.
+    pub operations: Vec<Operation>,
+    /// The seasons the lookup dropped that have a status, to ask about:
+    /// the show's id and the season.
+    pub dropped: Vec<(String, u32)>,
+}
+
+/// What a run found beside its record, for the app to act on.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FoundChanges {
+    pub operations: Vec<Operation>,
+    pub dropped: Vec<(String, u32)>,
+    pub parts: Option<Vec<ComingPart>>,
 }
 
 impl Outcome {
+    /// Takes what the app acts on out of the outcome.
+    pub fn take_found(&mut self) -> FoundChanges {
+        FoundChanges {
+            operations: std::mem::take(&mut self.operations),
+            dropped: std::mem::take(&mut self.dropped),
+            parts: self.parts.take(),
+        }
+    }
+
     /// A run that gave nothing, for a task that did not finish.
     pub fn failed(why: impl Into<String>) -> Outcome {
         Outcome {
@@ -329,6 +360,8 @@ impl Outcome {
             failures: Vec::new(),
             record: None,
             parts: None,
+            operations: Vec::new(),
+            dropped: Vec::new(),
         }
     }
 
@@ -541,6 +574,10 @@ pub struct Record {
     /// before: the "3 new" of Last checked.
     pub new: usize,
     pub new_on: Option<Date>,
+    /// The seasons not out yet that the lookup did not list on the last
+    /// check of their show, as "<entry id>#<season>" (the phone's
+    /// `season_check.json`): one missing twice in a row is dropped.
+    pub missing: BTreeSet<String>,
 }
 
 /// A creator's provider id and whether they are still active.
@@ -613,6 +650,7 @@ impl Record {
             },
             new: json["new"].as_u64().unwrap_or(0) as usize,
             new_on: day("new_on"),
+            missing: serde_json::from_value(json["missing"].clone()).unwrap_or_default(),
         })
     }
 
@@ -629,6 +667,7 @@ impl Record {
             "creators": self.creators,
             "new": self.new,
             "new_on": self.new_on.map(|d| d.to_string()),
+            "missing": self.missing,
         })
     }
 }
@@ -895,6 +934,8 @@ pub fn run_with(
             failures: Vec::new(),
             record: None,
             parts: None,
+            operations: Vec::new(),
+            dropped: Vec::new(),
         };
     }
     let mut record = previous.clone();
@@ -927,6 +968,9 @@ pub fn run_with(
         progress: &options.progress,
         // A show gone from the library loses its parts.
         parts: season_parts::of_library(&options.parts, library),
+        operations: Vec::new(),
+        dropped: Vec::new(),
+        touched: BTreeSet::new(),
     };
     let total = check.count_due();
     options.progress.total.store(total, Ordering::Relaxed);
@@ -965,6 +1009,11 @@ pub fn run_with(
         check.record.new = fresh;
         check.record.new_on = Some(today);
     }
+    // A show gone from the library is no longer missing a season.
+    check.record.missing.retain(|key| {
+        key.rsplit_once('#')
+            .is_some_and(|(id, _)| library.entry(id).is_some())
+    });
     let complete = !cancelled && check.all_complete;
     if complete {
         check.record.last_run = Some(today);
@@ -994,6 +1043,8 @@ pub fn run_with(
         failures,
         record: Some(check.record),
         parts,
+        operations: check.operations,
+        dropped: check.dropped,
     }
 }
 
@@ -1032,6 +1083,11 @@ struct Check<'a> {
     progress: &'a Progress,
     /// The later parts of seasons still to come, as recorded so far.
     parts: Vec<ComingPart>,
+    /// What the season check found to write, and to ask about.
+    operations: Vec<Operation>,
+    dropped: Vec<(String, u32)>,
+    /// The shows an operation writes the status of already.
+    touched: BTreeSet<String>,
 }
 
 /// The window closed: the run stops.
@@ -1383,6 +1439,7 @@ impl<'a> Check<'a> {
             // Seasons set by hand: no source touches them, so none is
             // asked about them.
             if lookup::split::by_hand(show.season_list()) {
+                self.forget_missing(&show.id);
                 self.answered(&owner, Vec::new());
                 continue;
             }
@@ -1428,18 +1485,16 @@ impl<'a> Check<'a> {
                 // In another split now: the parts recorded for it go.
                 self.parts = season_parts::replaced(&self.parts, &show.id, Vec::new());
             }
-            let highest = show
-                .season_list()
-                .iter()
-                .map(|s| s.season)
-                .max()
-                .unwrap_or(0);
+            // What the phone's season check writes (the entry's own lookup
+            // id only: a show matched by its title is not written to).
+            let writes = show.source.as_deref() == Some(id.as_str());
+            let coming = self.season_changes(show, &in_split, listed.canceled, writes);
             let mut items = Vec::new();
-            for season in in_split.seasons {
+            for season in coming {
                 let Some(released) = season.released else {
                     continue;
                 };
-                if season.season <= highest || released.is_released_on(self.today) {
+                if released.is_released_on(self.today) {
                     continue;
                 }
                 let key = crate::upcoming::key_of(&show.id, Some(season.season));
@@ -1470,7 +1525,128 @@ impl<'a> Check<'a> {
             }
             self.answered(&owner, items);
         }
+        if ask && self.complete {
+            // A show whose status its seasons no longer give: a season
+            // came out. The operations above write it for their shows.
+            for show in &self.library.entries {
+                let seasons = show.season_list();
+                if show.uses_seasons()
+                    && !seasons.is_empty()
+                    && !self.touched.contains(&show.id)
+                    && Season::show_status(seasons, self.today) != show.status
+                {
+                    self.operations.push(Operation::RefreshShowStatus {
+                        id: show.id.clone(),
+                        today: self.today,
+                    });
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// The seasons of `id` are no longer held missing.
+    fn forget_missing(&mut self, id: &str) {
+        let prefix = format!("{id}#");
+        self.record.missing.retain(|key| !key.starts_with(&prefix));
+    }
+
+    /// What the lookup's list (`in_split`, the show's seasons as its
+    /// split has them now) changes on `show`, as the phone's season check
+    /// decides it: seasons numbered above the show's highest that have a
+    /// date are added, marked new on a show that had seasons (a show
+    /// that had none gets them quietly, with the split they are in);
+    /// seasons not out yet that were not added by hand get the lookup's
+    /// date; and such a season missing from the list, or on a show
+    /// canceled there, on two checks in a row is removed when it has no
+    /// status and asked about when it has one. With `writes` off nothing
+    /// is written. Returns the show's seasons as they are after it, for
+    /// the rows of those still to come.
+    fn season_changes(
+        &mut self,
+        show: &Entry,
+        in_split: &lookup::split::InSplit,
+        canceled: bool,
+        writes: bool,
+    ) -> Vec<Season> {
+        let today = self.today;
+        let existing = show.season_list();
+        let highest = existing.iter().map(|s| s.season).max().unwrap_or(0);
+        let added: Vec<Season> = lookup::split::listable(&in_split.seasons)
+            .into_iter()
+            .filter(|s| s.season > highest)
+            .map(|s| Season {
+                fresh: (!existing.is_empty()).then_some(true),
+                ..s
+            })
+            .collect();
+        let mut after: Vec<Season> = existing.to_vec();
+        after.extend(added.iter().cloned());
+        if !writes {
+            return after;
+        }
+        if !added.is_empty() {
+            self.operations.push(Operation::AddSeasons {
+                id: show.id.clone(),
+                seasons: added.clone(),
+                from: in_split.from.clone().filter(|_| existing.is_empty()),
+                today,
+            });
+        }
+        let listed = |number: u32| in_split.seasons.iter().find(|s| s.season == number);
+        let open = |s: &&Season| s.manual != Some(true) && !s.is_released_on(today);
+        let mut redated = Vec::new();
+        for season in existing.iter().filter(open) {
+            let date = listed(season.season).and_then(|s| s.released);
+            if date.is_some() && date != season.released {
+                redated.push(Season {
+                    season: season.season,
+                    released: date,
+                    status: None,
+                    fresh: None,
+                    manual: None,
+                });
+            }
+        }
+        for season in &mut after {
+            if let Some(new) = redated.iter().find(|d| d.season == season.season) {
+                season.released = new.released;
+            }
+        }
+        if !redated.is_empty() {
+            self.operations.push(Operation::SetSeasonDates {
+                id: show.id.clone(),
+                dates: redated.clone(),
+                today,
+            });
+        }
+        let prefix = format!("{}#", show.id);
+        let before: BTreeSet<String> = self.previous.missing.iter().cloned().collect();
+        self.record.missing.retain(|key| !key.starts_with(&prefix));
+        for season in existing.iter().filter(open) {
+            if !canceled && listed(season.season).is_some() {
+                continue;
+            }
+            let key = format!("{prefix}{}", season.season);
+            self.record.missing.insert(key.clone());
+            if !before.contains(&key) {
+                continue;
+            }
+            if season.status.is_some() {
+                self.dropped.push((show.id.clone(), season.season));
+            } else {
+                self.operations.push(Operation::RemoveSeason {
+                    id: show.id.clone(),
+                    season: season.season,
+                    today,
+                });
+                after.retain(|s| s.season != season.season);
+            }
+        }
+        if !added.is_empty() || !redated.is_empty() {
+            self.touched.insert(show.id.clone());
+        }
+        after
     }
 
     /// The parts of the series `lead` is in: the stored list unless it is
@@ -2367,6 +2543,8 @@ mod tests {
             failures: Vec::new(),
             record: Some(record),
             parts: None,
+            operations: Vec::new(),
+            dropped: Vec::new(),
         };
         state.finish(complete, Timestamp::parse("2026-10-19T09:12:00Z").unwrap());
         let mut settings = Settings::default();
@@ -3194,6 +3372,216 @@ mod tests {
             _ => None,
         });
         (seasons.collect(), outcome.parts.unwrap_or_default())
+    }
+
+    /// One run over a library that is `entry` alone, with what the last
+    /// run recorded.
+    fn show_run(entry: &Entry, previous: &Record) -> Outcome {
+        use lookup::split::scripted::{Scripted, anilist_split, frieren_chain};
+        let mut library = library();
+        library.entries = vec![entry.clone()];
+        let source = Scripted::new(
+            lookup::split::ANILIST,
+            frieren_chain(),
+            vec![anilist_split()],
+        );
+        let source: Arc<dyn Source> = Arc::new(source);
+        let service = Service::with(vec![source], true);
+        let settings = Settings::default();
+        let outcome = run(&service, &library, today(), &settings, previous, None);
+        assert!(outcome.complete, "{:?}", outcome.failures);
+        outcome
+    }
+
+    /// `operations` applied to a library that is `entry` alone.
+    fn applied(entry: &Entry, operations: &[Operation]) -> Library {
+        let mut library = library();
+        library.entries = vec![entry.clone()];
+        for operation in operations {
+            operation.clone().apply_to(&mut library).unwrap();
+        }
+        library
+    }
+
+    /// The phone's season check ("adds the seasons above the highest,
+    /// marked new", "a show without seasons gets them quietly"): the
+    /// seasons the lookup lists above the show's highest are added, out
+    /// or announced, in the entry's split.
+    #[test]
+    fn the_check_adds_the_seasons_above_a_shows_highest_as_the_phone_does() {
+        use crate::model::EntryStatus;
+        use lookup::split::scripted::{FRIEREN, frieren, frieren_chain};
+        let mut entry = frieren(&frieren_chain()[..1], Some(lookup::split::ANILIST));
+        entry.status = EntryStatus::Done;
+        let outcome = show_run(&entry, &Record::default());
+        let [
+            Operation::AddSeasons {
+                id, seasons, from, ..
+            },
+        ] = &outcome.operations[..]
+        else {
+            panic!("{:?}", outcome.operations);
+        };
+        assert_eq!(id, FRIEREN);
+        assert_eq!(from, &None, "the entry's split stays as it is");
+        let numbers: Vec<u32> = seasons.iter().map(|s| s.season).collect();
+        assert_eq!(numbers, [2, 3], "the one out and the one announced");
+        assert!(
+            seasons
+                .iter()
+                .all(|s| s.fresh == Some(true) && s.status.is_none())
+        );
+        // The announced one stays offered in Discover until it is set.
+        let library = applied(&entry, &outcome.operations);
+        let show = library.entry(FRIEREN).unwrap();
+        assert_eq!(show.season_list().len(), 3);
+        assert_eq!(show.status, EntryStatus::Done, "season 2 is new, not Want");
+        let mut rows = outcome.items.iter();
+        let row = rows
+            .find(|item| matches!(item.kind, Kind::Season { .. }))
+            .unwrap();
+        assert_eq!(row.sub.as_deref(), Some("Season 3"));
+        assert!(!row.in_library(&library));
+        let want = Operation::SetSeasonStatus {
+            id: FRIEREN.into(),
+            season: 3,
+            status: Some(EntryStatus::Want),
+            today: today(),
+        };
+        assert!(row.in_library(&applied(show, &[want])));
+        // Applying it again adds nothing twice.
+        assert_eq!(
+            applied(show, &outcome.operations).entry(FRIEREN),
+            Some(show)
+        );
+
+        // A show without seasons gets them quietly, with the split they
+        // are in; its own date goes and its status is carried over.
+        let mut bare = frieren(&[], None);
+        bare.status = EntryStatus::InProgress;
+        bare.released = Released::parse("2023");
+        let outcome = show_run(&bare, &Record::default());
+        let [Operation::AddSeasons { seasons, from, .. }] = &outcome.operations[..] else {
+            panic!("{:?}", outcome.operations);
+        };
+        assert_eq!(from.as_deref(), Some(lookup::split::ANILIST));
+        assert!(seasons.iter().all(|s| s.fresh.is_none()));
+        let library = applied(&bare, &outcome.operations);
+        let show = library.entry(FRIEREN).unwrap();
+        assert_eq!(show.seasons_from.as_deref(), Some(lookup::split::ANILIST));
+        assert_eq!(show.released, None);
+        let statuses: Vec<_> = show.season_list().iter().map(|s| s.status).collect();
+        assert_eq!(
+            statuses,
+            [Some(EntryStatus::Done), Some(EntryStatus::InProgress), None]
+        );
+    }
+
+    /// The phone's "a season not out yet gets the lookup's new date" and
+    /// "a season missing on two checks in a row": a season added by hand
+    /// is never touched, one with a status is asked about, one without
+    /// is removed.
+    #[test]
+    fn the_check_redates_the_seasons_to_come_and_drops_one_missing_twice() {
+        use crate::model::EntryStatus;
+        use lookup::split::scripted::{FRIEREN, frieren, frieren_chain, season};
+        let done = Some(EntryStatus::Done);
+        let seasons = |fourth: Season| {
+            let chain = frieren_chain();
+            vec![
+                Season {
+                    status: done,
+                    ..chain[0].clone()
+                },
+                Season {
+                    status: done,
+                    ..chain[1].clone()
+                },
+                season(3, "2027"),
+                fourth,
+            ]
+        };
+        let entry = |fourth: Season| Entry {
+            seasons: Some(seasons(fourth)),
+            status: EntryStatus::Done,
+            ..frieren(&[], Some(lookup::split::ANILIST))
+        };
+        // Season 3 is dated "2027" here and October there; season 4 is
+        // not listed: held missing, and nothing more on the first check.
+        let unset = entry(season(4, "2028"));
+        let first = show_run(&unset, &Record::default());
+        let [Operation::SetSeasonDates { dates, .. }] = &first.operations[..] else {
+            panic!("{:?}", first.operations);
+        };
+        assert_eq!(dates.len(), 1);
+        assert_eq!(
+            (dates[0].season, dates[0].released),
+            (3, Released::parse("2027-10"))
+        );
+        // The record as the next day's check finds it.
+        let mut record = first.record.clone().unwrap();
+        record.asked.clear();
+        record.done.clear();
+        assert_eq!(
+            record.missing.iter().collect::<Vec<_>>(),
+            [&format!("{FRIEREN}#4")]
+        );
+        assert!(first.dropped.is_empty());
+        // Missing again: removed, having no status.
+        let second = show_run(&unset, &record);
+        let removed = Operation::RemoveSeason {
+            id: FRIEREN.into(),
+            season: 4,
+            today: today(),
+        };
+        assert!(
+            second.operations.contains(&removed),
+            "{:?}",
+            second.operations
+        );
+        assert!(
+            second
+                .items
+                .iter()
+                .all(|item| item.sub.as_deref() != Some("Season 4"))
+        );
+        // With a status it is asked about instead.
+        let wanted = entry(Season {
+            status: Some(EntryStatus::Want),
+            ..season(4, "2028")
+        });
+        let asked = show_run(&wanted, &record);
+        assert_eq!(asked.dropped, [(FRIEREN.to_owned(), 4)]);
+        assert!(!asked.operations.contains(&removed));
+        // Added by hand, or kept when asked: left alone, and not missing.
+        let kept = entry(Season {
+            manual: Some(true),
+            ..season(4, "2028")
+        });
+        let left = show_run(&kept, &record);
+        assert!(left.dropped.is_empty() && !left.operations.contains(&removed));
+        assert!(left.record.unwrap().missing.is_empty());
+        // The record keeps what is missing across a restart.
+        let read = Record::from_json(&record.to_json()).unwrap();
+        assert_eq!(read.missing, record.missing);
+    }
+
+    /// A show whose stored status its seasons no longer give (a season
+    /// came out) has it written, as on the phone.
+    #[test]
+    fn the_check_writes_the_status_a_shows_seasons_give_now() {
+        use crate::model::EntryStatus;
+        use lookup::split::scripted::{FRIEREN, frieren, frieren_chain};
+        let mut entry = frieren(&frieren_chain(), Some(lookup::split::ANILIST));
+        entry.status = EntryStatus::Want;
+        let outcome = show_run(&entry, &Record::default());
+        let refresh = Operation::RefreshShowStatus {
+            id: FRIEREN.into(),
+            today: today(),
+        };
+        assert_eq!(outcome.operations, [refresh]);
+        let library = applied(&entry, &outcome.operations);
+        assert_eq!(library.entry(FRIEREN).unwrap().status, EntryStatus::Done);
     }
 
     /// Where the phone and the desktop disagreed before 2026-12-05: the

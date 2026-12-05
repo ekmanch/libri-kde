@@ -2252,6 +2252,43 @@ mod tests {
                 .any(|r| r.key() == "shows/severance-2022#3")
         );
 
+        // A season the daily check added already (no status yet) is
+        // offered again, and adding it sets it Want.
+        app.apply(crate::repo::Operation::SetSeasonStatus {
+            id: "shows/severance-2022".into(),
+            season: 3,
+            status: None,
+            today: app.today,
+        });
+        let offered = |app: &App| {
+            let rows = app
+                .discover
+                .visible(app.repo.library(), &app.shared.settings);
+            rows.iter().any(|f| f.key == "shows/severance-2022#3")
+        };
+        assert!(offered(&app));
+        let _ = app.update(lib(Message::AddFound("shows/severance-2022#3".into())));
+        let show = app.repo.library().entry("shows/severance-2022").unwrap();
+        assert_eq!(show.season_list().len(), 3, "not added twice");
+        assert_eq!(show.season_list()[2].status, Some(EntryStatus::Want));
+        assert!(!offered(&app));
+
+        // The seasons the check found dropped are asked about one at a
+        // time; one gone from the show by then is skipped.
+        app.dropped = vec![
+            ("shows/severance-2022".into(), 9),
+            ("shows/severance-2022".into(), 3),
+        ];
+        app.ask_dropped();
+        assert!(matches!(
+            &app.dialog,
+            Some(entry::Dialog::SeasonDropped { season: 3, .. })
+        ));
+        let _ = app.update(AppMessage::Entry(entry::Message::RemoveSeason));
+        assert!(app.dialog.is_none() && app.dropped.is_empty());
+        let show = app.repo.library().entry("shows/severance-2022").unwrap();
+        assert_eq!(show.season_list().len(), 2);
+
         let _ = app.update(lib(Message::AddFound("fake:movie:hunt-for-gollum".into())));
         let Some(entry::Dialog::Form(form)) = &app.dialog else {
             panic!("the Add dialog");

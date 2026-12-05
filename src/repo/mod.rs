@@ -151,6 +151,33 @@ pub enum Operation {
         seasons: Vec<Season>,
         today: Date,
     },
+    /// Adds seasons the daily check found (the phone's `AddSeasons`):
+    /// only those numbered above the show's highest, so a season removed
+    /// in the form never comes back and applying it twice adds nothing
+    /// twice. A show that had none drops its own date and has its status
+    /// carried over ([`carry_over_status`]). `from` names the split the
+    /// seasons are in, written with a show's first seasons; `None` leaves
+    /// the entry's `seasons_from` as it is.
+    AddSeasons {
+        id: String,
+        seasons: Vec<Season>,
+        from: Option<String>,
+        today: Date,
+    },
+    /// Gives seasons not out yet the dates the lookup has for them now;
+    /// `dates` holds each season's number and new date. Seasons added by
+    /// hand are left alone.
+    SetSeasonDates {
+        id: String,
+        dates: Vec<Season>,
+        today: Date,
+    },
+    /// Writes the status a show's seasons give, when a season coming out
+    /// has changed it (the daily check).
+    RefreshShowStatus {
+        id: String,
+        today: Date,
+    },
     /// Removes a season the lookup dropped.
     RemoveSeason {
         id: String,
@@ -307,6 +334,27 @@ impl Operation {
                 format!("Mark {} {what} as done", title(id))
             }
             Operation::SetSeasons { id, .. } => format!("Set the seasons of {}", title(id)),
+            Operation::AddSeasons { id, seasons, .. } => {
+                let show = before.entry(id).filter(|show| show.uses_seasons());
+                let highest = show.map_or(0, highest_season);
+                let numbers: Vec<u32> = seasons
+                    .iter()
+                    .map(|s| s.season)
+                    .filter(|n| show.is_none() || *n > highest)
+                    .collect();
+                let what = if numbers.is_empty() {
+                    "seasons".to_owned()
+                } else {
+                    seasons_phrase(&numbers)
+                };
+                format!("Add {what} of {}", title(id))
+            }
+            Operation::SetSeasonDates { id, .. } => {
+                format!("Update the season dates of {}", title(id))
+            }
+            Operation::RefreshShowStatus { id, .. } => {
+                format!("Update the status of {} from its seasons", title(id))
+            }
             Operation::RemoveSeason { id, season, .. } => {
                 format!("Remove season {season} of {}", title(id))
             }
@@ -522,6 +570,52 @@ impl Operation {
                 show.seasons = (!seasons.is_empty()).then_some(seasons);
                 show.refresh_status(today);
             }
+            Operation::AddSeasons {
+                id,
+                seasons,
+                from,
+                today,
+            } => {
+                let show = entry_mut(library, &id)?;
+                if !show.uses_seasons() {
+                    return Ok(());
+                }
+                let highest = highest_season(show);
+                let mut added: Vec<Season> =
+                    seasons.into_iter().filter(|s| s.season > highest).collect();
+                if added.is_empty() {
+                    return Ok(());
+                }
+                added.sort_by_key(|s| s.season);
+                if let Some(from) = from {
+                    show.seasons_from = Some(from);
+                }
+                if show.season_list().is_empty() {
+                    // The first seasons of a show from before seasons: its
+                    // date goes, its status is carried over.
+                    show.released = None;
+                    show.seasons = Some(carry_over_status(added, show.status, today));
+                } else {
+                    show.seasons.get_or_insert_with(Vec::new).extend(added);
+                }
+                show.refresh_status(today);
+            }
+            Operation::SetSeasonDates { id, dates, today } => {
+                let show = entry_mut(library, &id)?;
+                if !show.uses_seasons() {
+                    return Ok(());
+                }
+                for season in show.seasons.iter_mut().flatten() {
+                    let date = dates.iter().find(|d| d.season == season.season);
+                    if let Some(date) = date.filter(|_| season.manual != Some(true)) {
+                        season.released = date.released;
+                    }
+                }
+                show.refresh_status(today);
+            }
+            Operation::RefreshShowStatus { id, today } => {
+                entry_mut(library, &id)?.refresh_status(today);
+            }
             Operation::RemoveSeason { id, season, today } => {
                 let show = entry_mut(library, &id)?;
                 let seasons = show.seasons.get_or_insert_with(Vec::new);
@@ -587,6 +681,55 @@ fn status_word(status: Option<EntryStatus>) -> &'static str {
 }
 
 /// "season 3", "seasons 1–5", "seasons 2, 4 and 5".
+/// The highest season number a show has, 0 with none.
+fn highest_season(show: &Entry) -> u32 {
+    let seasons = show.season_list().iter();
+    seasons.map(|s| s.season).max().unwrap_or(0)
+}
+
+/// Carries a show's old status into seasons that have none (the phone's
+/// `carryOverStatus`): Want or Done goes to every season that is out; In
+/// progress or DNF goes to the latest one out, with the earlier ones
+/// Done. One season takes the status whether it is out or not. Seasons
+/// with any status set are left as they are.
+pub fn carry_over_status(seasons: Vec<Season>, status: EntryStatus, today: Date) -> Vec<Season> {
+    if seasons.is_empty() || seasons.iter().any(|s| s.status.is_some()) {
+        return seasons;
+    }
+    if seasons.len() == 1 {
+        return seasons
+            .into_iter()
+            .map(|s| Season {
+                status: Some(status),
+                ..s
+            })
+            .collect();
+    }
+    let out = seasons.iter().filter(|s| s.is_released_on(today));
+    let Some(latest) = out.map(|s| s.season).max() else {
+        return seasons;
+    };
+    let whole = matches!(status, EntryStatus::Want | EntryStatus::Done);
+    seasons
+        .into_iter()
+        .map(|s| {
+            if !s.is_released_on(today) {
+                s
+            } else if whole || s.season == latest {
+                Season {
+                    status: Some(status),
+                    ..s
+                }
+            } else {
+                Season {
+                    status: Some(EntryStatus::Done),
+                    ..s
+                }
+            }
+        })
+        .collect()
+}
+
 fn seasons_phrase(numbers: &[u32]) -> String {
     let mut sorted = numbers.to_vec();
     sorted.sort_unstable();

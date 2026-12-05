@@ -101,6 +101,23 @@ pub fn encode(operation: &Operation) -> Value {
             "setSeasons",
             json!({ "entryId": id, "seasons": seasons, "today": today }),
         ),
+        Operation::AddSeasons {
+            id,
+            seasons,
+            from,
+            today,
+        } => (
+            "addSeasons",
+            json!({ "entryId": id, "seasons": seasons, "from": from, "today": today }),
+        ),
+        Operation::SetSeasonDates { id, dates, today } => (
+            "setSeasonDates",
+            json!({ "entryId": id, "dates": dates, "today": today }),
+        ),
+        Operation::RefreshShowStatus { id, today } => (
+            "refreshShowStatus",
+            json!({ "entryId": id, "today": today }),
+        ),
         Operation::RemoveSeason { id, season, today } => (
             "removeSeason",
             json!({ "entryId": id, "season": season, "today": today }),
@@ -240,6 +257,21 @@ pub fn decode(value: &Value) -> Result<Operation, String> {
         "setSeasons" => Operation::SetSeasons {
             id: string("entryId")?,
             seasons: field::<Vec<Season>>(op, value, "seasons")?,
+            today: today(),
+        },
+        "addSeasons" => Operation::AddSeasons {
+            id: string("entryId")?,
+            seasons: field::<Vec<Season>>(op, value, "seasons")?,
+            from: value["from"].as_str().map(str::to_owned),
+            today: today(),
+        },
+        "setSeasonDates" => Operation::SetSeasonDates {
+            id: string("entryId")?,
+            dates: field::<Vec<Season>>(op, value, "dates")?,
+            today: today(),
+        },
+        "refreshShowStatus" => Operation::RefreshShowStatus {
+            id: string("entryId")?,
             today: today(),
         },
         "removeSeason" => Operation::RemoveSeason {
@@ -383,9 +415,21 @@ mod tests {
             },
             Operation::SetSeasons {
                 id: id(),
-                seasons: vec![season],
+                seasons: vec![season.clone()],
                 today,
             },
+            Operation::AddSeasons {
+                id: id(),
+                seasons: vec![season.clone()],
+                from: Some("tmdb:seasons".into()),
+                today,
+            },
+            Operation::SetSeasonDates {
+                id: id(),
+                dates: vec![season.clone()],
+                today,
+            },
+            Operation::RefreshShowStatus { id: id(), today },
             Operation::RemoveSeason {
                 id: id(),
                 season: 2,

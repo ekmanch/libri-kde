@@ -2317,6 +2317,7 @@ fn handle(app: &mut App, message: Message) -> Task<AppMessage> {
             if let Some(Dialog::SeasonDropped { id, season }) = app.dialog.take() {
                 app.apply(Operation::KeepSeason { id, season });
             }
+            app.ask_dropped();
         }
         Message::RemoveSeason => {
             if let Some(Dialog::SeasonDropped { id, season }) = app.dialog.take() {
@@ -2326,6 +2327,7 @@ fn handle(app: &mut App, message: Message) -> Task<AppMessage> {
                     today: app.today,
                 });
             }
+            app.ask_dropped();
         }
         Message::Edit(id) | Message::EditTags(id) if app.repo.library().entry(&id).is_none() => {}
         Message::Edit(id) => {
@@ -2399,7 +2401,10 @@ fn handle(app: &mut App, message: Message) -> Task<AppMessage> {
         // once on an entry of the library, kept for Save in the form.
         Message::PickCover(cover_from) => pick::pick(app, cover_from),
         Message::AddToPlan(id) => app.dialog = Some(Dialog::AddToPlan { id }),
-        Message::Close => app.dialog = None,
+        Message::Close => {
+            app.dialog = None;
+            app.ask_dropped();
+        }
         Message::WarmCover(id) => app.library.cover_warm = Some(id),
         Message::ViewCover(id) => {
             app.library.details_rating_open = false;

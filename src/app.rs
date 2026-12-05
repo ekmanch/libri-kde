@@ -229,6 +229,9 @@ pub struct App {
     /// push dropped, since another device had put one there first; the
     /// artist's viewer says so once.
     pub photos_dropped: Vec<String>,
+    /// The seasons the daily check found dropped that have a status,
+    /// waiting to be asked about one at a time.
+    pub dropped: Vec<(String, u32)>,
     /// The artist photos' fetching: who is being asked about, and the
     /// batch held for its commit (`covers::backfill`).
     pub photos: covers::backfill::State,
@@ -836,6 +839,7 @@ impl App {
             kept: keep::Kept::default(),
             covers: Covers::default(),
             photos_dropped: Vec::new(),
+            dropped: Vec::new(),
             photos: covers::backfill::State::default(),
             photo_keys: covers::artists::WRITES_PHOTO_KEYS,
             apple: Arc::default(),
@@ -1036,15 +1040,41 @@ impl App {
         )
     }
 
-    /// The daily check recorded the later parts of seasons anew: they
-    /// are kept, and one whose date it found already past is listed.
-    fn season_parts_checked(&mut self, parts: Option<Vec<season_parts::ComingPart>>) {
-        let Some(parts) = parts else {
-            return;
-        };
+    /// What a daily check came back with beside its record: the changes
+    /// to the shows' seasons are applied (the phone's season check: new
+    /// seasons, new dates, a dropped season without a status, a show's
+    /// status), the later parts of seasons are taken, what turned out to
+    /// be out already joins Just released, and the dropped seasons that
+    /// have a status are asked about.
+    fn check_found(&mut self, found: discover::FoundChanges) {
         let known = self.exact_out();
-        self.season_parts = parts;
+        for operation in found.operations {
+            self.apply(operation);
+        }
+        if let Some(parts) = found.parts {
+            self.season_parts = parts;
+        }
         self.list_late_found(&known);
+        for dropped in found.dropped {
+            if !self.dropped.contains(&dropped) {
+                self.dropped.push(dropped);
+            }
+        }
+        self.ask_dropped();
+    }
+
+    /// Opens "Season 2 of Carrie is no longer listed" for the next
+    /// dropped season waiting, when no dialog is open. One closed without
+    /// an answer is asked about again by the next check that misses it.
+    pub fn ask_dropped(&mut self) {
+        while self.dialog.is_none() && !self.dropped.is_empty() {
+            let (id, season) = self.dropped.remove(0);
+            let entry = self.repo.library().entry(&id);
+            let still = entry.is_some_and(|e| e.season_list().iter().any(|s| s.season == season));
+            if still {
+                self.dialog = Some(entry::Dialog::SeasonDropped { id, season });
+            }
+        }
     }
 
     /// Lists in `just_released` what a check found out already, that was
@@ -3326,9 +3356,10 @@ impl App {
                     .filter_map(|item| Some((item.source.clone(), item.dates?)))
                     .collect();
                 self.movie_dates.record(dates);
-                let parts = outcome.parts.clone();
-                self.discover.finish(*outcome, Timestamp::now());
-                self.season_parts_checked(parts);
+                let mut outcome = *outcome;
+                let found = outcome.take_found();
+                self.discover.finish(outcome, Timestamp::now());
+                self.check_found(found);
                 // Who is no longer active may have been learned.
                 self.refresh_follows();
             }
@@ -3738,9 +3769,10 @@ impl App {
             let outcome = discover::run_with(
                 &service, &library, today, &settings, &previous, None, &options,
             );
-            let parts = outcome.parts.clone();
+            let mut outcome = outcome;
+            let found = outcome.take_found();
             self.discover.finish(outcome, now);
-            self.season_parts_checked(parts);
+            self.check_found(found);
             self.refresh_follows();
             return Task::none();
         }
@@ -3793,7 +3825,16 @@ impl App {
                     return Task::none();
                 };
                 let mut seasons = entry.season_list().to_vec();
+                // A season the check added already: it is set Want.
                 if seasons.iter().any(|s| s.season == *number) {
+                    self.apply(Operation::SetSeasonStatus {
+                        id: show.clone(),
+                        season: *number,
+                        status: Some(crate::model::EntryStatus::Want),
+                        today: self.today,
+                    });
+                    self.library
+                        .update(library::Message::HideFound(key.to_owned()));
                     return Task::none();
                 }
                 seasons.push(crate::model::Season {
