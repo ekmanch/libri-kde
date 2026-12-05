@@ -681,3 +681,80 @@ fn an_anime_seasons_episodes_are_its_own_splits() {
     let all = anilist.season_episodes(id, 1, tmdb, Some("tmdb:seasons"));
     assert_eq!(all.unwrap().unwrap().len(), 38);
 }
+
+/// A dry run of the season check on a library file, which is only read:
+/// what the next real check would change (seasons added, redated and
+/// dropped, statuses), the seasons it would ask about, and the splits it
+/// told from the seasons' shape, which the next change to each entry
+/// writes as its `seasons_from`. `settings.json` beside the library says
+/// what is followed. Nothing is written anywhere.
+///
+/// ```fish
+/// LIBRI_LIBRARY=~/.local/share/libri/library.json cargo test --test lookup_live what_the_season_check_would_change -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "asks the real providers about a library file; run with --ignored"]
+fn what_the_season_check_would_change() {
+    use libri::discover::{self, Record};
+    use libri::model::codec;
+    use libri::repo::Operation;
+
+    let Ok(path) = std::env::var("LIBRI_LIBRARY") else {
+        println!("LIBRI_LIBRARY is not set, skipped");
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let text = std::fs::read_to_string(&path).expect("the library file");
+    let library = codec::decode(&text).expect("a library");
+    let settings = std::fs::read_to_string(path.with_file_name("settings.json"))
+        .ok()
+        .and_then(|text| libri::shared::decode(&text).ok())
+        .unwrap_or_default();
+    let service = Service::real(&Keys::load(), None);
+    let today = Date::today();
+    // The season stage alone, every show: the others count as done.
+    let mut previous = Record::default();
+    for stage in ["series", "franchises", "creators"] {
+        previous.done.insert(stage.to_owned(), today);
+    }
+    let outcome = discover::run(&service, &library, today, &settings, &previous, None);
+    let dates = |seasons: &[libri::model::Season]| {
+        let seasons = seasons.iter().map(|s| {
+            let date = s.released.map(|r| r.to_string()).unwrap_or_default();
+            format!("{}: {date}", s.season)
+        });
+        seasons.collect::<Vec<_>>().join(", ")
+    };
+    println!("complete: {} {:?}", outcome.complete, outcome.failures);
+    for operation in &outcome.operations {
+        let detail = match operation {
+            Operation::AddSeasons { seasons, from, .. } => {
+                let from = from.as_deref().map(|f| format!(", seasons_from {f}"));
+                format!(" ({}{})", dates(seasons), from.unwrap_or_default())
+            }
+            Operation::SetSeasonDates { id, dates: new, .. } => {
+                let old = library
+                    .entry(id)
+                    .map(|e| e.season_list())
+                    .unwrap_or_default();
+                let old: Vec<_> = old
+                    .iter()
+                    .filter(|s| new.iter().any(|n| n.season == s.season))
+                    .cloned()
+                    .collect();
+                format!(" ({} -> {})", dates(&old), dates(new))
+            }
+            _ => String::new(),
+        };
+        println!("{}{detail}", operation.summary(&library));
+    }
+    for (id, season) in &outcome.dropped {
+        println!("asks about: {id} season {season}");
+    }
+    let record = outcome.record.expect("the record");
+    println!("missing once: {:?}", record.missing);
+    println!("splits told by shape ({}):", record.splits.len());
+    for (id, split) in &record.splits {
+        println!("  {id}: {split}");
+    }
+}
