@@ -66,14 +66,21 @@ const LONG_RUN: u32 = 100;
 /// for days still learns of a season added to one.
 const GROUPS_AGE: i64 = 12 * 3_600;
 
+/// How long a season's episodes serve [`Tmdb::episodes_from`] once read.
+const EPISODES_AGE: i64 = 3_600;
+
 /// One season of an episode group: its name as the group gives it, its
-/// episode count and the date of its first episode.
+/// episodes in the group's order, numbered from 1, and the date of its
+/// first episode.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GroupSeason {
     pub name: Option<String>,
-    pub episodes: u32,
+    pub episodes: Vec<Episode>,
     pub released: Option<Released>,
 }
+
+/// Seasons' episodes as last read, by show id and season number.
+type SeasonEpisodes = HashMap<(String, u32), (Vec<Episode>, i64)>;
 
 /// An episode group as TMDB has it: its type, the service it follows and
 /// its seasons in order, specials left out.
@@ -91,6 +98,7 @@ pub struct Tmdb {
     /// with the second it was read.
     groups: Mutex<HashMap<String, (Option<EpisodeGroup>, i64)>>,
     group_lists: Mutex<HashMap<String, (Vec<String>, i64)>>,
+    season_episodes: Mutex<SeasonEpisodes>,
 }
 
 impl Tmdb {
@@ -100,6 +108,7 @@ impl Tmdb {
             http: Http::new(Duration::from_millis(50)),
             groups: Mutex::new(HashMap::new()),
             group_lists: Mutex::new(HashMap::new()),
+            season_episodes: Mutex::new(HashMap::new()),
         }
     }
 
@@ -300,10 +309,11 @@ impl Tmdb {
         let seasons = groups
             .into_iter()
             .filter_map(|g| {
-                let episodes: Vec<&Value> = objects_at(g, "episodes").collect();
+                let mut episodes: Vec<&Value> = objects_at(g, "episodes").collect();
                 if episodes.is_empty() {
                     return None;
                 }
+                episodes.sort_by(|a, b| order(a).total_cmp(&order(b)));
                 let mut first: Option<Released> = None;
                 for episode in &episodes {
                     if let Some(aired) = str_at(episode, "air_date").and_then(Released::parse)
@@ -314,7 +324,11 @@ impl Tmdb {
                 }
                 Some(GroupSeason {
                     name: str_at(g, "name").map(str::to_owned),
-                    episodes: episodes.len() as u32,
+                    episodes: episodes
+                        .iter()
+                        .enumerate()
+                        .map(|(i, e)| Tmdb::episode(e, i as u32 + 1))
+                        .collect(),
                     released: first,
                 })
             })
@@ -411,7 +425,11 @@ impl Tmdb {
                         name: named
                             .then(|| Tmdb::season_name(season.name.as_deref()))
                             .flatten(),
-                        ..SeasonSpan::new(i as u32 + 1, Some(season.episodes), season.released)
+                        ..SeasonSpan::new(
+                            i as u32 + 1,
+                            Some(season.episodes.len() as u32),
+                            season.released,
+                        )
                     })
                     .collect(),
             )
@@ -583,22 +601,112 @@ impl Tmdb {
         let mut episodes: Vec<Episode> = objects_at(json, "episodes")
             .filter_map(|e| {
                 let number = u32::try_from(int_at(e, "episode_number")?).ok()?;
-                let title = str_at(e, "name")
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty() && *name != format!("Episode {number}"))
-                    .map(str::to_owned);
-                Some(Episode {
-                    number,
-                    title,
-                    aired: str_at(e, "air_date").and_then(crate::model::Date::parse),
-                    runtime: int_at(e, "runtime")
-                        .filter(|m| *m > 0)
-                        .and_then(|m| u32::try_from(m).ok()),
-                })
+                Some(Tmdb::episode(e, number))
             })
             .collect();
         episodes.sort_by_key(|e| e.number);
         episodes
+    }
+
+    /// One episode as TMDB lists it, numbered `number`. TMDB names an
+    /// episode without a title "Episode 5"; that counts as no title.
+    fn episode(e: &Value, number: u32) -> Episode {
+        Episode {
+            number,
+            title: str_at(e, "name")
+                .map(str::trim)
+                .filter(|name| !name.is_empty() && *name != format!("Episode {number}"))
+                .map(str::to_owned),
+            aired: str_at(e, "air_date").and_then(Date::parse),
+            runtime: int_at(e, "runtime")
+                .filter(|m| *m > 0)
+                .and_then(|m| u32::try_from(m).ok()),
+        }
+    }
+
+    /// Where the search of [`Tmdb::episodes_from`] starts: the index of
+    /// the last of `seasons` (in number order) out by the day after `day`.
+    fn first_season_by(seasons: &[Season], day: Date) -> usize {
+        let mut first = 0;
+        for (i, s) in seasons.iter().enumerate() {
+            if s.released
+                .is_some_and(|r| r.available_from() <= day.add_days(1))
+            {
+                first = i;
+            }
+        }
+        first
+    }
+
+    /// Where the episode that aired on `day`, give or take one, is in
+    /// `read`.
+    fn aired_on(read: &[Episode], day: Date) -> Option<usize> {
+        read.iter().position(|e| {
+            e.aired
+                .is_some_and(|aired| day.days_until(aired).abs() <= 1)
+        })
+    }
+
+    /// `count` episodes of the show with `source` in air order, from the
+    /// one that aired on `start` (give or take a day, for time zones) on,
+    /// across its seasons: how an anime season from AniList finds its
+    /// episodes on a TMDB show that splits it otherwise (Frieren's season
+    /// 2 is TMDB's season 1, episodes 29 to 38). The search starts at the
+    /// last season out by `start` and reads at most three seasons. `None`
+    /// when no episode aired on that day; fewer than `count` when TMDB
+    /// has fewer (the phone's `episodesFrom`).
+    pub fn episodes_from(
+        &self,
+        source: &str,
+        start: Date,
+        count: usize,
+    ) -> Reply<Option<Vec<Episode>>> {
+        let (kind, id) = Tmdb::parse(source)?;
+        if kind != "tv" {
+            return Ok(None);
+        }
+        let mut seasons = Tmdb::seasons_of(&self.get(&format!("tv/{id}"), &[])?);
+        seasons.sort_by_key(|s| s.season);
+        let first = Tmdb::first_season_by(&seasons, start);
+        let mut read: Vec<Episode> = Vec::new();
+        let mut at = None;
+        for season in seasons.iter().skip(first).take(3) {
+            read.extend(self.own_episodes(id, season.season)?);
+            at = at.or_else(|| Tmdb::aired_on(&read, start));
+            if at.is_some_and(|at| read.len() - at >= count) {
+                break;
+            }
+        }
+        Ok(at.map(|at| read[at..read.len().min(at + count)].to_vec()))
+    }
+
+    /// `/tv/{id}/season/{n}`, kept a while for [`Tmdb::episodes_from`]. A
+    /// season TMDB does not know (404) has no episodes.
+    fn own_episodes(&self, id: &str, season: u32) -> Reply<Vec<Episode>> {
+        let now = Timestamp::now().0;
+        let key = (id.to_owned(), season);
+        {
+            let kept = self
+                .season_episodes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some((episodes, at)) = kept.get(&key)
+                && now - at < EPISODES_AGE
+            {
+                return Ok(episodes.clone());
+            }
+        }
+        let episodes = match self.get(&format!("tv/{id}/season/{season}"), &[]) {
+            Ok(json) => Tmdb::parse_episodes(&json),
+            Err(failure) if failure.status == Some(404) => Vec::new(),
+            Err(failure) => return Err(failure),
+        };
+        let mut kept = self
+            .season_episodes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        kept.insert(key, (episodes.clone(), now));
+        Ok(episodes)
     }
 }
 
@@ -777,11 +885,28 @@ impl Source for Tmdb {
     }
 
     /// `/tv/{id}/season/{n}`. A season TMDB does not know (404) has no
-    /// episodes.
-    fn season_episodes(&self, source: &str, season: u32) -> Reply<Option<Vec<Episode>>> {
-        let (kind, id) = Tmdb::parse(source)?;
-        if kind != "tv" {
+    /// episodes. In an episode group's split (`from` `tmdb:group:<id>`),
+    /// the group's `season`th season instead, its episodes numbered from
+    /// 1. An anime's `tmdb` show stands in for a source that is not one.
+    fn season_episodes(
+        &self,
+        source: &str,
+        season: u32,
+        tmdb: Option<&str>,
+        from: Option<&str>,
+    ) -> Reply<Option<Vec<Episode>>> {
+        let Some(show) = Tmdb::show_of(source, tmdb) else {
             return Ok(None);
+        };
+        let (_, id) = Tmdb::parse(show)?;
+        if let Some(group_id) = from.and_then(|f| f.strip_prefix(split::TMDB_GROUP_PREFIX)) {
+            let seasons = self.group(group_id)?.map(|g| g.seasons).unwrap_or_default();
+            let at = (season as usize).checked_sub(1);
+            return Ok(Some(
+                at.and_then(|at| seasons.into_iter().nth(at))
+                    .map(|s| s.episodes)
+                    .unwrap_or_default(),
+            ));
         }
         match self.get(&format!("tv/{id}/season/{season}"), &[]) {
             Ok(json) => Ok(Some(Tmdb::parse_episodes(&json))),
@@ -1074,7 +1199,8 @@ mod tests {
     /// order, an absolute order of one (left out), and a Netflix group
     /// (type 4) with named seasons.
     fn phone_group(id: &str) -> Value {
-        let episode = |order: u32, aired: &str| json!({"order": order, "air_date": aired});
+        let episode =
+            |order: u32, aired: &str| json!({"order": order, "air_date": aired, "runtime": 24});
         match id {
             "nf" => {
                 json!({"type": 4, "name": "Streaming", "network": {"name": "Netflix"}, "groups": [
@@ -1083,8 +1209,9 @@ mod tests {
                 {"name": "Season 2", "order": 1, "episodes": [episode(0, "2024-01-05")]}]})
             }
             "tv" => json!({"type": 7, "groups": [
-                {"name": "Season 2", "order": 2,
-                 "episodes": [episode(1, "2026-01-23"), episode(0, "2026-01-16")]},
+                {"name": "Season 2", "order": 2, "episodes": [
+                    {"order": 1, "air_date": "2026-01-23", "name": "Episode 2", "runtime": 24},
+                    {"order": 0, "air_date": "2026-01-16", "name": "The Journey North", "runtime": 24}]},
                 {"name": "Specials", "order": 0, "episodes": [episode(0, "2023-10-01")]},
                 {"name": "Season 1", "order": 1, "episodes": [episode(0, "2023-09-29")]}]}),
             "arcs" => json!({"type": 5, "groups": [
@@ -1201,5 +1328,54 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    /// The phone's "a split's seasons and episodes" and its `episodesFrom`
+    /// case: a group's season has its episodes in the group's order,
+    /// numbered from 1, and an anime season finds its episodes on the
+    /// show by the day it started, give or take one.
+    #[test]
+    fn a_groups_episodes_are_numbered_from_one_and_a_season_is_found_by_its_start() {
+        let group = Tmdb::parse_group(&phone_group("tv"));
+        let day = |text: &str| Date::parse(text).unwrap();
+        assert_eq!(
+            group.seasons[1].episodes,
+            [
+                Episode {
+                    number: 1,
+                    title: Some("The Journey North".into()),
+                    aired: Some(day("2026-01-16")),
+                    runtime: Some(24),
+                },
+                Episode {
+                    number: 2,
+                    title: None,
+                    aired: Some(day("2026-01-23")),
+                    runtime: Some(24),
+                },
+            ]
+        );
+        assert_eq!(group.seasons.len(), 2, "no third season");
+        // The search starts at the last season out by the start day.
+        let season = |n: u32, date: &str| Season {
+            season: n,
+            released: Released::parse(date),
+            status: None,
+            fresh: None,
+            manual: None,
+        };
+        let seasons = [
+            season(1, "2023-09-29"),
+            season(2, "2026-01-16"),
+            season(3, ""),
+        ];
+        assert_eq!(Tmdb::first_season_by(&seasons, day("2024-01-05")), 0);
+        assert_eq!(Tmdb::first_season_by(&seasons, day("2026-01-15")), 1);
+        assert_eq!(Tmdb::first_season_by(&seasons, day("2023-01-01")), 0);
+        // A day off, for time zones, is the same day; two are not.
+        let read = &group.seasons[1].episodes;
+        assert_eq!(Tmdb::aired_on(read, day("2026-01-22")), Some(1));
+        assert_eq!(Tmdb::aired_on(read, day("2026-01-17")), Some(0));
+        assert_eq!(Tmdb::aired_on(read, day("2026-01-20")), None);
     }
 }

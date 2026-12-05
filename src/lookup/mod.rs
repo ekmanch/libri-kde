@@ -677,16 +677,19 @@ pub trait Source: Send + Sync {
         Ok(None)
     }
 
-    /// The id the seasons' episodes are read under: `source` itself, or
-    /// for an anime series the TMDB show it was matched to.
-    fn season_source(&self, source: &str) -> Reply<String> {
-        Ok(source.to_owned())
-    }
-
     /// The episodes of season `season` of the show with `source`, in
     /// number order; empty when the show has no such season; `None` from
-    /// a source without shows.
-    fn season_episodes(&self, _source: &str, _season: u32) -> Reply<Option<Vec<Episode>>> {
+    /// a source without shows. `tmdb` is an anime's TMDB show as the entry
+    /// has it, which AniList takes the titles from; `from` is the split
+    /// the entry's seasons are in, `None` for the provider's own
+    /// (`split::of_episodes`). Never asked by the daily check.
+    fn season_episodes(
+        &self,
+        _source: &str,
+        _season: u32,
+        _tmdb: Option<&str>,
+        _from: Option<&str>,
+    ) -> Reply<Option<Vec<Episode>>> {
         Ok(None)
     }
 

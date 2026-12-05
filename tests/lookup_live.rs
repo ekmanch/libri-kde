@@ -113,7 +113,10 @@ fn episodes_series_and_tracks_come_from_the_real_providers() {
     if let Some(tmdb) = service.source_of("tmdb:tv:66732")
         && tmdb.is_configured()
     {
-        let episodes = tmdb.season_episodes("tmdb:tv:66732", 1).unwrap().unwrap();
+        let episodes = tmdb
+            .season_episodes("tmdb:tv:66732", 1, None, None)
+            .unwrap()
+            .unwrap();
         println!(
             "Stranger Things S1: {} episodes, first {:?}",
             episodes.len(),
@@ -647,4 +650,34 @@ fn the_splits_of_a_library() {
             other => println!("  splits: {other:?}"),
         }
     }
+}
+
+/// An anime season's episodes in AniList's own split: Frieren's season 2
+/// is ten episodes that TMDB lists as episodes 29 to 38 of its one
+/// season, found there by the day the season started.
+#[test]
+#[ignore = "asks the real providers; run with --ignored"]
+fn an_anime_seasons_episodes_are_its_own_splits() {
+    let service = Service::real(&Keys::load(), None);
+    let id = "anilist:154587";
+    let anilist = service.source_of(id).expect("AniList");
+    let tmdb = Some("tmdb:tv:209867");
+    let episodes = anilist.season_episodes(id, 2, tmdb, None).unwrap().unwrap();
+    for e in &episodes {
+        println!("{} {:?} {:?} {:?}", e.number, e.aired, e.runtime, e.title);
+    }
+    assert_eq!(episodes.len(), 10);
+    assert_eq!(episodes[0].number, 1);
+    assert_eq!(episodes[0].aired, Date::parse("2026-01-16"));
+    if service.sources_for(MediaType::Shows).is_empty() {
+        println!("TMDB is not set up: no titles");
+        return;
+    }
+    assert!(
+        episodes[0].title.is_some(),
+        "TMDB's title, found by air date"
+    );
+    // In the TMDB show's own split, season 1 is all 38.
+    let all = anilist.season_episodes(id, 1, tmdb, Some("tmdb:seasons"));
+    assert_eq!(all.unwrap().unwrap().len(), 38);
 }

@@ -36,6 +36,7 @@ use serde_json::{Value, json};
 
 use crate::clock::Timestamp;
 use crate::covers;
+use crate::lookup::split;
 use crate::lookup::store::{
     self, IMAGE_RETRY, IMAGE_RETRY_OFFLINE, ImageFailure, ImageStore, JsonFile, Stores,
 };
@@ -972,7 +973,13 @@ impl Artwork {
                 });
             return None;
         }
-        let Some(source) = self.source_of(entry) else {
+        // The id with the split and the TMDB show the entry names, so a
+        // change to either (a sync from the phone) asks again.
+        let asked = self.source_of(entry).map(|own| {
+            let from = entry.seasons_from.as_deref().unwrap_or_default();
+            format!("{own}|{from}|{}", entry.tmdb.as_deref().unwrap_or_default())
+        });
+        let Some(source) = asked else {
             // The cover match gives the id; until then, loading.
             self.episodes.entry(key).or_insert(EpisodesState {
                 source: String::new(),
@@ -998,10 +1005,11 @@ impl Artwork {
         let service = service.clone();
         let stores = self.stores.clone();
         let (id, number) = key;
-        let own = source.clone();
+        let own = self.source_of(entry).unwrap_or_default();
+        let show = entry.clone();
         Some(
             crate::app::steps(move |step: &mut dyn FnMut(Step<Vec<Episode>>)| {
-                load_episodes(&service, &stores, &own, number, step);
+                load_episodes(&service, &stores, &own, &show, number, step);
             })
             .map(move |step| Message::Episodes {
                 id: id.clone(),
@@ -1380,7 +1388,7 @@ impl Artwork {
             crate::app::blocking(move || {
                 let removed = images.prune(&keep);
                 stores.prune("tracks", &albums);
-                stores.prune("episodes", &shows);
+                stores.prune_episodes(&shows);
                 stores.prune("series", &series);
                 Ok(removed)
             }),
@@ -1498,17 +1506,6 @@ pub fn resolve_artist(service: &Service, name: &str) -> Reply<Option<String>> {
     }
 }
 
-/// The id the episodes of `source` are read under. A lookup that cannot
-/// say right now leaves it as it is.
-fn season_source(service: &Service, source: &str) -> String {
-    match service.source_of(source) {
-        Some(lookup) if lookup.is_configured() => lookup
-            .season_source(source)
-            .unwrap_or_else(|_| source.to_owned()),
-        _ => source.to_owned(),
-    }
-}
-
 /// Whether a list fetched at `fetched` is kept without asking again: it
 /// was fetched today, or every episode has a title and an air date and it
 /// was fetched thirty days past the last one.
@@ -1532,17 +1529,23 @@ pub fn episodes_settled(fetched: Timestamp, episodes: &[Episode], now: Timestamp
 }
 
 /// The phone's `EpisodeService.load`: the stored episodes first, then the
-/// fetched ones unless the stored list is settled.
+/// fetched ones unless the stored list is settled. The episodes are those
+/// of the split the show's seasons are in (`split::of_episodes`), kept
+/// under the show's id for the provider's own split and under
+/// `<id>|<split>` for another.
 fn load_episodes(
     service: &Service,
     stores: &Stores,
     own: &str,
+    show: &Entry,
     season: u32,
     step: &mut dyn FnMut(Step<Vec<Episode>>),
 ) {
     let now = Timestamp::now();
-    let source = season_source(service, own);
-    let stored = stores.read_episodes(&source, season);
+    let lookup = service.source_of(own);
+    let from = lookup.and_then(|lookup| split::of_episodes(lookup, stores, own, show, now));
+    let key = split::episodes_key(own, from.as_deref());
+    let stored = stores.read_episodes(&key, season);
     let settled = stored
         .as_ref()
         .is_some_and(|s| episodes_settled(s.fetched, &s.episodes, now));
@@ -1555,7 +1558,7 @@ fn load_episodes(
             return;
         }
     }
-    let Some(lookup) = service.source_of(&source) else {
+    let Some(lookup) = lookup else {
         if stored.is_none() {
             step(Step::Fetched(None));
         }
@@ -1567,7 +1570,7 @@ fn load_episodes(
         }
         return;
     }
-    match lookup.season_episodes(&source, season) {
+    match lookup.season_episodes(own, season, show.tmdb.as_deref(), from.as_deref()) {
         Err(failure) => {
             if stored.is_none() {
                 step(Step::Failed(failure.kind));
@@ -1584,7 +1587,7 @@ fn load_episodes(
             }
         }
         Ok(Some(episodes)) => {
-            stores.write_episodes(&source, season, &episodes, now, lookup.name());
+            stores.write_episodes(&key, season, &episodes, now, lookup.name());
             step(Step::Fetched(Some(episodes)));
         }
     }

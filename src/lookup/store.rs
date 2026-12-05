@@ -266,6 +266,32 @@ impl Stores {
     }
 
     /// Drops every file in `folder` but those of `keep_sources`.
+    /// Drops every show's episodes but those of `keep_sources`: the
+    /// seasons kept under each id itself, and under the id with a split
+    /// after it (`<id>|<split>`).
+    pub fn prune_episodes(&self, keep_sources: &[String]) {
+        let Some(dir) = &self.dir else {
+            return;
+        };
+        let Ok(entries) = std::fs::read_dir(dir.join("episodes")) else {
+            return;
+        };
+        let keep: Vec<(String, String)> = keep_sources
+            .iter()
+            .map(|s| (file_name_for(s), file_name_for(&format!("{s}|"))))
+            .map(|(own, split)| (own, split.trim_end_matches(".json").to_owned()))
+            .collect();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !keep
+                .iter()
+                .any(|(own, split)| name == *own || name.starts_with(split))
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
     pub fn prune(&self, folder: &str, keep_sources: &[String]) {
         let Some(dir) = &self.dir else {
             return;
@@ -669,5 +695,30 @@ mod tests {
             ImageStore::at(None).fetch(a),
             Err(ImageFailure::Other("no cache folder".into()))
         );
+    }
+
+    /// A show's episodes are kept under its id for the provider's own
+    /// split and under the id with the split for another; both stay
+    /// while the show is in the library.
+    #[test]
+    fn pruning_the_episodes_keeps_a_shows_seasons_in_every_split() {
+        let dir = storage::TempDir::new("episodes-prune");
+        let stores = Stores::at(Some(dir.0.clone()));
+        let now = Timestamp::now();
+        let keys = [
+            "anilist:154587",
+            "anilist:154587|tmdb:group:arcs",
+            "anilist:1545870",
+            "tmdb:tv:1399",
+        ];
+        for key in keys {
+            stores.write_episodes(key, 1, &[], now, "TMDB");
+        }
+        stores.prune_episodes(&["anilist:154587".to_owned()]);
+        let kept: Vec<bool> = keys
+            .iter()
+            .map(|key| stores.read_episodes(key, 1).is_some())
+            .collect();
+        assert_eq!(kept, [true, true, false, false]);
     }
 }

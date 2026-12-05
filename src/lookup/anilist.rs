@@ -752,11 +752,18 @@ impl AniList {
         Ok(link)
     }
 
-    /// The episodes of the `season`th entry of the chain: "Episode N" (no
-    /// titles) with the air dates of AniList's airing schedule, and the
-    /// entry's episode length. A finished entry's episodes without a
-    /// scheduled date are all dated the entry's start.
-    pub fn chain_episodes(node: &AniNode, schedule: &HashMap<u32, Date>) -> Vec<Episode> {
+    /// One entry's episodes, numbered from 1 (the phone's
+    /// `_nodeEpisodes`): as many as AniList counts, else as many as its
+    /// airing schedule lists; dated by the `schedule`, else by TMDB's
+    /// episode, else, for a finished entry, the entry's start; titled and
+    /// timed by `titled`, TMDB's episodes from the one that aired on the
+    /// entry's start day, "Episode N" with the entry's episode length
+    /// without them.
+    pub fn node_episodes(
+        node: &AniNode,
+        titled: &[Episode],
+        schedule: &HashMap<u32, Date>,
+    ) -> Vec<Episode> {
         let count = node
             .episodes
             .unwrap_or_else(|| schedule.keys().copied().max().unwrap_or(0));
@@ -764,13 +771,124 @@ impl AniList {
             .then(|| node.start.map(|r| r.available_from()))
             .flatten();
         (1..=count)
-            .map(|n| Episode {
-                number: n,
-                title: None,
-                aired: schedule.get(&n).copied().or(finished),
-                runtime: node.duration,
+            .map(|n| {
+                let from_tmdb = titled.get(n as usize - 1);
+                Episode {
+                    number: n,
+                    title: from_tmdb.and_then(|e| e.title.clone()),
+                    aired: schedule
+                        .get(&n)
+                        .copied()
+                        .or(from_tmdb.and_then(|e| e.aired))
+                        .or(finished),
+                    runtime: from_tmdb.and_then(|e| e.runtime).or(node.duration),
+                }
             })
             .collect()
+    }
+
+    /// Whether a finished entry needs no airing schedule: TMDB dates
+    /// every one of its episodes.
+    fn dated_by(node: &AniNode, titled: &[Episode]) -> bool {
+        node.status.as_deref() == Some("FINISHED")
+            && node
+                .episodes
+                .is_some_and(|known| titled.len() >= known as usize)
+            && titled.iter().all(|e| e.aired.is_some())
+    }
+
+    /// The air dates AniList's airing schedule has for the entry, by
+    /// episode number.
+    fn schedule(&self, node: &AniNode) -> Reply<HashMap<u32, Date>> {
+        let mut schedule: HashMap<u32, Date> = HashMap::new();
+        for page in 1..=SCHEDULE_PAGES {
+            let data = self.query(
+                SCHEDULE_QUERY,
+                json!({"id": node.id, "page": page, "perPage": SCHEDULE_PAGE}),
+            )?;
+            let airing = &data["Media"]["airingSchedule"];
+            for item in objects_at(airing, "nodes") {
+                if let (Some(episode), Some(at)) =
+                    (int_at(item, "episode"), int_at(item, "airingAt"))
+                    && let Ok(number) = u32::try_from(episode)
+                {
+                    schedule.insert(number, Date::from_days(at.div_euclid(86_400)));
+                }
+            }
+            if airing["pageInfo"]["hasNextPage"] != Value::Bool(true) {
+                break;
+            }
+        }
+        Ok(schedule)
+    }
+
+    /// The show a chain entry's TMDB episodes are on: the entry's own
+    /// when ARM maps it to another show than the series' first entry
+    /// (Naruto's seasons on Naruto Shippuden), else the entry's TMDB show
+    /// (`linked`), else the series'.
+    fn episodes_show(
+        &self,
+        id: i64,
+        node: &AniNode,
+        root: &AniNode,
+        linked: Option<&str>,
+    ) -> Option<String> {
+        match &node.tmdb {
+            Some(own) if node.tmdb != root.tmdb => Some(own.clone()),
+            _ => self.tmdb_show(id, linked).ok().flatten(),
+        }
+    }
+
+    /// TMDB's episodes for the chain entry `node`, `count` of them from
+    /// the one that aired on its start day; none when there is no show or
+    /// no such episode, or TMDB cannot answer now (the titles are a
+    /// bonus: the episodes still come from AniList).
+    fn tmdb_episodes(
+        &self,
+        id: i64,
+        node: &AniNode,
+        root: &AniNode,
+        count: u32,
+        linked: Option<&str>,
+    ) -> Vec<Episode> {
+        let Some(start) = node.start.filter(|s| s.day.is_some() && count > 0) else {
+            return Vec::new();
+        };
+        let (Some(provider), true) = (&self.tmdb, self.tmdb_ready()) else {
+            return Vec::new();
+        };
+        let Some(show) = self.episodes_show(id, node, root, linked) else {
+            return Vec::new();
+        };
+        provider
+            .episodes_from(&show, start.available_from(), count as usize)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    /// One entry's episodes, asked of TMDB and AniList.
+    fn episodes_of(
+        &self,
+        id: i64,
+        node: &AniNode,
+        root: &AniNode,
+        linked: Option<&str>,
+    ) -> Reply<Vec<Episode>> {
+        let mut titled = match node.episodes {
+            Some(known) => self.tmdb_episodes(id, node, root, known, linked),
+            None => Vec::new(),
+        };
+        let schedule = if AniList::dated_by(node, &titled) {
+            HashMap::new()
+        } else {
+            self.schedule(node)?
+        };
+        if node.episodes.is_none() {
+            let count = schedule.keys().copied().max().unwrap_or(0);
+            titled = self.tmdb_episodes(id, node, root, count, linked);
+        }
+        Ok(AniList::node_episodes(node, &titled, &schedule))
     }
 }
 
@@ -918,58 +1036,47 @@ impl Source for AniList {
             }))
     }
 
-    /// The TMDB show the anime's episodes come from, when it has one; else
-    /// the anime itself, whose episodes come from its chain.
-    fn season_source(&self, source: &str) -> Reply<String> {
-        let link = self.link(AniList::parse(source)?)?;
-        Ok(match link.tmdb {
-            Some(linked) if self.tmdb_ready() => linked,
-            _ => source.to_owned(),
-        })
-    }
-
-    /// The episodes of a season of the chain: those of its parts, one
-    /// after the other.
-    fn season_episodes(&self, source: &str, season: u32) -> Reply<Option<Vec<Episode>>> {
-        let chain = self.chain(AniList::parse(source)?)?;
-        let groups = AniList::season_groups(&chain);
-        let Some(group) = usize::try_from(season)
-            .ok()
-            .filter(|s| *s >= 1)
-            .and_then(|s| groups.get(s - 1))
+    /// The episodes of the `season`th season of the chain: its parts'
+    /// one after the other, numbered on (in the "anilist:parts" split,
+    /// the `season`th entry's alone), with TMDB's titles where its show
+    /// has an episode on the entry's start day. In one of the TMDB show's
+    /// splits (`from` "tmdb:seasons" or a group), the episodes are TMDB's
+    /// for that split's season (the phone's `seasonEpisodes`).
+    fn season_episodes(
+        &self,
+        source: &str,
+        season: u32,
+        tmdb: Option<&str>,
+        from: Option<&str>,
+    ) -> Reply<Option<Vec<Episode>>> {
+        let id = AniList::parse(source)?;
+        if let Some(from) = from.filter(|from| !from.starts_with(split::ANILIST)) {
+            let (Some(show), Some(provider)) = (self.tmdb_show(id, tmdb)?, &self.tmdb) else {
+                return Ok(Some(Vec::new()));
+            };
+            return provider.season_episodes(&show, season, None, Some(from));
+        }
+        let chain = self.chain_within(id, Some(CHAIN_AGE))?;
+        let groups = if from == Some(split::ANILIST_PARTS) {
+            let entries = AniList::season_entries(&chain);
+            entries.into_iter().map(|node| vec![node]).collect()
+        } else {
+            AniList::season_groups(&chain)
+        };
+        let Some(group) = (season as usize)
+            .checked_sub(1)
+            .and_then(|at| groups.get(at))
         else {
             return Ok(Some(Vec::new()));
         };
-        let mut episodes = Vec::new();
+        let mut episodes: Vec<Episode> = Vec::new();
         for node in group {
-            let mut schedule: HashMap<u32, Date> = HashMap::new();
-            for page in 1..=SCHEDULE_PAGES {
-                let data = self.query(
-                    SCHEDULE_QUERY,
-                    json!({"id": node.id, "page": page, "perPage": SCHEDULE_PAGE}),
-                )?;
-                let airing = &data["Media"]["airingSchedule"];
-                for item in objects_at(airing, "nodes") {
-                    if let (Some(episode), Some(at)) =
-                        (int_at(item, "episode"), int_at(item, "airingAt"))
-                        && let Ok(number) = u32::try_from(episode)
-                    {
-                        schedule.insert(number, Date::from_days(at.div_euclid(86_400)));
-                    }
-                }
-                if airing["pageInfo"]["hasNextPage"] != Value::Bool(true) {
-                    break;
-                }
-            }
+            let part = self.episodes_of(id, node, &chain[0], tmdb)?;
             let before = episodes.len() as u32;
-            episodes.extend(
-                AniList::chain_episodes(node, &schedule)
-                    .into_iter()
-                    .map(|episode| Episode {
-                        number: before + episode.number,
-                        ..episode
-                    }),
-            );
+            episodes.extend(part.into_iter().map(|episode| Episode {
+                number: before + episode.number,
+                ..episode
+            }));
         }
         Ok(Some(episodes))
     }
@@ -1047,7 +1154,7 @@ mod tests {
 
         let mut schedule = HashMap::new();
         schedule.insert(2, Date::parse("2024-01-12").unwrap());
-        let episodes = AniList::chain_episodes(&node, &schedule);
+        let episodes = AniList::node_episodes(&node, &[], &schedule);
         assert_eq!(episodes.len(), 2);
         assert_eq!(
             episodes[0].aired,
@@ -1291,5 +1398,69 @@ mod tests {
         );
         assert_eq!(AniList::without_year("86 EIGHTY-SIX"), "86 EIGHTY-SIX");
         assert_eq!(AniList::without_year("Monster (TV)"), "Monster (TV)");
+    }
+
+    /// The phone's `_nodeEpisodes`: TMDB gives the titles and lengths,
+    /// AniList's schedule the dates first, and a finished entry's start
+    /// dates what neither does.
+    #[test]
+    fn an_entrys_episodes_take_tmdbs_titles_and_anilists_dates() {
+        let day = |text: &str| Date::parse(text);
+        let chain = phone_chain(1, true);
+        let node = AniNode {
+            episodes: Some(3),
+            ..chain[3].clone()
+        };
+        let titled = [
+            Episode {
+                number: 50,
+                title: Some("The Town Where Everything Began".into()),
+                aired: day("2019-04-28"),
+                runtime: Some(25),
+            },
+            Episode {
+                number: 51,
+                title: None,
+                aired: None,
+                runtime: None,
+            },
+        ];
+        let mut schedule = HashMap::new();
+        schedule.insert(1, Date::parse("2019-04-29").unwrap());
+        let episodes = AniList::node_episodes(&node, &titled, &schedule);
+        let numbers: Vec<u32> = episodes.iter().map(|e| e.number).collect();
+        assert_eq!(numbers, [1, 2, 3], "numbered from 1 within the entry");
+        assert_eq!(
+            episodes[0].title.as_deref(),
+            Some("The Town Where Everything Began")
+        );
+        assert_eq!(episodes[0].aired, day("2019-04-29"), "the schedule first");
+        assert_eq!(episodes[0].runtime, Some(25));
+        // TMDB has no title, date or length: the entry's own.
+        assert_eq!(episodes[1].title, None);
+        assert_eq!(episodes[1].aired, day("2019-04-29"), "finished: its start");
+        assert_eq!(episodes[1].runtime, Some(24));
+        assert_eq!(episodes[2].title, None, "TMDB has fewer");
+        // A finished entry TMDB dates every episode of needs no schedule.
+        assert!(!AniList::dated_by(&node, &titled));
+        assert!(AniList::dated_by(
+            &AniNode {
+                episodes: Some(1),
+                ..node.clone()
+            },
+            &titled[..1]
+        ));
+        // No count yet: as many as the schedule lists, undated until
+        // scheduled while it airs.
+        let airing = AniNode {
+            episodes: None,
+            status: Some("RELEASING".into()),
+            ..node
+        };
+        schedule.insert(2, Date::parse("2019-05-06").unwrap());
+        let episodes = AniList::node_episodes(&airing, &[], &schedule);
+        assert_eq!(episodes.len(), 2);
+        assert_eq!(episodes[1].aired, day("2019-05-06"));
+        assert!(AniList::node_episodes(&airing, &[], &HashMap::new()).is_empty());
     }
 }

@@ -14,7 +14,12 @@
 //! The splits are never in `library.json`; only the chosen one's first id
 //! is, as `seasons_from`.
 
+use serde_json::{Value, json};
+
+use super::http::{int_at, objects_at, str_at};
+use super::store::Stores;
 use super::{Reply, ShowSeasons, Source};
+use crate::clock::Timestamp;
 use crate::model::{Date, Entry, MediaType, Released, Season};
 
 /// AniList's chain with its parts folded, and a TMDB show's own season
@@ -24,6 +29,13 @@ pub const ANILIST: &str = "anilist";
 pub const ANILIST_PARTS: &str = "anilist:parts";
 pub const TMDB_SEASONS: &str = "tmdb:seasons";
 pub const TMDB_GROUP_PREFIX: &str = "tmdb:group:";
+/// How many splits are kept for a show at most ([`SeasonSplit::shortlist`]).
+pub const MAX_LISTED: usize = 6;
+/// How long stored splits serve before the lookup is asked again: a new
+/// episode group or a new season shows up within a week.
+const KEEP: i64 = 7 * 86_400;
+/// The version of `season_splits.json`, the phone's.
+const STORE_VERSION: i64 = 2;
 
 /// The split a lookup's own seasons are in: AniList's chain for an anime
 /// from AniList, the season list of a TMDB show (the phone's
@@ -190,6 +202,88 @@ impl SeasonSplit {
             }
         }
         regular.or(splits.first())
+    }
+
+    /// The splits kept for a show: the automatic one and the first others
+    /// in the sources' order, [`MAX_LISTED`] at most (TMDB's users make
+    /// many groups for a long show; the phone's `shortlist`, what its
+    /// sheet lists and what it tells an old entry's split among).
+    pub fn shortlist(splits: Vec<SeasonSplit>) -> Vec<SeasonSplit> {
+        if splits.len() <= MAX_LISTED {
+            return splits;
+        }
+        let auto = SeasonSplit::automatic(&splits).cloned();
+        let mut listed: Vec<SeasonSplit> = auto.iter().cloned().collect();
+        for s in splits {
+            if listed.len() >= MAX_LISTED {
+                break;
+            }
+            if Some(&s) != auto.as_ref() {
+                listed.push(s);
+            }
+        }
+        listed
+    }
+
+    /// Whether this split, as stored, is stale for an entry in it whose
+    /// `seasons` these are: it lists a season beyond their highest that
+    /// is already out on `today` (the phone's `staleFor`).
+    pub fn stale_for(&self, seasons: &[Season], today: Date) -> bool {
+        let highest = seasons.last().map_or(0, |s| s.season);
+        self.seasons
+            .iter()
+            .any(|s| s.season > highest && s.released.is_some_and(|r| r.is_released_on(today)))
+    }
+
+    /// The split as `season_splits.json` keeps it (the phone's shape).
+    pub fn to_json(&self) -> Value {
+        let mut value = json!({
+            "ids": self.ids,
+            "arcs": self.arcs,
+            "long": self.long,
+            "seasons": self.seasons.iter().map(|s| {
+                let mut span = json!({
+                    "season": s.season,
+                    "episodes": s.episodes,
+                    "released": s.released.map(|r| r.to_string()),
+                });
+                if let Some(name) = &s.name {
+                    span["name"] = json!(name);
+                }
+                span
+            }).collect::<Vec<_>>(),
+        });
+        if let Some(service) = &self.service {
+            value["service"] = json!(service);
+        }
+        value
+    }
+
+    pub fn from_json(value: &Value) -> Option<SeasonSplit> {
+        let ids: Vec<String> = value["ids"]
+            .as_array()?
+            .iter()
+            .filter_map(|id| id.as_str().map(str::to_owned))
+            .collect();
+        if ids.is_empty() {
+            return None;
+        }
+        Some(SeasonSplit {
+            ids,
+            arcs: value["arcs"] == Value::Bool(true),
+            service: str_at(value, "service").map(str::to_owned),
+            long: value["long"] == Value::Bool(true),
+            seasons: objects_at(value, "seasons")
+                .filter_map(|s| {
+                    Some(SeasonSpan {
+                        season: u32::try_from(int_at(s, "season")?).ok()?,
+                        name: str_at(s, "name").map(str::to_owned),
+                        episodes: int_at(s, "episodes").and_then(|n| u32::try_from(n).ok()),
+                        released: str_at(s, "released").and_then(Released::parse),
+                    })
+                })
+                .collect(),
+        })
     }
 
     /// The regular list among `splits`: AniList's chain, else the TMDB
@@ -436,6 +530,141 @@ pub fn for_new_entry(
         }
     }
     (seasons, own.id().to_owned())
+}
+
+/// The split an entry's seasons are in among `splits`: the one its
+/// `seasons_from` names, else, for an entry from before splits or whose
+/// split is gone, the one its seasons' shape fits; `None` for seasons set
+/// by hand, or when none fits (the phone's `SeasonSplitService.current`).
+pub fn current<'a>(
+    entry: &Entry,
+    splits: &'a [SeasonSplit],
+    today: Date,
+) -> Option<&'a SeasonSplit> {
+    let seasons = entry.season_list();
+    if by_hand(seasons) {
+        return None;
+    }
+    if let Some(from) = entry.seasons_from.as_deref()
+        && let Some(split) = splits.iter().find(|s| s.has(from))
+    {
+        return Some(split);
+    }
+    SeasonSplit::fitting(splits, seasons, today)
+}
+
+/// Whether the stored `splits` are stale for `entry`: the split its
+/// `seasons_from` names lists a season out beyond the entry's. Seasons
+/// set by hand, or an entry without a split, are never stale.
+pub fn is_stale(entry: &Entry, splits: &[SeasonSplit], today: Date) -> bool {
+    let seasons = entry.season_list();
+    let Some(from) = entry.seasons_from.as_deref().filter(|_| !by_hand(seasons)) else {
+        return false;
+    };
+    splits
+        .iter()
+        .find(|s| s.has(from))
+        .is_some_and(|split| split.stale_for(seasons, today))
+}
+
+/// The splits kept for a show, with when they were read: the phone's
+/// `season_splits.json`, by the show's lookup id and its TMDB show.
+fn stored(stores: &Stores, key: &str) -> Option<(Vec<SeasonSplit>, Timestamp)> {
+    let json = stores.top("season_splits.json")?.read()?;
+    if int_at(&json, "version") != Some(STORE_VERSION) {
+        return None;
+    }
+    let kept = json.get(key)?;
+    let fetched = Timestamp::parse(str_at(kept, "fetched")?)?;
+    let splits = objects_at(kept, "splits")
+        .filter_map(SeasonSplit::from_json)
+        .collect();
+    Some((splits, fetched))
+}
+
+fn store(stores: &Stores, key: &str, splits: &[SeasonSplit], now: Timestamp) {
+    let Some(file) = stores.top("season_splits.json") else {
+        return;
+    };
+    let mut json = file
+        .read()
+        .filter(|json| int_at(json, "version") == Some(STORE_VERSION))
+        .unwrap_or_else(|| json!({}));
+    json["version"] = json!(STORE_VERSION);
+    json[key] = json!({
+        "fetched": now.to_rfc3339(),
+        "splits": splits.iter().map(SeasonSplit::to_json).collect::<Vec<_>>(),
+    });
+    let _ = file.write(&json);
+}
+
+/// The splits of the show `id` for `entry`, distinct and shortlisted, in
+/// the sources' order: the stored ones while they are younger than a week
+/// and not stale for the entry, else read and stored; the stored ones,
+/// however old, when the lookup cannot answer (the phone's
+/// `SeasonSplitService.load`). `None` with nothing stored and no answer.
+pub fn load(
+    source: &dyn Source,
+    stores: &Stores,
+    id: &str,
+    entry: &Entry,
+    now: Timestamp,
+) -> Option<Vec<SeasonSplit>> {
+    let tmdb = entry.tmdb.as_deref();
+    let key = format!("{id}|{}", tmdb.unwrap_or_default());
+    let kept = stored(stores, &key);
+    if let Some((splits, fetched)) = &kept
+        && now.0 - fetched.0 < KEEP
+        && !is_stale(entry, splits, now.local_date())
+    {
+        return Some(splits.clone());
+    }
+    let kept = kept.map(|(splits, _)| splits);
+    if !source.is_configured() {
+        return kept;
+    }
+    match source.season_splits(id, tmdb) {
+        Ok(Some(found)) => {
+            let splits = SeasonSplit::shortlist(SeasonSplit::distinct(found));
+            store(stores, &key, &splits, now);
+            Some(splits)
+        }
+        _ => kept,
+    }
+}
+
+/// The split a season's episodes are read in, as the lookup takes it:
+/// the entry's `seasons_from`, else the one its seasons' shape fits among
+/// the show's splits ([`load`]); `None` for the provider's own split, for
+/// seasons set by hand and when nothing says (the phone's `currentId` and
+/// `_splitOf`). The episodes of the own split are kept under the show's
+/// id alone.
+pub fn of_episodes(
+    source: &dyn Source,
+    stores: &Stores,
+    id: &str,
+    entry: &Entry,
+    now: Timestamp,
+) -> Option<String> {
+    let from = match entry.seasons_from.as_deref() {
+        Some(from) => from.to_owned(),
+        None if by_hand(entry.season_list()) => return None,
+        None => {
+            let splits = load(source, stores, id, entry, now)?;
+            current(entry, &splits, now.local_date())?.id().to_owned()
+        }
+    };
+    (!source.is_own_split(Some(&from))).then_some(from)
+}
+
+/// The id a season's episodes are kept under: the show's id, with the
+/// split after it when the season is not in the provider's own (the
+/// phone's `EpisodeStore.keyFor`).
+pub fn episodes_key(show_source: &str, from: Option<&str>) -> String {
+    match from {
+        Some(from) => format!("{show_source}|{from}"),
+        None => show_source.to_owned(),
+    }
 }
 
 /// A source that answers a show's seasons and splits from a script, and
@@ -1054,5 +1283,94 @@ mod tests {
         assert!(by_hand(std::slice::from_ref(&manual)));
         assert!(!by_hand(&[manual, scripted::season(2, "2026")]));
         assert!(!by_hand(&[]));
+    }
+
+    /// The phone's `EpisodeService`: the episodes are read in the split
+    /// the entry's seasons are in, kept under the show's id for the
+    /// provider's own and under the id with the split for another.
+    #[test]
+    fn the_episodes_are_read_in_the_split_the_seasons_are_in() {
+        let dir = crate::storage::TempDir::new("splits");
+        let stores = Stores::at(Some(dir.0.clone()));
+        let now = Timestamp::now();
+        let id = "anilist:154587";
+        let source = Scripted::new(
+            ANILIST,
+            frieren_chain(),
+            vec![anilist_split(), tmdb_split(), arcs_split()],
+        );
+        let of = |entry: &Entry| of_episodes(&source, &stores, id, entry, now);
+        // Named by the entry: nothing is read for it.
+        assert_eq!(of(&frieren(&frieren_chain()[..2], Some(ANILIST))), None);
+        let arcs = frieren(&arcs_split().to_seasons(), Some("tmdb:group:arcs"));
+        assert_eq!(of(&arcs).as_deref(), Some("tmdb:group:arcs"));
+        assert!(source.asked().is_empty());
+        // From before splits: told by the seasons' shape among the
+        // show's splits, read once and kept.
+        let chained = frieren(&frieren_chain()[..2], None);
+        assert_eq!(of(&chained), None, "AniList's own");
+        assert_eq!(source.asked(), ["splits"]);
+        let in_tmdb = frieren(&frieren_chain()[..1], None);
+        // One season fits the chain and TMDB's list; the fewest beyond
+        // them wins, as on the phone: TMDB's one season.
+        assert_eq!(of(&in_tmdb).as_deref(), Some(TMDB_SEASONS));
+        assert!(source.asked().is_empty(), "the stored splits serve");
+        // Seasons set by hand have no split.
+        let manual = Season {
+            manual: Some(true),
+            ..scripted::season(1, "2023")
+        };
+        assert_eq!(of(&frieren(&[manual], None)), None);
+        assert_eq!(episodes_key(id, None), id);
+        assert_eq!(
+            episodes_key(id, Some("tmdb:group:arcs")),
+            "anilist:154587|tmdb:group:arcs"
+        );
+        // The stored splits read back as they were written.
+        let key = format!("{id}|");
+        let (kept, _) = stored(&stores, &key).unwrap();
+        assert_eq!(kept, [anilist_split(), tmdb_split(), arcs_split()]);
+    }
+
+    #[test]
+    fn stored_splits_are_stale_once_their_split_lists_a_season_out_beyond_the_entrys() {
+        let splits = [anilist_split(), tmdb_split()];
+        let today = Date::parse("2026-10-18").unwrap();
+        // Season 2 is out and the entry lacks it: read again.
+        let behind = frieren(&frieren_chain()[..1], Some(ANILIST));
+        assert!(is_stale(&behind, &splits, today));
+        // An announced season beyond them is not held against it, nor is
+        // a split the entry does not name.
+        assert!(!is_stale(
+            &frieren(&frieren_chain()[..2], Some(ANILIST)),
+            &splits,
+            today
+        ));
+        assert!(!is_stale(
+            &frieren(&frieren_chain()[..1], None),
+            &splits,
+            today
+        ));
+    }
+
+    #[test]
+    fn the_shortlist_keeps_the_automatic_one_and_the_first_others() {
+        let many: Vec<SeasonSplit> = (0..9)
+            .map(|i| with_id(&three(), &format!("tmdb:group:{i}")))
+            .collect();
+        let long = SeasonSplit {
+            long: true,
+            ..one()
+        };
+        let mut all = many.clone();
+        all.extend([long, arcs()]);
+        let listed = SeasonSplit::shortlist(all);
+        assert_eq!(listed.len(), MAX_LISTED);
+        assert_eq!(listed[0], arcs());
+        assert_eq!(listed[1..], many[..5]);
+        assert_eq!(
+            SeasonSplit::shortlist(vec![one(), three()]),
+            [one(), three()]
+        );
     }
 }
