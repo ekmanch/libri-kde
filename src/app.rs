@@ -254,6 +254,9 @@ pub struct App {
     /// The later parts of seasons still to come, as the daily check
     /// recorded them (`season_parts.json` in the cache).
     pub season_parts: Vec<season_parts::ComingPart>,
+    /// The shows whose split, TMDB show or lookup id changed since the
+    /// check behind Discover last started: it asks them again at once.
+    pub resplit: BTreeSet<String>,
     /// What Discover follows, derived from the library, the settings and
     /// the check's creator records; made again when one of them changes
     /// (`refresh_follows`), since the Coming soon header counts it on
@@ -848,6 +851,7 @@ impl App {
             shared: shared::Store::default(),
             movie_dates: movie_dates::Store::default(),
             season_parts: Vec::new(),
+            resplit: BTreeSet::new(),
             follows: Follows::default(),
             following: None,
             preferences: PreferencesFile::default(),
@@ -908,6 +912,19 @@ impl App {
         // The split the entry's seasons were found to be in from their
         // shape is written with this change, so it is never guessed again.
         let split = operation.entry_id().and_then(|id| self.found_split(id));
+        // An edit that moves a show into another split (or onto another
+        // TMDB show or lookup id): what is coming is numbered in the old
+        // one, so the show is asked again at once.
+        if let Operation::UpdateEntry(entry) = &operation
+            && entry.uses_seasons()
+            && self.repo.library().entry(&entry.id).is_some_and(|old| {
+                old.seasons_from != entry.seasons_from
+                    || old.tmdb != entry.tmdb
+                    || old.source != entry.source
+            })
+        {
+            self.resplit.insert(entry.id.clone());
+        }
         if let Err(error) = self.repo.apply(operation) {
             eprintln!("libri: change not applied ({summary}): {error}");
         }
@@ -2363,6 +2380,16 @@ impl App {
 
     /// `update` at a given time: the drawer's slide is timed from `now`.
     pub fn update_at(&mut self, message: Message, now: Instant) -> Task<Message> {
+        let task = self.updated_at(message, now);
+        // A show moved into another split is asked again as soon as no
+        // check is under way.
+        if self.resplit.is_empty() || self.discover.running {
+            return task;
+        }
+        Task::batch([task, self.check_discover(false)])
+    }
+
+    fn updated_at(&mut self, message: Message, now: Instant) -> Task<Message> {
         // Nothing the screens show changes with it.
         let message = match message {
             Message::Kept(batch) => {
@@ -3776,7 +3803,7 @@ impl App {
         if !settings.enabled || self.discover.running {
             return Task::none();
         }
-        if !force && !self.discover.is_due(now) {
+        if !force && !self.discover.is_due(now) && self.resplit.is_empty() {
             return Task::none();
         }
         if self.github.is_some() && !self.shared.known {
@@ -3784,6 +3811,7 @@ impl App {
         }
         let mut options = self.discover.start(force);
         options.parts = self.season_parts.clone();
+        options.again = std::mem::take(&mut self.resplit);
         let service = self.lookups.clone();
         let library = self.repo.library().clone();
         let today = self.today;

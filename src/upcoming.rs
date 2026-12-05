@@ -216,6 +216,17 @@ fn wants_part(season: &Season) -> bool {
     )
 }
 
+/// The same for a part of `season` of the show `entry`: a season not set
+/// counts too while the show itself is not dropped and another season of
+/// it is wanted (a season a re-split brought in without a status, or the
+/// check added since: new episodes of something watched all the same).
+fn wants_part_of(entry: &Entry, season: &Season) -> bool {
+    wants_part(season)
+        || (season.status.is_none()
+            && entry.status != EntryStatus::Dnf
+            && entry.season_list().iter().any(wants_part))
+}
+
 /// The rows of the recorded parts: each part whose show and season are
 /// still in `library`, whose date is still ahead and whose season is
 /// wanted, those Not interested hides apart (`hidden` picks them).
@@ -246,7 +257,7 @@ fn part_rows<'a>(
             let mut seasons = seasons.iter();
             seasons
                 .find(|s| s.season == part.season)
-                .is_some_and(wants_part)
+                .is_some_and(|s| wants_part_of(entry, s))
         };
         if !wanted
             || entry.seasonal_only
@@ -588,5 +599,14 @@ mod tests {
         seasons[1].status = None;
         seasons[0].status = Some(EntryStatus::Dnf);
         assert!(keys(&library, &coming, today()).is_empty());
+        // A season not set in a show otherwise watched (a re-split
+        // brought it in without a status) keeps its part's row.
+        let show = library.entries.iter_mut().find(|e| e.id == ANIME).unwrap();
+        show.seasons.as_mut().unwrap()[0].status = Some(EntryStatus::Done);
+        assert_eq!(keys(&library, &coming, today()), both);
+        // Not once the show is dropped.
+        let show = library.entries.iter_mut().find(|e| e.id == ANIME).unwrap();
+        show.status = EntryStatus::Dnf;
+        assert_eq!(keys(&library, &coming, today()), [both[1].clone()]);
     }
 }

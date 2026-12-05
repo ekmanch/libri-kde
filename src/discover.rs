@@ -563,6 +563,11 @@ pub struct Options {
     pub progress: Arc<Progress>,
     /// The later parts of seasons recorded so far (`season_parts`).
     pub parts: Vec<ComingPart>,
+    /// The shows (entry ids) to ask in this run whatever their share and
+    /// whether or not they were asked today: those whose split, TMDB show
+    /// or lookup id just changed, so what is coming is told in the new
+    /// split at once and not in the show's week.
+    pub again: BTreeSet<String>,
 }
 
 /// The messages of the check.
@@ -783,6 +788,7 @@ impl State {
             force,
             progress: self.progress.clone(),
             parts: Vec::new(),
+            again: BTreeSet::new(),
         }
     }
 
@@ -1002,6 +1008,9 @@ pub fn run_with(
         record.asked.clear();
         record.asked_on = Some(today);
     }
+    for id in &options.again {
+        record.asked.remove(&follows::key_of(Follow::Shows, id));
+    }
     let shares = if options.force {
         record.done.clear();
         (0..7).collect()
@@ -1025,6 +1034,7 @@ pub fn run_with(
         complete: true,
         all_complete: true,
         progress: &options.progress,
+        again: &options.again,
         // A show gone from the library loses its parts.
         parts: season_parts::of_library(&options.parts, library),
         operations: Vec::new(),
@@ -1144,6 +1154,8 @@ struct Check<'a> {
     complete: bool,
     all_complete: bool,
     progress: &'a Progress,
+    /// The shows asked whatever their share (`Options::again`).
+    again: &'a BTreeSet<String>,
     /// The later parts of seasons still to come, as recorded so far.
     parts: Vec<ComingPart>,
     /// What the season check found to write, and to ask about.
@@ -1203,9 +1215,11 @@ impl<'a> Check<'a> {
         CANCELLED.load(Ordering::Relaxed) || self.progress.stopped()
     }
 
-    /// Whether the check `name` still asks today.
+    /// Whether the check `name` still asks today: not done yet, or the
+    /// seasons with a show to ask again (`Options::again`).
     fn asks(&self, name: &str) -> bool {
         self.record.done.get(name) != Some(&self.today)
+            || (name == "seasons" && !self.again.is_empty())
     }
 
     /// The shows followed for new seasons.
@@ -1217,7 +1231,7 @@ impl<'a> Check<'a> {
     }
 
     /// Whether a show is asked in this run: daily with a season still to
-    /// come, else in its share.
+    /// come, at once after its split changed, else in its share.
     fn show_due(&self, show: &Entry) -> bool {
         let coming = show
             .season_list()
@@ -1229,7 +1243,8 @@ impl<'a> Check<'a> {
                 .parts
                 .iter()
                 .any(|part| part.entry_id == show.id && !part.released.is_released_on(self.today));
-        (coming || self.in_share(&show.id)) && self.fresh(&follows::key_of(Follow::Shows, &show.id))
+        (coming || self.in_share(&show.id) || self.again.contains(&show.id))
+            && self.fresh(&follows::key_of(Follow::Shows, &show.id))
     }
 
     /// The series followed for next parts.
@@ -3163,6 +3178,44 @@ mod tests {
         for item in &first.items {
             assert!(next.items.iter().any(|i| i.key == item.key), "{}", item.key);
         }
+    }
+
+    /// A show moved into another split is asked again at once: later the
+    /// same day, when everything was asked already, and it alone.
+    #[test]
+    fn a_show_whose_split_changed_is_asked_again_the_same_day() {
+        let (counting, service) = counting();
+        let library = library();
+        let settings = Settings::default();
+        let first = run(
+            &service,
+            &library,
+            today(),
+            &settings,
+            &Record::default(),
+            None,
+        );
+        let record = first.record.unwrap();
+        counting.asked.lock().unwrap().clear();
+        let show = "anime/frieren-beyond-journeys-end-2023";
+        let options = Options {
+            again: BTreeSet::from([show.to_owned()]),
+            ..Options::default()
+        };
+        let again = run_with(
+            &service,
+            &library,
+            today(),
+            &settings,
+            &record,
+            None,
+            &options,
+        );
+        assert!(again.complete);
+        let asked = counting.asked.lock().unwrap().clone();
+        assert!(!asked.is_empty(), "the show is asked");
+        assert_eq!(options.progress.counts().1, 1, "and it alone: {asked:?}");
+        assert_eq!(again.items, first.items);
     }
 
     #[test]
