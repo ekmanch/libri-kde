@@ -18,7 +18,8 @@
 //! known key it followed, inside `games`, `books`, `movies` and
 //! `upcoming` after the group's known keys, a kind of follow this build
 //! does not know after the known kinds, and the fields of a
-//! `just_released` item after its own. Such a value is kept as parsed and
+//! `just_released` item after its own (a later part of a season is
+//! `{"id", "season", "part", "released", "shown"}`, in that order). Such a value is kept as parsed and
 //! written in the canonical form, so its spacing may change and its
 //! meaning does not.
 //!
@@ -74,6 +75,8 @@ pub mod names {
     /// The fields of a `just_released` item.
     pub const ID: &str = "id";
     pub const SEASON: &str = "season";
+    pub const PART: &str = "part";
+    pub const RELEASED: &str = "released";
     pub const SHOWN: &str = "shown";
 
     /// The top-level keys, in the order they are written.
@@ -142,9 +145,17 @@ pub const SHOWN_DAYS: i64 = 7;
 
 /// The key of an entry or of one of its seasons: "shows/dark-2017#3".
 pub fn item_key(id: &str, season: Option<u32>) -> String {
-    match season {
-        Some(season) => format!("{id}#{season}"),
-        None => id.to_owned(),
+    part_key(id, season, None)
+}
+
+/// The key of an entry, of one of its seasons, or of a later part of a
+/// season, as in the phone's Not interested key: "anime/frieren#3.2" is
+/// season 3, part 2.
+pub fn part_key(id: &str, season: Option<u32>, part: Option<u32>) -> String {
+    match (season, part) {
+        (Some(season), Some(part)) => format!("{id}#{season}.{part}"),
+        (Some(season), None) => format!("{id}#{season}"),
+        (None, _) => id.to_owned(),
     }
 }
 
@@ -169,16 +180,27 @@ pub fn month_before(today: Date) -> Date {
 /// One title of `just_released`: something that came out since Libri was
 /// last opened and still waits on Home. `shown` is the day it entered the
 /// list on either app; it leaves [`SHOWN_DAYS`] days later.
+///
+/// A later part of a season ("Season 3, Part 2"; decided 2026-12-05 with
+/// the phone) has `part` and `released` too. Parts are not in
+/// `library.json` (the phone records them, `season_parts.json`), so the
+/// item carries the part's day for the other app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     /// The entry's id.
     pub id: String,
-    /// The season's number, for a new season.
+    /// The season's number, for a new season or a part of one.
     pub season: Option<u32>,
+    /// The part's number within its season, for a later part.
+    pub part: Option<u32>,
+    /// The part's release day; `None` for an entry or a season, whose
+    /// date is in `library.json`.
+    pub released: Option<Date>,
     pub shown: Date,
-    /// The fields this build does not know, written back as read. An item
-    /// that has any is kept and never listed: it names something only a
-    /// newer build can tell apart ("Season 3, Part 2").
+    /// The fields this build does not know, written back as read, among
+    /// them a `part` or a `released` that cannot be read. An item that has
+    /// any is kept and never listed: it names something only a newer
+    /// build can tell apart.
     extra: Vec<(String, Json)>,
 }
 
@@ -187,15 +209,33 @@ impl Item {
         Item {
             id: id.into(),
             season,
+            part: None,
+            released: None,
             shown,
             extra: Vec::new(),
         }
     }
 
+    /// Part `part` of `season`, out on `released`.
+    pub fn part(
+        id: impl Into<String>,
+        season: u32,
+        part: u32,
+        released: Date,
+        shown: Date,
+    ) -> Item {
+        Item {
+            part: Some(part),
+            released: Some(released),
+            ..Item::new(id, Some(season), shown)
+        }
+    }
+
     /// What tells one item from another: the entry's id, "id#season" for
-    /// a season, and the unknown fields of an item that has any.
+    /// a season, "id#season.part" for a part, and the unknown fields of
+    /// an item that has any.
     pub fn key(&self) -> String {
-        let plain = item_key(&self.id, self.season);
+        let plain = part_key(&self.id, self.season, self.part);
         if self.extra.is_empty() {
             return plain;
         }
@@ -203,9 +243,11 @@ impl Item {
         format!("{plain}+{extra}")
     }
 
-    /// Whether this build knows what the item names.
+    /// Whether this build knows what the item names. A part needs its
+    /// season and its date.
     pub fn is_known(&self) -> bool {
         self.extra.is_empty()
+            && (self.part.is_none() || (self.season.is_some() && self.released.is_some()))
     }
 
     /// Gone on `today`: [`SHOWN_DAYS`] days after it was first shown.
@@ -217,6 +259,12 @@ impl Item {
         let mut fields = vec![(names::ID.to_owned(), Json::Text(self.id.clone()))];
         if let Some(season) = self.season {
             fields.push((names::SEASON.to_owned(), Json::Number(season.into())));
+        }
+        if let Some(part) = self.part {
+            fields.push((names::PART.to_owned(), Json::Number(part.into())));
+        }
+        if let Some(released) = self.released {
+            fields.push((names::RELEASED.to_owned(), Json::Text(released.to_string())));
         }
         fields.push((names::SHOWN.to_owned(), Json::Text(self.shown.to_string())));
         fields.extend(self.extra.iter().cloned());
@@ -233,25 +281,40 @@ impl Item {
             None | Some(Json::Null) => None,
             Some(season) => Some(u32::try_from(season.as_u64()?).ok()?),
         };
+        // A part or a date that cannot be read stays as it is, among the
+        // unknown fields, and the item is not listed.
+        let part = json
+            .get(names::PART)
+            .and_then(Json::as_u64)
+            .and_then(|part| u32::try_from(part).ok());
+        let released = json
+            .get(names::RELEASED)
+            .and_then(Json::as_str)
+            .and_then(Date::parse);
+        let mut known = vec![names::ID, names::SEASON, names::SHOWN];
+        known.extend(part.map(|_| names::PART));
+        known.extend(released.map(|_| names::RELEASED));
         Some(Item {
             id: json.get(names::ID)?.as_str()?.to_owned(),
             season,
+            part,
+            released,
             shown: Date::parse(json.get(names::SHOWN)?.as_str()?)?,
             extra: fields
                 .iter()
-                .filter(|(key, _)| {
-                    ![names::ID, names::SEASON, names::SHOWN].contains(&key.as_str())
-                })
+                .filter(|(key, _)| !known.contains(&key.as_str()))
                 .cloned()
                 .collect(),
         })
     }
 
-    /// By id, then season (an entry before its seasons), then the rest.
+    /// By id, then season (an entry before its seasons), then part (a
+    /// season before its parts), then the rest.
     fn order(&self, other: &Item) -> std::cmp::Ordering {
         self.id
             .cmp(&other.id)
             .then_with(|| self.season.unwrap_or(0).cmp(&other.season.unwrap_or(0)))
+            .then_with(|| self.part.unwrap_or(0).cmp(&other.part.unwrap_or(0)))
             .then_with(|| self.key().cmp(&other.key()))
     }
 }
@@ -366,7 +429,7 @@ impl Settings {
     /// list (`LIBRI_JUST_RELEASED`, the captures) and the tests.
     pub fn list_just_released(&mut self, items: Vec<Item>) {
         self.just_released = items;
-        self.just_released.sort_by_key(Item::key);
+        self.just_released.sort_by(Item::order);
     }
 
     /// The items of `just_released` this build can list.
@@ -1346,7 +1409,7 @@ mod tests {
     "snooze": 3
   },
   "just_released": [
-    {"id": "anime/frieren", "season": 3, "part": 2, "shown": "2026-12-01"}
+    {"id": "anime/frieren", "season": 3, "shown": "2026-12-01", "cut": "tv"}
   ],
   "tail": "end"
 }
@@ -1400,7 +1463,7 @@ mod tests {
       "id": "anime/frieren",
       "season": 3,
       "shown": "2026-12-01",
-      "part": 2
+      "cut": "tv"
     }
   ],
   "tail": "end"
@@ -1415,7 +1478,7 @@ mod tests {
         for kept in ["\"first\"", "\"later\"", "\"handheld\"", "\"dragons\""] {
             assert!(merged.contains(kept), "{kept} in {merged}");
         }
-        assert!(merged.contains("\"snooze\": 3") && merged.contains("\"part\": 2"));
+        assert!(merged.contains("\"snooze\": 3") && merged.contains("\"cut\": \"tv\""));
     }
 
     /// The phone's sample (its DESIGN.md section 8).
@@ -1461,6 +1524,126 @@ mod tests {
         let odd = decode(odd).unwrap();
         assert_eq!(keys(&odd), ["b"]);
         assert_eq!(odd.last_opened, None);
+    }
+
+    /// The phone's case (`app_settings_test.dart`, "a later part of a
+    /// season: part and released beside season"), to the byte.
+    #[test]
+    fn a_later_part_has_part_and_released_beside_its_season() {
+        let text = r#"{
+  "version": 1,
+  "just_released": [
+    {
+      "id": "anime/frieren",
+      "season": 3,
+      "shown": "2026-12-04"
+    },
+    {
+      "id": "anime/frieren",
+      "season": 3,
+      "part": 2,
+      "released": "2026-12-03",
+      "shown": "2026-12-05"
+    },
+    {
+      "id": "anime/frieren",
+      "season": 3,
+      "part": 3,
+      "shown": "2026-12-05"
+    },
+    {
+      "id": "anime/frieren",
+      "season": 4,
+      "shown": "2026-12-05",
+      "part": "two",
+      "released": "soon",
+      "cut": "tv"
+    }
+  ]
+}
+"#;
+        let settings = decode(text).unwrap();
+        let part = &settings.just_released()[1];
+        assert_eq!(part.key(), "anime/frieren#3.2");
+        assert_eq!((part.season, part.part), (Some(3), Some(2)));
+        assert_eq!(part.released, Some(day("2026-12-03")));
+        assert_eq!(part.shown, day("2026-12-05"));
+        // A part with no date, or with fields that cannot be read, is
+        // kept as it is and not listed; so are the fields nobody knows.
+        let known: Vec<String> = settings.just_released_known().map(Item::key).collect();
+        assert_eq!(known, ["anime/frieren#3", "anime/frieren#3.2"]);
+        assert_eq!(encode(&settings), text);
+    }
+
+    #[test]
+    fn parts_sort_after_their_season_and_before_the_next() {
+        let shown = day("2026-12-05");
+        let part = |season, part| Item::part("anime/b", season, part, day("2026-12-03"), shown);
+        let mut settings = Settings::default();
+        settings.list_just_released(vec![
+            Item::new("anime/c", None, shown),
+            part(3, 10),
+            Item::new("anime/b", Some(4), shown),
+            part(3, 2),
+            Item::new("anime/b", Some(3), shown),
+            Item::new("anime/b", None, shown),
+            part(1, 2),
+        ]);
+        let written = decode(&encode(&settings)).unwrap();
+        assert_eq!(
+            keys(&written),
+            [
+                "anime/b",
+                "anime/b#1.2",
+                "anime/b#3",
+                "anime/b#3.2",
+                "anime/b#3.10",
+                "anime/b#4",
+                "anime/c"
+            ]
+        );
+    }
+
+    /// A part is its own item, by id, season and part: dismissing it, or
+    /// its season, takes out that one alone, on either device.
+    #[test]
+    fn a_part_merges_as_its_own_item() {
+        let (shown, out) = (day("2026-12-04"), day("2026-12-03"));
+        let mut theirs = opened("2026-12-04");
+        theirs.list_just_released(vec![
+            Item::new("anime/frieren", Some(3), shown),
+            Item::part("anime/frieren", 3, 2, out, shown),
+            Item::part("anime/frieren", 3, 3, out, shown),
+        ]);
+        // This computer dismisses part 2; the phone's copy has all three,
+        // and the season is found again on this computer's open.
+        let ours = [
+            Edit::Dismiss {
+                keys: vec!["anime/frieren#3.2".into()],
+                title: "Frieren · Season 3, Part 2".into(),
+            },
+            open(
+                "2026-12-05",
+                &[candidate("anime/frieren", Some(3), "2026-12-05")],
+            ),
+        ];
+        assert_eq!(
+            summary(&ours[0], None, &theirs),
+            "Take Frieren · Season 3, Part 2 off just released"
+        );
+        let text = merged(Some(&encode(&theirs)), &ours).unwrap().unwrap();
+        let after = decode(&text).unwrap();
+        assert_eq!(keys(&after), ["anime/frieren#3", "anime/frieren#3.3"]);
+        // The part kept its own date and day through the merge.
+        let kept = &after.just_released()[1];
+        assert_eq!((kept.released, kept.shown), (Some(out), shown));
+        // Dismissing the season leaves its part.
+        let mut after = after;
+        after.apply(&Edit::Dismiss {
+            keys: vec!["anime/frieren#3".into()],
+            title: String::new(),
+        });
+        assert_eq!(keys(&after), ["anime/frieren#3.3"]);
     }
 
     #[test]

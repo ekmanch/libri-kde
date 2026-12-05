@@ -4,7 +4,9 @@
 //! the Active plan and above Recently added, in Recently added's rows:
 //! the cover, the title ("Severance · Season 3" for a season), the type
 //! in its color ("Show · new season") and the release date on the right,
-//! the newest release first. The section is not there when the list is
+//! the newest release first. A later part of a season, which the phone
+//! lists, is a season's row in everything but its text ("Frieren ·
+//! Season 3, Part 2", "Anime · new part") and its date, the item's own. The section is not there when the list is
 //! empty or Settings › Discover › Show on Home is off.
 //!
 //! Up to four rows. With more, the header's "See all N ›" drills the
@@ -441,6 +443,46 @@ mod tests {
         assert_eq!(items.0, "Grand Theft Auto VI");
         let _ = menu::run(&mut app, menu::Action::TogglePlan(plan));
         assert!(keys(&app).is_empty(), "added to a plan");
+    }
+
+    /// A later part of a season, as the phone lists it: a season's row
+    /// with its own text and its own date.
+    #[test]
+    fn a_part_is_a_row_like_a_season() {
+        const ANIME: &str = "anime/frieren-beyond-journeys-end-2023";
+        let mut app = App::new(Screen::Library);
+        app.today = Date::parse("2026-12-05").unwrap();
+        let (out, shown) = (Date::parse("2026-12-03"), Date::parse("2026-12-04"));
+        let part = crate::shared::Item::part(ANIME, 2, 2, out.unwrap(), shown.unwrap());
+        app.shared.settings.list_just_released(vec![part]);
+        let key = format!("{ANIME}#2.2");
+        assert_eq!(keys(&app), [key.as_str()]);
+        let title = "Frieren: Beyond Journey's End · Season 2, Part 2";
+        {
+            let mut ui = iced_test::simulator(app.view());
+            assert!(ui.find(title).is_ok());
+            assert!(ui.find("Anime · new part").is_ok());
+            assert!(
+                ui.find("Dec 3").is_ok(),
+                "the item's date, not the season's"
+            );
+        }
+        // The menu is the anime's, named after the part; a click opens
+        // the anime's details.
+        let target = menu::Target::Released(key.clone());
+        assert_eq!(menu::items(&app, &target).unwrap().0, title);
+        let _ = app.update(lib(Message::Select(ANIME.into())));
+        assert_eq!(app.library.selected.as_deref(), Some(ANIME));
+        // Changing something else in the library leaves it waiting, its
+        // season being under way; Dismiss takes out the part.
+        app.apply(Operation::SetStatus {
+            id: GAME.into(),
+            status: EntryStatus::InProgress,
+        });
+        assert_eq!(keys(&app), [key.as_str()]);
+        let _ = app.update(lib(Message::OpenMenu(target)));
+        let _ = menu::run(&mut app, menu::Action::Dismiss);
+        assert!(app.shared.settings.just_released().is_empty());
     }
 
     #[test]

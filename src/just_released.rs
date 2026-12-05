@@ -19,6 +19,13 @@
 //!
 //! Leaving: dismissed; started, dropped or deleted, or added to a plan
 //! ([`no_longer_waiting`]); or seven days after it was first shown.
+//!
+//! A later part of a season ("Season 3, Part 2"; 2026-12-05): the phone
+//! finds it (its `season_parts.json`) and lists it with its own date,
+//! since parts are not in `library.json`. This app shows such an item
+//! like a season, by the item's `released`, and never lists one itself.
+//! Its season is often under way already, so it leaves when the season
+//! is finished or dropped, not when it is started.
 
 use std::collections::BTreeSet;
 
@@ -160,7 +167,8 @@ pub fn planned(library: &Library) -> BTreeSet<String> {
 
 /// The keys of the `items` that no longer wait in `library`: the entry
 /// is gone, or no longer Want; the season is gone or has been started,
-/// or its show dropped. And an entry among `newly_planned`, the ones
+/// or its show dropped; a part's season is gone, finished or dropped, or
+/// its show dropped. And an entry among `newly_planned`, the ones
 /// added to a plan by the change at hand (being in a plan already when
 /// it came out is no reason to hide it).
 pub fn no_longer_waiting<'a>(
@@ -177,7 +185,13 @@ pub fn no_longer_waiting<'a>(
             (None, _) => false,
             (Some(entry), Some(number)) => {
                 let season = entry.season_list().iter().find(|s| s.season == number);
-                entry.status != EntryStatus::Dnf && season.is_some_and(not_started)
+                let waits = |season: &Season| match item.part {
+                    None => not_started(season),
+                    // A part's season is often under way already: only
+                    // finishing or dropping it takes the part off.
+                    Some(_) => !matches!(season.status, Some(EntryStatus::Done | EntryStatus::Dnf)),
+                };
+                entry.status != EntryStatus::Dnf && season.is_some_and(waits)
             }
             (Some(entry), None) => entry.status == EntryStatus::Want,
         };
@@ -189,7 +203,7 @@ pub fn no_longer_waiting<'a>(
 }
 
 /// One title of Home's Just released: the entry, and the season when the
-/// title is a new season.
+/// title is a new season or a later part of one.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Row<'a> {
     pub item: &'a Item,
@@ -204,20 +218,26 @@ impl Row<'_> {
         self.item.key()
     }
 
-    /// "Severance · Season 3" for a season, the entry's title otherwise.
+    /// "Severance · Season 3" for a season, "Frieren · Season 3, Part 2"
+    /// for a part, the entry's title otherwise.
     pub fn title(&self) -> String {
-        match self.season {
-            Some(season) => format!("{} · Season {}", self.entry.title, season.season),
-            None => self.entry.title.clone(),
+        let title = &self.entry.title;
+        match (self.season, self.item.part) {
+            (Some(season), Some(part)) => {
+                format!("{title} · Season {}, Part {part}", season.season)
+            }
+            (Some(season), None) => format!("{title} · Season {}", season.season),
+            (None, _) => title.clone(),
         }
     }
 
-    /// "Game", "Show · new season".
+    /// "Game", "Show · new season", "Anime · new part".
     pub fn type_line(&self) -> String {
         let kind = crate::browse::kind_label(self.entry);
-        match self.season {
-            Some(_) => format!("{kind} · new season"),
-            None => kind.to_owned(),
+        match (self.season, self.item.part) {
+            (Some(_), Some(_)) => format!("{kind} · new part"),
+            (Some(_), None) => format!("{kind} · new season"),
+            (None, _) => kind.to_owned(),
         }
     }
 
@@ -251,9 +271,15 @@ pub fn rows<'a>(
             item,
             entry,
             season,
-            released: match season {
-                Some(season) => season.released,
-                None => counted(entry, settings, dates),
+            released: match (season, item.released) {
+                // A part: the item's own date, never the season's.
+                (Some(_), Some(day)) if item.part.is_some() => Some(Released {
+                    year: day.year,
+                    month: Some(day.month),
+                    day: Some(day.day),
+                }),
+                (Some(season), _) => season.released,
+                (None, _) => counted(entry, settings, dates),
             },
         });
     }
@@ -267,7 +293,7 @@ pub fn rows<'a>(
 
 /// `count` items for a look at the list (`LIBRI_JUST_RELEASED`, the
 /// captures): the titles and seasons of `library` that came out last,
-/// whatever their status, shown from `today`.
+/// whatever their status, shown from `today`; one season as a later part.
 pub fn look(library: &Library, today: Date, count: usize) -> Vec<Item> {
     let mut out: Vec<(Date, String, Option<u32>)> = Vec::new();
     for entry in library.entries.iter().filter(|e| !e.seasonal_only) {
@@ -286,8 +312,21 @@ pub fn look(library: &Library, today: Date, count: usize) -> Vec<Item> {
     }
     out.sort_by(|a, b| b.cmp(a));
     out.truncate(count);
+    // The second season listed is shown as its part 2 instead, out the
+    // same day, so a look has the three kinds of row.
+    let mut seasons = 0;
     out.into_iter()
-        .map(|(_, id, season)| Item::new(id, season, today))
+        .map(|(day, id, season)| match season {
+            Some(season) => {
+                seasons += 1;
+                if seasons == 2 {
+                    Item::part(id, season, 2, day, today)
+                } else {
+                    Item::new(id, Some(season), today)
+                }
+            }
+            None => Item::new(id, None, today),
+        })
         .collect()
 }
 
@@ -429,6 +468,91 @@ mod tests {
         // Deleted.
         library.entries.retain(|e| e.id != GAME);
         assert_eq!(waiting(&library, &BTreeSet::new()), [GAME]);
+    }
+
+    const ANIME: &str = "anime/frieren-beyond-journeys-end-2023";
+
+    /// Part 2 of Frieren's season 2 (under way in the fixture), out on
+    /// Dec 3 and listed by the phone on Dec 4.
+    fn with_part(settings: &mut Settings) {
+        let mut items = settings.just_released().to_vec();
+        let part = Item::part(ANIME, 2, 2, day("2026-12-03"), day("2026-12-04"));
+        items.push(part);
+        settings.list_just_released(items);
+    }
+
+    #[test]
+    fn a_part_reads_like_a_season_and_is_dated_by_its_own_item() {
+        let mut library = library();
+        release(&mut library, GAME, "2026-12-04");
+        let mut settings = opened(&library, "2026-11-20", "2026-12-05");
+        with_part(&mut settings);
+        let dates = movie_dates::Store::default();
+        let rows = rows(&library, &settings, &dates);
+        let part = &rows[1];
+        assert_eq!(part.key(), format!("{ANIME}#2.2"));
+        assert_eq!(
+            part.title(),
+            "Frieren: Beyond Journey's End · Season 2, Part 2"
+        );
+        assert_eq!(part.type_line(), "Anime · new part");
+        // The season came out in January; the part's day is the item's.
+        assert_eq!(part.season.unwrap().released, Released::parse("2026-01-16"));
+        assert_eq!(part.day(), day("2026-12-03"));
+        // Between the game of Dec 4 and nothing older: newest first.
+        assert_eq!(rows[0].entry.id, GAME);
+        // A part of a season the library does not have is not listed.
+        let mut settings = Settings::default();
+        let lost = Item::part(ANIME, 9, 2, day("2026-12-03"), day("2026-12-04"));
+        settings.list_just_released(vec![lost]);
+        assert!(super::rows(&library, &settings, &dates).is_empty());
+    }
+
+    #[test]
+    fn a_part_waits_while_its_season_is_under_way() {
+        let mut library = library();
+        let mut settings = Settings::default();
+        with_part(&mut settings);
+        let gone = |library: &Library, planned: &BTreeSet<String>| {
+            no_longer_waiting(settings.just_released(), library, planned)
+        };
+        let key = format!("{ANIME}#2.2");
+        // Season 2 is in progress: the part still waits.
+        assert!(gone(&library, &BTreeSet::new()).is_empty());
+        // Added to a plan, it leaves.
+        assert_eq!(
+            gone(&library, &BTreeSet::from([ANIME.to_owned()])),
+            [key.as_str()]
+        );
+        // So it does when its season is finished or dropped, the show
+        // dropped, or the season or the show gone.
+        let status = |library: &mut Library, status| {
+            let show = library.entries.iter_mut().find(|e| e.id == ANIME).unwrap();
+            show.seasons.as_mut().unwrap().last_mut().unwrap().status = status;
+        };
+        for ended in [EntryStatus::Done, EntryStatus::Dnf] {
+            let mut ended_library = library.clone();
+            status(&mut ended_library, Some(ended));
+            assert_eq!(gone(&ended_library, &BTreeSet::new()), [key.as_str()]);
+        }
+        let mut dropped = library.clone();
+        let show = dropped.entries.iter_mut().find(|e| e.id == ANIME).unwrap();
+        show.status = EntryStatus::Dnf;
+        assert_eq!(gone(&dropped, &BTreeSet::new()), [key.as_str()]);
+        library.entries.retain(|e| e.id != ANIME);
+        assert_eq!(gone(&library, &BTreeSet::new()), [key.as_str()]);
+        // Seven days after it was shown, the next open takes it out.
+        let open = |today: &str| {
+            let mut settings = settings.clone();
+            settings.apply(&Edit::Open {
+                today: day(today),
+                candidates: Vec::new(),
+                gone: Vec::new(),
+            });
+            keys(&settings)
+        };
+        assert_eq!(open("2026-12-10"), [key.as_str()]);
+        assert!(open("2026-12-11").is_empty());
     }
 
     #[test]
