@@ -549,3 +549,102 @@ fn extended_search_finds_a_song_deezer_does_not_show() {
             .any(|t| t.title.to_lowercase() == "oats in the water")
     );
 }
+
+/// A report, not a check: for every show and anime series of the library
+/// file `LIBRI_LIBRARY` names (read, never written), the split its
+/// seasons are in as the daily check reads it (`lookup::split::in_split`,
+/// the phone's rule), every split its sources offer and the one Libri
+/// would pick on its own. Anime are listed whole, shows only when their
+/// seasons are not simply TMDB's own list.
+///
+/// ```fish
+/// LIBRI_LIBRARY=~/.local/share/libri/library.json cargo test --test lookup_live the_splits_of_a_library -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "asks the real providers about a library file; run with --ignored"]
+fn the_splits_of_a_library() {
+    use libri::lookup::split::{self, SeasonSplit};
+    use libri::model::{Season, codec};
+
+    let Ok(path) = std::env::var("LIBRI_LIBRARY") else {
+        println!("LIBRI_LIBRARY is not set, skipped");
+        return;
+    };
+    let text = std::fs::read_to_string(&path).expect("the library file");
+    let library = codec::decode(&text).expect("a library");
+    let service = Service::real(&Keys::load(), None);
+    let today = Date::today();
+    let list = |seasons: &[Season]| -> String {
+        let seasons = seasons.iter().map(|s| {
+            let date = s.released.map(|r| r.to_string()).unwrap_or_default();
+            let manual = if s.manual == Some(true) { "!" } else { "" };
+            format!("{}:{date}{manual}", s.season)
+        });
+        seasons.collect::<Vec<_>>().join(" ")
+    };
+    for entry in &library.entries {
+        let Some(id) = entry.source.as_deref().filter(|_| entry.uses_seasons()) else {
+            continue;
+        };
+        let Some(source) = service.source_of(id).filter(|s| s.is_configured()) else {
+            continue;
+        };
+        let anime = entry.media == MediaType::Anime;
+        let existing = entry.season_list();
+        if split::by_hand(existing) {
+            println!("{} | by hand, not asked", entry.id);
+            continue;
+        }
+        let regular = match source.seasons(id) {
+            Ok(Some(regular)) => regular,
+            other => {
+                println!("{} | no seasons: {other:?}", entry.id);
+                continue;
+            }
+        };
+        let found = split::in_split(source, entry, &regular, today);
+        let plain = !anime
+            && entry
+                .seasons_from
+                .as_deref()
+                .is_none_or(|from| source.is_own_split(Some(from)))
+            && matches!(&found, Ok(Some(in_split)) if in_split.own);
+        if plain {
+            continue;
+        }
+        println!(
+            "\n{} | {id} | tmdb {:?} | from {:?}",
+            entry.id, entry.tmdb, entry.seasons_from
+        );
+        println!("  has:      {}", list(existing));
+        println!("  own list: {}", list(&regular.seasons));
+        match &found {
+            Ok(Some(in_split)) => println!(
+                "  in split: {} (own: {}, writes {:?})",
+                list(&in_split.seasons),
+                in_split.own,
+                in_split.from
+            ),
+            other => println!("  in split: {other:?}"),
+        }
+        match source.season_splits(id, entry.tmdb.as_deref()) {
+            Ok(Some(splits)) => {
+                let splits = SeasonSplit::distinct(splits);
+                let auto = SeasonSplit::automatic(&splits).map(|s| s.id().to_owned());
+                let fits = SeasonSplit::fitting(&splits, existing, today).map(SeasonSplit::id);
+                println!("  automatic: {auto:?} | by shape: {fits:?}");
+                for s in &splits {
+                    println!(
+                        "    {:?}{}{} {:?} | {}",
+                        s.ids,
+                        if s.long { " long" } else { "" },
+                        if s.arcs { " arcs" } else { "" },
+                        s.shape(),
+                        list(&s.to_seasons())
+                    );
+                }
+            }
+            other => println!("  splits: {other:?}"),
+        }
+    }
+}

@@ -2,20 +2,27 @@
 //! are "anilist:21". The search carries everything the form needs for an
 //! anime movie; an anime series (AniList's TV, TV short, ONA and OVA
 //! formats) also gets its seasons with `details`, the same way a show
-//! does: the series' entries are walked back along AniList's prequel
-//! relations to the first one, and that one is looked for on TMDB by
-//! title and year. Found, TMDB's seasons and episodes are used, and the
-//! link is kept in `anime_links.json` so it is asked for once. With no
-//! TMDB match, the seasons are built from AniList's sequel chain, one per
-//! entry, and the episodes are "Episode N" with the air dates of AniList's
-//! airing schedule. AniList allows about 30 requests a minute.
+//! does.
 //!
-//! The later parts of a season still to come (`season_parts`; 2026-12-05,
-//! the phone's `seasonParts`) are read from the chain as the phone reads
-//! it, rule for rule, so both apps number a part alike: the chain walked
-//! by the phone's ranks and its date guard ([`AniList::pick`]), each
-//! season entry mapped by ARM (`arm`), and consecutive entries of one
-//! TVDB season folded into one season ([`AniList::season_groups`]).
+//! The seasons are the phone's, rule for rule (2026-12-05; its DESIGN.md
+//! section 10c), since both apps write them into `library.json`: the
+//! series' entries are walked back along AniList's prequel relations to
+//! the first one, then forward along the sequels, by the phone's ranks
+//! and its date guard ([`AniList::pick`]); every TV, TV short or ONA
+//! entry is a season, and ARM (`arm`) maps each to its TMDB show and its
+//! TVDB season, so consecutive entries of one TVDB season (a "Part 2")
+//! fold into one season ([`AniList::season_groups`]). That is the
+//! "anilist" split, the provider's own; "anilist:parts" is the entries
+//! one by one, and the TMDB show's season list and episode groups are the
+//! others (`split`). The later parts of a season still to come
+//! (`season_parts`) are numbered in the own split.
+//!
+//! The TMDB show is ARM's for the series' first entry, else that entry
+//! looked for on TMDB by title and year; the link is kept in
+//! `anime_links.json`. The episodes are still read from that show's own
+//! season list when there is one, else from the chain: "Episode N" with
+//! the air dates of AniList's airing schedule. AniList allows about 30
+//! requests a minute.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -25,6 +32,7 @@ use serde_json::{Value, json};
 
 use super::arm::{Arm, ArmRow};
 use super::http::{Http, int_at, objects_at, str_at};
+use super::split::{self, SeasonSpan, SeasonSplit};
 use super::store::JsonFile;
 use super::text::{language_of_country, pick_by_title_and_year, strip_html};
 use super::tmdb::Tmdb;
@@ -37,9 +45,14 @@ const API: &str = "https://graphql.anilist.co";
 const RETRY_AFTER: i64 = 14 * 86_400;
 /// How far a prequel or sequel chain is followed, each way.
 const MAX_HOPS: usize = 60;
-/// How old a walked chain may be for the daily check's coming parts: a
-/// window left open for days still learns of a part announced since.
-const PARTS_CHAIN_AGE: i64 = 12 * 3_600;
+/// How old a walked chain may be for the seasons and their coming parts:
+/// a window left open for days still learns of a season or a part
+/// announced since.
+const CHAIN_AGE: i64 = 12 * 3_600;
+/// How many episodes one season may hold before the chain is one long
+/// run, and how long an entry may air without a count before it is.
+const LONG_RUN: u32 = 100;
+const LONG_RUN_DAYS: i64 = 730;
 /// Episodes per airing-schedule page, and how many pages are read at most.
 const SCHEDULE_PAGE: usize = 50;
 const SCHEDULE_PAGES: usize = 10;
@@ -89,7 +102,9 @@ pub struct AniNode {
     pub duration: Option<u32>,
     pub prequels: Option<Vec<i64>>,
     pub sequels: Option<Vec<i64>>,
-    /// ARM's map of the entry: the TVDB show and the TVDB season it is.
+    /// ARM's map of the entry: the TMDB show, the TVDB show and the TVDB
+    /// season it is.
+    pub tmdb: Option<String>,
     pub tvdb: Option<i64>,
     pub tvdb_season: Option<i64>,
 }
@@ -283,6 +298,7 @@ impl AniList {
             duration: int_at(media, "duration").and_then(|d| u32::try_from(d).ok()),
             prequels,
             sequels,
+            tmdb: None,
             tvdb: None,
             tvdb_season: None,
         };
@@ -402,6 +418,7 @@ impl AniList {
                 if node.is_season_entry() && reachable {
                     match row(node.id) {
                         Ok(found) => {
+                            node.tmdb = found.tmdb;
                             node.tvdb = found.tvdb;
                             node.tvdb_season = found.tvdb_season;
                         }
@@ -513,27 +530,128 @@ impl AniList {
         parts
     }
 
-    /// The entries of a chain that are seasons: series, recaps left out.
+    /// The season entries one by one, parts not folded.
     pub fn season_entries(chain: &[AniNode]) -> Vec<&AniNode> {
-        chain
-            .iter()
-            .filter(|n| n.is_series() && !n.is_recap())
+        AniList::season_groups(chain)
+            .into_iter()
+            .flatten()
             .collect()
     }
 
-    /// One season per entry, dated by the entry's start.
+    /// One season per group, dated by its first part's start (the phone's
+    /// `chainSeasons`).
     pub fn chain_seasons(chain: &[AniNode]) -> Vec<Season> {
-        AniList::season_entries(chain)
-            .into_iter()
+        AniList::season_groups(chain)
+            .iter()
             .enumerate()
-            .map(|(i, node)| Season {
-                season: i as u32 + 1,
-                released: node.start,
-                status: None,
-                fresh: None,
-                manual: None,
+            .map(|(i, group)| season(i, group[0].start))
+            .collect()
+    }
+
+    /// The episodes of a group: the parts' counts added up as far as they
+    /// are known; `None` when the first part's is not.
+    fn group_episodes(group: &[&AniNode]) -> Option<u32> {
+        group[0].episodes?;
+        Some(group.iter().filter_map(|node| node.episodes).sum())
+    }
+
+    /// A long run: one season (one entry, or the parts of one) of more
+    /// than 100 episodes, or still airing with no count after two years
+    /// (One Piece). Streaming services show such an anime by story arc,
+    /// so its automatic split is TMDB's arcs (the phone's `isLongRun`).
+    pub fn is_long_run(groups: &[Vec<&AniNode>], today: Date) -> bool {
+        let [group] = groups else {
+            return false;
+        };
+        if let Some(episodes) = AniList::group_episodes(group) {
+            return episodes > LONG_RUN;
+        }
+        let airing = group.last().and_then(|n| n.status.as_deref()) == Some("RELEASING");
+        airing
+            && group[0]
+                .start
+                .is_some_and(|s| s.available_from().days_until(today) > LONG_RUN_DAYS)
+    }
+
+    /// The chain's seasons with their episode counts: the "anilist"
+    /// split, parts folded.
+    pub fn chain_spans(chain: &[AniNode]) -> Vec<SeasonSpan> {
+        AniList::season_groups(chain)
+            .iter()
+            .enumerate()
+            .map(|(i, group)| {
+                SeasonSpan::new(i as u32 + 1, AniList::group_episodes(group), group[0].start)
             })
             .collect()
+    }
+
+    /// Every season entry its own season: the "anilist:parts" split.
+    pub fn part_spans(chain: &[AniNode]) -> Vec<SeasonSpan> {
+        AniList::season_entries(chain)
+            .iter()
+            .enumerate()
+            .map(|(i, node)| SeasonSpan::new(i as u32 + 1, node.episodes, node.start))
+            .collect()
+    }
+
+    /// The chain's own split: its seasons with the parts folded, marked
+    /// long for a long run.
+    fn own_split(chain: &[AniNode], today: Date) -> SeasonSplit {
+        SeasonSplit {
+            long: AniList::is_long_run(&AniList::season_groups(chain), today),
+            ..SeasonSplit::new(split::ANILIST, AniList::chain_spans(chain))
+        }
+    }
+
+    /// The chain's split first, then its parts one by one when that
+    /// differs (the phone's `seasonSplits`, before TMDB's).
+    pub fn chain_splits(chain: &[AniNode], today: Date) -> Vec<SeasonSplit> {
+        let groups = AniList::season_groups(chain);
+        if groups.is_empty() {
+            return Vec::new();
+        }
+        let mut splits = vec![AniList::own_split(chain, today)];
+        if groups.iter().any(|g| g.len() > 1) {
+            splits.push(SeasonSplit::new(
+                split::ANILIST_PARTS,
+                AniList::part_spans(chain),
+            ));
+        }
+        splits
+    }
+
+    /// A title without a year a database tacks on to tell remakes apart:
+    /// "Hunter x Hunter (2011)" is "Hunter x Hunter" (the phone's
+    /// `withoutYear`).
+    pub fn without_year(title: &str) -> &str {
+        let trimmed = title.trim_end();
+        let Some(open) = trimmed.rfind('(') else {
+            return title;
+        };
+        let year = trimmed[open + 1..].strip_suffix(')');
+        if year.is_some_and(|y| y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit())) {
+            trimmed[..open].trim_end()
+        } else {
+            title
+        }
+    }
+
+    /// The TMDB show the series' other splits are read from: the entry's
+    /// own (`linked`, its `tmdb`), else ARM's for the series' first
+    /// entry, else the one the series matched; `None` without one, or
+    /// without TMDB set up (the phone's `_tmdbShow`).
+    fn tmdb_show(&self, id: i64, linked: Option<&str>) -> Reply<Option<String>> {
+        if !self.tmdb_ready() {
+            return Ok(None);
+        }
+        if let Some(linked) = linked {
+            return Ok(Some(linked.to_owned()));
+        }
+        let chain = self.chain_within(id, Some(CHAIN_AGE))?;
+        if let Some(show) = chain.first().and_then(|root| root.tmdb.clone()) {
+            return Ok(Some(show));
+        }
+        Ok(self.link(id)?.tmdb)
     }
 
     fn tmdb_ready(&self) -> bool {
@@ -587,9 +705,10 @@ impl AniList {
             .insert(id, link);
     }
 
-    /// The anime's kind and the TMDB show its chain was matched to, from
-    /// the store when it was answered before (a match for good, a miss for
-    /// two weeks), else from AniList and TMDB now. Nothing is stored when
+    /// The anime's kind and the TMDB show of its chain (ARM's for the
+    /// first entry, else that entry matched by title and year), from the
+    /// store when it was answered before (a match for good, a miss for
+    /// two weeks), else from AniList, ARM and TMDB now. Nothing is stored when
     /// TMDB gave no answer, so it is asked again.
     fn link(&self, id: i64) -> Reply<Link> {
         let now = Timestamp::now();
@@ -603,8 +722,9 @@ impl AniList {
         let chain = self.chain(id)?;
         let entry = chain.iter().find(|n| n.id == id).or(chain.first());
         let kind = AniList::kind_of(entry.and_then(|n| n.format.as_deref()));
-        let mut linked = None;
-        if kind == Some(EntryKind::Series)
+        let mut linked = chain.first().and_then(|root| root.tmdb.clone());
+        if linked.is_none()
+            && kind == Some(EntryKind::Series)
             && let (Some(tmdb), Some(root)) = (&self.tmdb, chain.first())
             && tmdb.is_configured()
         {
@@ -612,9 +732,12 @@ impl AniList {
                 .into_iter()
                 .flatten()
             {
-                if let Some(hit) =
-                    tmdb.match_title(title, MediaType::Shows, root.start.map(|r| r.year), None)?
-                {
+                if let Some(hit) = tmdb.match_title(
+                    AniList::without_year(title),
+                    MediaType::Shows,
+                    root.start.map(|r| r.year),
+                    None,
+                )? {
                     linked = Some(hit.source);
                     break;
                 }
@@ -651,6 +774,24 @@ impl AniList {
     }
 }
 
+/// The `i`th season of a chain, dated.
+fn season(i: usize, released: Option<Released>) -> Season {
+    Season {
+        season: i as u32 + 1,
+        released,
+        status: None,
+        fresh: None,
+        manual: None,
+    }
+}
+
+/// Whether AniList marks the chain's last entry canceled.
+fn canceled(chain: &[AniNode]) -> bool {
+    chain
+        .last()
+        .is_some_and(|n| n.status.as_deref() == Some("CANCELLED"))
+}
+
 impl Source for AniList {
     fn id(&self) -> &'static str {
         "anilist"
@@ -682,22 +823,26 @@ impl Source for AniList {
         )
     }
 
-    /// A series gets its seasons, as a show does from TMDB; a movie is
-    /// complete from the search.
+    /// A series gets its seasons, as a show does from TMDB, in the split
+    /// Libri picks on its own (the chain's, or its TMDB show's arcs for a
+    /// long run); a movie is complete from the search.
     fn details(&self, found: &Match) -> Reply<Match> {
         if found.kind != Some(EntryKind::Series) {
             return Ok(found.clone());
         }
+        let chain = self.chain_within(AniList::parse(&found.source)?, Some(CHAIN_AGE))?;
+        let own = AniList::own_split(&chain, Date::today());
+        let (seasons, from) = split::for_new_entry(&own, AniList::chain_seasons(&chain), || {
+            self.season_splits(&found.source, None)
+        });
         let mut full = found.clone();
-        full.seasons = self
-            .seasons(&found.source)?
-            .map(|s| s.seasons)
-            .unwrap_or_default();
+        full.seasons = seasons;
+        full.seasons_from = Some(from);
         Ok(full)
     }
 
-    /// A series' seasons: TMDB's when the series has a match there, else
-    /// one per entry of its AniList chain. A movie has none.
+    /// A series' seasons, one per season group of its AniList chain
+    /// ([`AniList::season_groups`]). A movie has none.
     fn seasons(&self, source: &str) -> Reply<Option<ShowSeasons>> {
         let id = AniList::parse(source)?;
         let link = self.link(id)?;
@@ -708,24 +853,69 @@ impl Source for AniList {
                 kind: link.kind,
             }));
         }
-        if let (Some(linked), Some(tmdb)) = (&link.tmdb, &self.tmdb)
-            && tmdb.is_configured()
-            && let Some(found) = tmdb.seasons(linked)?
-        {
-            return Ok(Some(ShowSeasons {
-                seasons: found.seasons,
-                canceled: found.canceled,
-                kind: link.kind,
-            }));
-        }
-        let chain = self.chain(id)?;
+        let chain = self.chain_within(id, Some(CHAIN_AGE))?;
         Ok(Some(ShowSeasons {
             seasons: AniList::chain_seasons(&chain),
-            canceled: chain
-                .last()
-                .is_some_and(|n| n.status.as_deref() == Some("CANCELLED")),
+            canceled: canceled(&chain),
             kind: link.kind,
         }))
+    }
+
+    /// The chain's split first (parts folded; marked long for a long
+    /// run), then its parts one by one when that differs, then the TMDB
+    /// show's season list and its episode groups; TMDB not answering
+    /// leaves AniList's alone. A movie has no splits.
+    fn season_splits(&self, source: &str, tmdb: Option<&str>) -> Reply<Option<Vec<SeasonSplit>>> {
+        let id = AniList::parse(source)?;
+        let chain = self.chain_within(id, Some(CHAIN_AGE))?;
+        let mut splits = AniList::chain_splits(&chain, Date::today());
+        if splits.is_empty() {
+            return Ok(Some(splits));
+        }
+        // The other splits are a bonus: the chain's stands.
+        if let (Ok(Some(show)), Some(provider)) = (self.tmdb_show(id, tmdb), &self.tmdb)
+            && let Ok(Some(found)) = provider.season_splits(&show, None)
+        {
+            splits.extend(found);
+        }
+        Ok(Some(splits))
+    }
+
+    /// "anilist": the chain's seasons; "anilist:parts": its entries one
+    /// by one; a TMDB split: that show's, through TMDB, with the kind
+    /// series. `None` when there is no TMDB show.
+    fn split_seasons(
+        &self,
+        source: &str,
+        from: &str,
+        tmdb: Option<&str>,
+    ) -> Reply<Option<ShowSeasons>> {
+        if from == split::ANILIST {
+            return self.seasons(source);
+        }
+        let id = AniList::parse(source)?;
+        if from == split::ANILIST_PARTS {
+            let chain = self.chain_within(id, Some(CHAIN_AGE))?;
+            let entries = AniList::season_entries(&chain);
+            return Ok(Some(ShowSeasons {
+                seasons: entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, node)| season(i, node.start))
+                    .collect(),
+                canceled: canceled(&chain),
+                kind: Some(EntryKind::Series),
+            }));
+        }
+        let (Some(show), Some(provider)) = (self.tmdb_show(id, tmdb)?, &self.tmdb) else {
+            return Ok(None);
+        };
+        Ok(provider
+            .split_seasons(&show, from, None)?
+            .map(|found| ShowSeasons {
+                kind: Some(EntryKind::Series),
+                ..found
+            }))
     }
 
     /// The TMDB show the anime's episodes come from, when it has one; else
@@ -738,45 +928,59 @@ impl Source for AniList {
         })
     }
 
+    /// The episodes of a season of the chain: those of its parts, one
+    /// after the other.
     fn season_episodes(&self, source: &str, season: u32) -> Reply<Option<Vec<Episode>>> {
         let chain = self.chain(AniList::parse(source)?)?;
-        let entries = AniList::season_entries(&chain);
-        let Some(node) = usize::try_from(season)
+        let groups = AniList::season_groups(&chain);
+        let Some(group) = usize::try_from(season)
             .ok()
             .filter(|s| *s >= 1)
-            .and_then(|s| entries.get(s - 1))
+            .and_then(|s| groups.get(s - 1))
         else {
             return Ok(Some(Vec::new()));
         };
-        let mut schedule: HashMap<u32, Date> = HashMap::new();
-        for page in 1..=SCHEDULE_PAGES {
-            let data = self.query(
-                SCHEDULE_QUERY,
-                json!({"id": node.id, "page": page, "perPage": SCHEDULE_PAGE}),
-            )?;
-            let airing = &data["Media"]["airingSchedule"];
-            for item in objects_at(airing, "nodes") {
-                if let (Some(episode), Some(at)) =
-                    (int_at(item, "episode"), int_at(item, "airingAt"))
-                    && let Ok(number) = u32::try_from(episode)
-                {
-                    schedule.insert(number, Date::from_days(at.div_euclid(86_400)));
+        let mut episodes = Vec::new();
+        for node in group {
+            let mut schedule: HashMap<u32, Date> = HashMap::new();
+            for page in 1..=SCHEDULE_PAGES {
+                let data = self.query(
+                    SCHEDULE_QUERY,
+                    json!({"id": node.id, "page": page, "perPage": SCHEDULE_PAGE}),
+                )?;
+                let airing = &data["Media"]["airingSchedule"];
+                for item in objects_at(airing, "nodes") {
+                    if let (Some(episode), Some(at)) =
+                        (int_at(item, "episode"), int_at(item, "airingAt"))
+                        && let Ok(number) = u32::try_from(episode)
+                    {
+                        schedule.insert(number, Date::from_days(at.div_euclid(86_400)));
+                    }
+                }
+                if airing["pageInfo"]["hasNextPage"] != Value::Bool(true) {
+                    break;
                 }
             }
-            if airing["pageInfo"]["hasNextPage"] != Value::Bool(true) {
-                break;
-            }
+            let before = episodes.len() as u32;
+            episodes.extend(
+                AniList::chain_episodes(node, &schedule)
+                    .into_iter()
+                    .map(|episode| Episode {
+                        number: before + episode.number,
+                        ..episode
+                    }),
+            );
         }
-        Ok(Some(AniList::chain_episodes(node, &schedule)))
+        Ok(Some(episodes))
     }
 
     fn season_parts(&self, source: &str, today: Date) -> Reply<Vec<ComingSeasonPart>> {
-        let chain = self.chain_within(AniList::parse(source)?, Some(PARTS_CHAIN_AGE))?;
+        let chain = self.chain_within(AniList::parse(source)?, Some(CHAIN_AGE))?;
         Ok(AniList::coming_parts(&chain, today))
     }
 
     fn is_own_split(&self, from: Option<&str>) -> bool {
-        matches!(from, None | Some("anilist"))
+        matches!(from, None | Some(split::ANILIST))
     }
 
     fn cover_url(&self, source: &str, _media: MediaType) -> Reply<Option<String>> {
@@ -937,10 +1141,12 @@ mod tests {
             }
             Ok(match id {
                 1..=5 => ArmRow {
+                    tmdb: Some("tmdb:tv:1429".into()),
                     tvdb: Some(267440),
                     tvdb_season: Some((id).min(3)),
                 },
                 11061 => ArmRow {
+                    tmdb: Some("tmdb:tv:46298".into()),
                     tvdb: Some(252322),
                     tvdb_season: None,
                 },
@@ -993,5 +1199,97 @@ mod tests {
             node.status = Some("NOT_YET_RELEASED".into());
         }
         assert!(AniList::coming_parts(&early, today).is_empty());
+    }
+
+    /// The phone's "parts fold by TVDB season, a sequel without a format
+    /// among them" and "the parts split: its own seasons": the seasons
+    /// both apps write for Attack on Titan, and its two AniList splits.
+    #[test]
+    fn the_seasons_fold_their_parts_as_on_the_phone() {
+        let today = Date::parse("2026-12-05").unwrap();
+        let chain = phone_chain(1, true);
+        let dates = |seasons: &[Season]| -> Vec<String> {
+            seasons
+                .iter()
+                .map(|s| format!("{} {}", s.season, s.released.unwrap()))
+                .collect()
+        };
+        assert_eq!(
+            dates(&AniList::chain_seasons(&chain)),
+            ["1 2013-04-07", "2 2017-04-01", "3 2018-07-23"]
+        );
+        assert_eq!(chain[3].tmdb.as_deref(), Some("tmdb:tv:1429"), "ARM's show");
+        let splits = AniList::chain_splits(&chain, today);
+        let ids: Vec<&str> = splits.iter().map(SeasonSplit::id).collect();
+        assert_eq!(ids, [split::ANILIST, split::ANILIST_PARTS]);
+        assert_eq!(splits[0].shape(), [25, 12, 22]);
+        assert!(!splits[0].long);
+        let parts: Vec<Option<u32>> = splits[1].seasons.iter().map(|s| s.episodes).collect();
+        assert_eq!(parts, [Some(25), Some(12), Some(12), Some(10), None]);
+        assert_eq!(splits[1].seasons[4].released, Released::parse("2027-01-10"));
+        // The folded chain and a TMDB list of three split alike: one row,
+        // AniList's id standing.
+        let tmdb = SeasonSplit::new(
+            split::TMDB_SEASONS,
+            vec![
+                SeasonSpan::new(1, Some(25), Released::parse("2013-04-07")),
+                SeasonSpan::new(2, Some(12), Released::parse("2017-04-01")),
+                SeasonSpan::new(3, Some(22), Released::parse("2018-07-23")),
+            ],
+        );
+        let mut all = splits.clone();
+        all.push(tmdb);
+        let distinct = SeasonSplit::distinct(all);
+        assert_eq!(distinct.len(), 2);
+        assert_eq!(distinct[0].ids, [split::ANILIST, split::TMDB_SEASONS]);
+        // Without ARM, the chain alone: nothing folds.
+        let bare = phone_chain(1, false);
+        assert_eq!(AniList::chain_seasons(&bare).len(), 5);
+        assert_eq!(AniList::chain_splits(&bare, today).len(), 1);
+    }
+
+    /// The phone's "a long run is marked so" and "isLongRun: over 100
+    /// episodes, or airing for years without a count".
+    #[test]
+    fn a_long_run_is_one_season_of_many_episodes_or_years_on_air() {
+        let today = Date::parse("2026-11-04").unwrap();
+        let chain = phone_chain(11061, true);
+        let splits = AniList::chain_splits(&chain, today);
+        assert!(splits[0].long);
+        assert_eq!(splits[0].count(), 1);
+        let node = |episodes: Option<u32>, status: &str, year: u16| AniNode {
+            status: Some(status.to_owned()),
+            start: Released::parse(&format!("{year}-10-02")),
+            episodes,
+            ..chain[0].clone()
+        };
+        let long = |nodes: &[AniNode]| {
+            let groups: Vec<Vec<&AniNode>> = nodes.iter().map(|n| vec![n]).collect();
+            AniList::is_long_run(&groups, today)
+        };
+        assert!(long(&[node(Some(148), "FINISHED", 2011)]));
+        assert!(!long(&[node(Some(64), "FINISHED", 2011)]));
+        assert!(long(&[node(None, "RELEASING", 1999)]));
+        assert!(!long(&[node(None, "RELEASING", 2026)]));
+        assert!(!long(&[
+            node(Some(148), "FINISHED", 2011),
+            node(Some(148), "FINISHED", 2011)
+        ]));
+        // The parts of one season count together.
+        let (a, b) = (
+            node(Some(60), "FINISHED", 2011),
+            node(Some(60), "FINISHED", 2012),
+        );
+        assert!(AniList::is_long_run(&[vec![&a, &b]], today));
+    }
+
+    #[test]
+    fn a_title_is_matched_without_the_year_a_database_tacks_on() {
+        assert_eq!(
+            AniList::without_year("Hunter x Hunter (2011)"),
+            "Hunter x Hunter"
+        );
+        assert_eq!(AniList::without_year("86 EIGHTY-SIX"), "86 EIGHTY-SIX");
+        assert_eq!(AniList::without_year("Monster (TV)"), "Monster (TV)");
     }
 }

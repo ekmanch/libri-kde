@@ -3,17 +3,26 @@
 //! overview and poster; the director or the show's creators, the genres,
 //! the cast, a show's seasons and a movie's collection (its series) come
 //! with `details`, fetched when a match is picked.
+//!
+//! A show's seasons can be split several ways (`split`; the phone's
+//! DESIGN.md section 10c): its own season list ("tmdb:seasons") and its
+//! episode groups (`tmdb:group:<id>`), which an anime's entry can be in
+//! too, through its TMDB show.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde_json::Value;
 
 use super::http::{self, Http, int_at, objects_at, str_at};
+use super::split::{self, SeasonSpan, SeasonSplit};
 use super::text::{collection_name, pick_by_title_and_year};
 use super::{
     CreatorMatch, Episode, Failure, FailureKind, FollowKind, Hits, Match, Reply, SeriesPart,
     SeriesParts, ShowSeasons, Source, is_recent_or_ahead,
 };
+use crate::clock::Timestamp;
 use crate::model::{Date, MediaType, Released, Season, Series};
 use crate::movie_dates::MovieDates;
 
@@ -28,9 +37,60 @@ const COVER_POSTER: &str = "w342";
 /// How many of the billed cast a match carries.
 const TOP_BILLED: usize = 3;
 
+/// The episode group types in the order their splits are offered after
+/// the show's own season list: Production, TV, Digital (a streaming
+/// service's seasons, named after it), then Story arc (one season per
+/// arc, the one Libri picks for a long run). Original air date, DVD and
+/// Absolute groups are left out (the phone's `_groupTypes`).
+const GROUP_TYPES: [i64; 4] = [6, 7, 4, 5];
+const ARCS_TYPE: i64 = 5;
+const DIGITAL_TYPE: i64 = 4;
+/// The streaming services a digital group can be named after, as the
+/// group's network or a word of its name. The first found stands.
+const SERVICES: [&str; 10] = [
+    "Netflix",
+    "Crunchyroll",
+    "Hulu",
+    "Funimation",
+    "Disney+",
+    "Prime Video",
+    "Apple TV",
+    "Max",
+    "HBO",
+    "BBC iPlayer",
+];
+/// How many episodes one season may hold before the show's own list is
+/// one long run.
+const LONG_RUN: u32 = 100;
+/// How long a show's episode groups serve once read: a window left open
+/// for days still learns of a season added to one.
+const GROUPS_AGE: i64 = 12 * 3_600;
+
+/// One season of an episode group: its name as the group gives it, its
+/// episode count and the date of its first episode.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupSeason {
+    pub name: Option<String>,
+    pub episodes: u32,
+    pub released: Option<Released>,
+}
+
+/// An episode group as TMDB has it: its type, the service it follows and
+/// its seasons in order, specials left out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EpisodeGroup {
+    pub kind: i64,
+    pub service: Option<String>,
+    pub seasons: Vec<GroupSeason>,
+}
+
 pub struct Tmdb {
     token: String,
     http: Http,
+    /// The groups' details and the shows' group lists as last read, each
+    /// with the second it was read.
+    groups: Mutex<HashMap<String, (Option<EpisodeGroup>, i64)>>,
+    group_lists: Mutex<HashMap<String, (Vec<String>, i64)>>,
 }
 
 impl Tmdb {
@@ -38,6 +98,8 @@ impl Tmdb {
         Tmdb {
             token: token.trim().to_owned(),
             http: Http::new(Duration::from_millis(50)),
+            groups: Mutex::new(HashMap::new()),
+            group_lists: Mutex::new(HashMap::new()),
         }
     }
 
@@ -189,6 +251,240 @@ impl Tmdb {
                 })
             })
             .collect()
+    }
+
+    /// A show's own seasons with their episode counts, specials left out:
+    /// the "tmdb:seasons" split, marked long for one season of more than
+    /// a hundred episodes (the phone's `seasonSpans`).
+    pub fn own_split(json: &Value) -> SeasonSplit {
+        let spans: Vec<SeasonSpan> = objects_at(json, "seasons")
+            .filter_map(|s| {
+                let number = int_at(s, "season_number").filter(|n| *n > 0)?;
+                Some(SeasonSpan::new(
+                    u32::try_from(number).ok()?,
+                    int_at(s, "episode_count").and_then(|n| u32::try_from(n).ok()),
+                    str_at(s, "air_date").and_then(Released::parse),
+                ))
+            })
+            .collect();
+        let long = matches!(spans.as_slice(), [only] if only.episodes.unwrap_or(0) > LONG_RUN);
+        SeasonSplit {
+            long,
+            ..SeasonSplit::new(split::TMDB_SEASONS, spans)
+        }
+    }
+
+    /// The ids of a show's episode groups from `/tv/{id}/episode_groups`,
+    /// those of [`GROUP_TYPES`] in that order.
+    pub fn group_ids_of(json: &Value) -> Vec<String> {
+        let rank = |kind: i64| GROUP_TYPES.iter().position(|t| *t == kind);
+        let mut groups: Vec<(usize, String)> = objects_at(json, "results")
+            .filter_map(|g| Some((rank(int_at(g, "type")?)?, str_at(g, "id")?.to_owned())))
+            .collect();
+        groups.sort_by_key(|(rank, _)| *rank);
+        groups.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// One episode group from `/tv/episode_group/{id}`: its groups in
+    /// order, those named as specials or extras and those without
+    /// episodes left out, each dated by its first episode.
+    pub fn parse_group(json: &Value) -> EpisodeGroup {
+        let order = |v: &Value| v["order"].as_f64().unwrap_or(0.0);
+        let mut groups: Vec<&Value> = objects_at(json, "groups")
+            .filter(|g| {
+                let name = str_at(g, "name").unwrap_or_default().to_lowercase();
+                !["special", "extra", "ova"].iter().any(|w| name.contains(w))
+            })
+            .collect();
+        groups.sort_by(|a, b| order(a).total_cmp(&order(b)));
+        let seasons = groups
+            .into_iter()
+            .filter_map(|g| {
+                let episodes: Vec<&Value> = objects_at(g, "episodes").collect();
+                if episodes.is_empty() {
+                    return None;
+                }
+                let mut first: Option<Released> = None;
+                for episode in &episodes {
+                    if let Some(aired) = str_at(episode, "air_date").and_then(Released::parse)
+                        && first.is_none_or(|f| aired.available_from() < f.available_from())
+                    {
+                        first = Some(aired);
+                    }
+                }
+                Some(GroupSeason {
+                    name: str_at(g, "name").map(str::to_owned),
+                    episodes: episodes.len() as u32,
+                    released: first,
+                })
+            })
+            .collect();
+        let kind = int_at(json, "type").unwrap_or(0);
+        let service = (kind == DIGITAL_TYPE)
+            .then(|| Tmdb::service_of(str_at(&json["network"], "name"), str_at(json, "name")))
+            .flatten();
+        EpisodeGroup {
+            kind,
+            service,
+            seasons,
+        }
+    }
+
+    /// The service a digital group follows: its network, else the first
+    /// of [`SERVICES`] in its name.
+    fn service_of(network: Option<&str>, name: Option<&str>) -> Option<String> {
+        SERVICES.iter().find_map(|service| {
+            [network, name]
+                .into_iter()
+                .flatten()
+                .any(|text| text.to_lowercase().contains(&service.to_lowercase()))
+                .then(|| (*service).to_owned())
+        })
+    }
+
+    /// A season's name as the group names it, worth showing: an arc's
+    /// without a trailing "Arc" ("Hunter Exam Arc" reads "Hunter Exam"),
+    /// a service's without an episode range ("East Blue (1-61)" reads
+    /// "East Blue"); `None` for a bare "Season 3", "Temporada 3" or
+    /// "S03", which the rows say themselves (the phone's `_seasonName`).
+    pub fn season_name(name: Option<&str>) -> Option<String> {
+        let mut short = name?.trim();
+        // A trailing "(…)" with a digit in it.
+        if let Some(inner) = short.strip_suffix(')') {
+            let from = inner.rfind(')').map_or(0, |i| i + 1);
+            if let Some(open) = inner[from..].find('(').map(|i| from + i)
+                && inner[open..].bytes().any(|b| b.is_ascii_digit())
+            {
+                short = inner[..open].trim_end();
+            }
+        }
+        let lower = short.to_lowercase();
+        if lower.len() == short.len()
+            && let Some(head) = lower.strip_suffix("arc")
+            && head.ends_with(char::is_whitespace)
+        {
+            short = short[..head.len()].trim_end();
+        }
+        let short = short.trim();
+        if short.is_empty() {
+            return None;
+        }
+        let lower = short.to_lowercase();
+        let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        let bare = [
+            "season",
+            "temporada",
+            "staffel",
+            "saison",
+            "stagione",
+            "cour",
+            "part",
+            "s",
+            "",
+        ]
+        .iter()
+        .any(|word| {
+            lower
+                .strip_prefix(word)
+                .is_some_and(|rest| digits(rest.trim_start()))
+        });
+        (!bare).then(|| short.to_owned())
+    }
+
+    /// The split an episode group gives: one season per group, numbered
+    /// from 1, with its episode count and the date of its first episode;
+    /// a story-arc group's seasons carry the arc names, a service's its
+    /// season names, and the service.
+    pub fn group_split(group_id: &str, group: &EpisodeGroup) -> SeasonSplit {
+        let arcs = group.kind == ARCS_TYPE;
+        let named = arcs || group.service.is_some();
+        SeasonSplit {
+            arcs,
+            service: group.service.clone(),
+            ..SeasonSplit::new(
+                &format!("{}{group_id}", split::TMDB_GROUP_PREFIX),
+                group
+                    .seasons
+                    .iter()
+                    .enumerate()
+                    .map(|(i, season)| SeasonSpan {
+                        name: named
+                            .then(|| Tmdb::season_name(season.name.as_deref()))
+                            .flatten(),
+                        ..SeasonSpan::new(i as u32 + 1, Some(season.episodes), season.released)
+                    })
+                    .collect(),
+            )
+        }
+    }
+
+    /// The ids of the show's episode groups, in the order their splits
+    /// are offered; none when it has none (a 404 too).
+    fn group_ids(&self, id: &str) -> Reply<Vec<String>> {
+        let now = Timestamp::now().0;
+        let read = |lists: &Mutex<HashMap<String, (Vec<String>, i64)>>| {
+            let lists = lists.lock().unwrap_or_else(|e| e.into_inner());
+            lists
+                .get(id)
+                .filter(|(_, at)| now - at < GROUPS_AGE)
+                .map(|(ids, _)| ids.clone())
+        };
+        if let Some(ids) = read(&self.group_lists) {
+            return Ok(ids);
+        }
+        let ids = match self.get(&format!("tv/{id}/episode_groups"), &[]) {
+            Ok(json) => Tmdb::group_ids_of(&json),
+            Err(failure) if failure.status == Some(404) => Vec::new(),
+            Err(failure) => return Err(failure),
+        };
+        let mut lists = self.group_lists.lock().unwrap_or_else(|e| e.into_inner());
+        lists.insert(id.to_owned(), (ids.clone(), now));
+        Ok(ids)
+    }
+
+    /// One episode group; `None` when TMDB no longer has it.
+    fn group(&self, group_id: &str) -> Reply<Option<EpisodeGroup>> {
+        let now = Timestamp::now().0;
+        {
+            let groups = self.groups.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((group, at)) = groups.get(group_id)
+                && now - at < GROUPS_AGE
+            {
+                return Ok(group.clone());
+            }
+        }
+        let group = match self.get(&format!("tv/episode_group/{group_id}"), &[]) {
+            Ok(json) => Some(Tmdb::parse_group(&json)),
+            Err(failure) if failure.status == Some(404) => None,
+            Err(failure) => return Err(failure),
+        };
+        let mut groups = self.groups.lock().unwrap_or_else(|e| e.into_inner());
+        groups.insert(group_id.to_owned(), (group.clone(), now));
+        Ok(group)
+    }
+
+    /// The show `source` is, or an anime's `tmdb` show; `None` for
+    /// neither.
+    fn show_of<'s>(source: &'s str, tmdb: Option<&'s str>) -> Option<&'s str> {
+        if source.starts_with("tmdb:tv:") {
+            Some(source)
+        } else {
+            tmdb.filter(|show| show.starts_with("tmdb:tv:"))
+        }
+    }
+
+    /// The show's own split, then one per episode group of the
+    /// [`GROUP_TYPES`], in that order: `own` is read already.
+    fn splits_with(&self, id: &str, own: SeasonSplit) -> Reply<Vec<SeasonSplit>> {
+        let mut splits = vec![own];
+        for group_id in self.group_ids(id)? {
+            if let Some(group) = self.group(&group_id)?
+                && !group.seasons.is_empty()
+            {
+                splits.push(Tmdb::group_split(&group_id, &group));
+            }
+        }
+        Ok(splits)
     }
 
     /// A movie's dates by kind from its `release_dates` answer, over
@@ -399,11 +695,18 @@ impl Source for Tmdb {
             .filter_map(|g| str_at(g, "name"))
             .map(str::to_owned)
             .collect();
-        full.seasons = if tv {
-            Tmdb::seasons_of(&json)
+        // A show's seasons, in the split Libri picks on its own: its own
+        // list, or its story arcs when that list is one long run.
+        if tv {
+            let (seasons, from) =
+                split::for_new_entry(&Tmdb::own_split(&json), Tmdb::seasons_of(&json), || {
+                    self.splits_with(id, Tmdb::own_split(&json)).map(Some)
+                });
+            full.seasons = seasons;
+            full.seasons_from = Some(from);
         } else {
-            Vec::new()
-        };
+            full.seasons = Vec::new();
+        }
         full.series = series;
         if let Some(language) = str_at(&json, "original_language") {
             full.language = Some(language.to_owned());
@@ -430,6 +733,47 @@ impl Source for Tmdb {
             canceled: str_at(&json, "status") == Some("Canceled"),
             kind: None,
         }))
+    }
+
+    /// The show's own season list, then every episode group of the
+    /// [`GROUP_TYPES`] in that order: the list is one request and each
+    /// group one more. An anime's `tmdb` show stands in for a source that
+    /// is not a show.
+    fn season_splits(&self, source: &str, tmdb: Option<&str>) -> Reply<Option<Vec<SeasonSplit>>> {
+        let Some(show) = Tmdb::show_of(source, tmdb) else {
+            return Ok(None);
+        };
+        let (_, id) = Tmdb::parse(show)?;
+        let json = self.get(&format!("tv/{id}"), &[])?;
+        self.splits_with(id, Tmdb::own_split(&json)).map(Some)
+    }
+
+    /// "tmdb:seasons": the show's own list; `tmdb:group:<id>`: that
+    /// group's seasons, dated by their first episodes.
+    fn split_seasons(
+        &self,
+        source: &str,
+        from: &str,
+        tmdb: Option<&str>,
+    ) -> Reply<Option<ShowSeasons>> {
+        let Some(show) = Tmdb::show_of(source, tmdb) else {
+            return Ok(None);
+        };
+        if from == split::TMDB_SEASONS {
+            return self.seasons(show);
+        }
+        let Some(group_id) = from.strip_prefix(split::TMDB_GROUP_PREFIX) else {
+            return Ok(None);
+        };
+        Ok(self.group(group_id)?.map(|group| ShowSeasons {
+            seasons: Tmdb::group_split(group_id, &group).to_seasons(),
+            canceled: false,
+            kind: None,
+        }))
+    }
+
+    fn is_own_split(&self, from: Option<&str>) -> bool {
+        matches!(from, None | Some(split::TMDB_SEASONS))
     }
 
     /// `/tv/{id}/season/{n}`. A season TMDB does not know (404) has no
@@ -608,6 +952,7 @@ impl Tmdb {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_search_hit_becomes_a_match_with_its_posters() {
@@ -720,6 +1065,141 @@ mod tests {
         assert_eq!(
             tmdb.search("x", MediaType::Movies, 5).unwrap_err().kind,
             FailureKind::NotConfigured
+        );
+    }
+
+    /// The phone's fixture (`tmdb_source_test.dart`, "splits"): one plain
+    /// season of 38; a story-arc group of two, a "Seasons" group (type 7)
+    /// that splits it in two with a specials group, its groups out of
+    /// order, an absolute order of one (left out), and a Netflix group
+    /// (type 4) with named seasons.
+    fn phone_group(id: &str) -> Value {
+        let episode = |order: u32, aired: &str| json!({"order": order, "air_date": aired});
+        match id {
+            "nf" => {
+                json!({"type": 4, "name": "Streaming", "network": {"name": "Netflix"}, "groups": [
+                {"name": "Journey (1-2)", "order": 0,
+                 "episodes": [episode(0, "2023-09-29"), episode(1, "2023-10-06")]},
+                {"name": "Season 2", "order": 1, "episodes": [episode(0, "2024-01-05")]}]})
+            }
+            "tv" => json!({"type": 7, "groups": [
+                {"name": "Season 2", "order": 2,
+                 "episodes": [episode(1, "2026-01-23"), episode(0, "2026-01-16")]},
+                {"name": "Specials", "order": 0, "episodes": [episode(0, "2023-10-01")]},
+                {"name": "Season 1", "order": 1, "episodes": [episode(0, "2023-09-29")]}]}),
+            "arcs" => json!({"type": 5, "groups": [
+                {"name": "Journey Arc", "order": 0,
+                 "episodes": [episode(0, "2023-09-29"), episode(1, "2023-10-06")]},
+                {"name": "Exam Arc", "order": 1, "episodes": [episode(0, "2024-01-05")]}]}),
+            _ => json!({"type": 2, "groups": [
+                {"name": "All", "order": 0, "episodes": [episode(0, "2023-09-29")]}]}),
+        }
+    }
+
+    #[test]
+    fn the_season_list_then_the_groups_by_type_arcs_and_a_service_named() {
+        let show = json!({"status": "Returning Series", "seasons": [
+            {"season_number": 0, "air_date": "2023-10-01", "episode_count": 4},
+            {"season_number": 1, "air_date": "2023-09-29", "episode_count": 38}]});
+        let own = Tmdb::own_split(&show);
+        assert_eq!(own.id(), split::TMDB_SEASONS);
+        assert!(!own.long);
+        assert_eq!(
+            own.seasons,
+            [SeasonSpan::new(1, Some(38), Released::parse("2023-09-29"))]
+        );
+        // Absolute orders are left out, and the types come in the
+        // phone's order: TV, Digital, Story arc.
+        let list = json!({"results": [
+            {"id": "arcs", "name": "Story Arcs", "type": 5, "group_count": 2},
+            {"id": "abs", "name": "Absolute", "type": 2, "group_count": 1},
+            {"id": "tv", "name": "Seasons", "type": 7, "group_count": 3},
+            {"id": "nf", "name": "Streaming", "type": 4, "group_count": 2}]});
+        let ids = Tmdb::group_ids_of(&list);
+        assert_eq!(ids, ["tv", "nf", "arcs"]);
+        let splits: Vec<SeasonSplit> = ids
+            .iter()
+            .map(|id| Tmdb::group_split(id, &Tmdb::parse_group(&phone_group(id))))
+            .collect();
+        // Numbered from 1 in the group's order, specials left out, dated
+        // by the first episode, unnamed.
+        assert_eq!(splits[0].id(), "tmdb:group:tv");
+        assert!(!splits[0].arcs);
+        assert_eq!(
+            splits[0].seasons,
+            [
+                SeasonSpan::new(1, Some(1), Released::parse("2023-09-29")),
+                SeasonSpan::new(2, Some(2), Released::parse("2026-01-16")),
+            ]
+        );
+        assert_eq!(
+            splits[0].to_seasons()[1].released,
+            Released::parse("2026-01-16")
+        );
+        // The Netflix group: its service, its names cleaned, a bare one
+        // dropped.
+        let names = |s: &SeasonSplit| -> Vec<Option<String>> {
+            s.seasons.iter().map(|s| s.name.clone()).collect()
+        };
+        assert_eq!(splits[1].service.as_deref(), Some("Netflix"));
+        assert!(!splits[1].arcs);
+        assert_eq!(names(&splits[1]), [Some("Journey".to_owned()), None]);
+        assert!(splits[2].arcs);
+        assert_eq!(splits[2].service, None);
+        assert_eq!(
+            names(&splits[2]),
+            [Some("Journey".to_owned()), Some("Exam".to_owned())]
+        );
+        // One season of more than a hundred episodes is a long run.
+        let long = json!({"seasons": [{"season_number": 1, "episode_count": 148}]});
+        assert!(Tmdb::own_split(&long).long);
+    }
+
+    #[test]
+    fn a_groups_season_names_are_cleaned_as_on_the_phone() {
+        let name = |text: &str| Tmdb::season_name(Some(text));
+        assert_eq!(name("Hunter Exam Arc").as_deref(), Some("Hunter Exam"));
+        assert_eq!(name("East Blue (1-61)").as_deref(), Some("East Blue"));
+        assert_eq!(
+            name("Monarch (Part One)").as_deref(),
+            Some("Monarch (Part One)")
+        );
+        for bare in [
+            "Season 3",
+            "Temporada 3",
+            "S03",
+            "Cour 2",
+            "12",
+            " ",
+            "Part 2 (13-24)",
+        ] {
+            assert_eq!(name(bare), None, "{bare}");
+        }
+        assert_eq!(Tmdb::season_name(None), None);
+        assert_eq!(
+            Tmdb::service_of(None, Some("Crunchyroll on Prime Video")).as_deref(),
+            Some("Crunchyroll"),
+            "the first of the services in the phone's order"
+        );
+    }
+
+    #[test]
+    fn the_own_split_is_the_season_list_and_a_group_is_not() {
+        let tmdb = Tmdb::new("");
+        assert!(tmdb.is_own_split(None));
+        assert!(tmdb.is_own_split(Some(split::TMDB_SEASONS)));
+        assert!(!tmdb.is_own_split(Some("tmdb:group:tv")));
+        assert_eq!(Tmdb::show_of("tmdb:tv:7", None), Some("tmdb:tv:7"));
+        assert_eq!(
+            Tmdb::show_of("anilist:1", Some("tmdb:tv:7")),
+            Some("tmdb:tv:7")
+        );
+        assert_eq!(Tmdb::show_of("anilist:1", None), None);
+        // Another source's split means nothing here.
+        assert_eq!(
+            tmdb.split_seasons("tmdb:tv:7", split::ANILIST, None)
+                .unwrap(),
+            None
         );
     }
 }

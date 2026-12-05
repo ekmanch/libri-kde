@@ -17,6 +17,7 @@ pub mod http;
 mod igdb;
 mod iso;
 mod keys;
+pub mod split;
 pub mod store;
 pub mod text;
 mod tmdb;
@@ -138,8 +139,13 @@ pub struct Match {
     pub cast: Vec<String>,
     /// Tag names the lookup suggests (genres, themes), as it spells them.
     pub tags: Vec<String>,
-    /// A show's seasons with their dates, specials left out.
+    /// A show's seasons with their dates, specials left out: for a
+    /// match with its details, in the split Libri picks on its own
+    /// ([`split::for_new_entry`]).
     pub seasons: Vec<Season>,
+    /// That split's id, written as the entry's `seasons_from` with the
+    /// seasons; `None` from the search alone, or a source without splits.
+    pub seasons_from: Option<String>,
     pub pages: Option<u32>,
     /// An anime's kind (series or movie), or a music match's (album or
     /// song).
@@ -191,6 +197,7 @@ impl Match {
             cast: Vec::new(),
             tags: Vec::new(),
             seasons: Vec::new(),
+            seasons_from: None,
             pages: None,
             kind: None,
             series: None,
@@ -635,9 +642,38 @@ pub trait Source: Send + Sync {
         Ok(found.clone())
     }
 
-    /// The seasons of the show with `source`. `None` from a source without
+    /// The seasons of the show with `source` as the provider's own list
+    /// splits them (TMDB's season list, AniList's sequel chain with its
+    /// parts folded), for the daily check. `None` from a source without
     /// shows.
     fn seasons(&self, _source: &str) -> Reply<Option<ShowSeasons>> {
+        Ok(None)
+    }
+
+    /// Every way the sources split the show with `source` into seasons
+    /// (the phone's `seasonSplits`), the provider's own list first, then
+    /// the TMDB show's list and its episode groups, one entry per source,
+    /// alike ones not yet folded ([`split::SeasonSplit::distinct`]).
+    /// `tmdb` is an anime's TMDB show as the entry has it. `None` from a
+    /// source without shows.
+    fn season_splits(
+        &self,
+        _source: &str,
+        _tmdb: Option<&str>,
+    ) -> Reply<Option<Vec<split::SeasonSplit>>> {
+        Ok(None)
+    }
+
+    /// The seasons of the show with `source` in the split `from` (an
+    /// entry's `seasons_from`), for the daily check, which reads within
+    /// the chosen split and never re-splits. `None` when the provider has
+    /// no such split now (a group removed on TMDB): nothing learned.
+    fn split_seasons(
+        &self,
+        _source: &str,
+        _from: &str,
+        _tmdb: Option<&str>,
+    ) -> Reply<Option<ShowSeasons>> {
         Ok(None)
     }
 
@@ -665,10 +701,10 @@ pub trait Source: Send + Sync {
     }
 
     /// Whether `from` (an entry's `seasons_from`) names this source's own
-    /// split of a series into seasons, the only one its parts are
-    /// numbered in.
-    fn is_own_split(&self, _from: Option<&str>) -> bool {
-        false
+    /// season list, or is `None`: the only split the later parts of a
+    /// season are numbered in.
+    fn is_own_split(&self, from: Option<&str>) -> bool {
+        from.is_none()
     }
 
     fn series_parts(&self, _source: &str, _name: Option<&str>) -> Reply<Option<SeriesParts>> {

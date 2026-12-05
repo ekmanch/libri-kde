@@ -1,0 +1,1058 @@
+//! The ways the sources split a show or an anime series into seasons,
+//! and which of them an entry's seasons are in (the phone's
+//! `season_split.dart` and the `_inSplit` of its `season_check.dart`; its
+//! DESIGN.md section 10c). Both apps write the same `seasons` into
+//! `library.json`, so both must read a show in the same split: the one
+//! its `seasons_from` names ("anilist", AniList's sequel chain with its
+//! parts folded; "anilist:parts", the chain's entries one by one;
+//! "tmdb:seasons", the TMDB show's season list; `tmdb:group:<id>`, one of
+//! its episode groups), else the one its seasons' shape fits, and for a
+//! show with no seasons yet the split Libri picks on its own
+//! ([`SeasonSplit::automatic`]). Nothing here re-splits: the daily check
+//! and a lookup read within the split found.
+//!
+//! The splits are never in `library.json`; only the chosen one's first id
+//! is, as `seasons_from`.
+
+use super::{Reply, ShowSeasons, Source};
+use crate::model::{Date, Entry, MediaType, Released, Season};
+
+/// AniList's chain with its parts folded, and a TMDB show's own season
+/// list: the regular lists, as against the user-made episode groups.
+pub const ANILIST: &str = "anilist";
+/// The chain's entries one by one.
+pub const ANILIST_PARTS: &str = "anilist:parts";
+pub const TMDB_SEASONS: &str = "tmdb:seasons";
+pub const TMDB_GROUP_PREFIX: &str = "tmdb:group:";
+
+/// The split a lookup's own seasons are in: AniList's chain for an anime
+/// from AniList, the season list of a TMDB show (the phone's
+/// `regularSplitOf`).
+pub fn regular_split_of(source: &str) -> Option<&'static str> {
+    if source.starts_with("anilist:") {
+        Some(ANILIST)
+    } else if source.starts_with("tmdb:tv:") {
+        Some(TMDB_SEASONS)
+    } else {
+        None
+    }
+}
+
+/// One season as a lookup splits a show: its number, its name when the
+/// split names its seasons (a story arc, "Hunter Exam"), how many
+/// episodes it has (`None` when the lookup does not say yet) and its
+/// date.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeasonSpan {
+    pub season: u32,
+    pub name: Option<String>,
+    pub episodes: Option<u32>,
+    pub released: Option<Released>,
+}
+
+impl SeasonSpan {
+    pub fn new(season: u32, episodes: Option<u32>, released: Option<Released>) -> SeasonSpan {
+        SeasonSpan {
+            season,
+            name: None,
+            episodes,
+            released,
+        }
+    }
+}
+
+/// One way the sources split a show into seasons.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeasonSplit {
+    /// Where the split comes from, the first being the id written as
+    /// `seasons_from`. Several when sources split alike
+    /// ([`SeasonSplit::distinct`]).
+    pub ids: Vec<String>,
+    /// One season per story arc (a TMDB story-arc group): the split Libri
+    /// picks for a long run.
+    pub arcs: bool,
+    /// The streaming service whose seasons a TMDB group follows.
+    pub service: Option<String>,
+    /// A regular list that is one long run: one season of more than 100
+    /// episodes, or airing with no count for years (Hunter x Hunter, One
+    /// Piece).
+    pub long: bool,
+    /// In season number order.
+    pub seasons: Vec<SeasonSpan>,
+}
+
+impl SeasonSplit {
+    pub fn new(id: &str, seasons: Vec<SeasonSpan>) -> SeasonSplit {
+        SeasonSplit {
+            ids: vec![id.to_owned()],
+            arcs: false,
+            service: None,
+            long: false,
+            seasons,
+        }
+    }
+
+    pub fn is_regular(id: &str) -> bool {
+        id == ANILIST || id == TMDB_SEASONS
+    }
+
+    /// The id written as `seasons_from`.
+    pub fn id(&self) -> &str {
+        self.ids.first().map_or("", String::as_str)
+    }
+
+    pub fn has(&self, from: &str) -> bool {
+        self.ids.iter().any(|id| id == from)
+    }
+
+    pub fn count(&self) -> usize {
+        self.seasons.len()
+    }
+
+    /// The episode counts of the seasons whose count is known, in order:
+    /// what tells one split from another. A season announced with no
+    /// count yet is left out, so AniList's chain with a sequel coming and
+    /// a TMDB group without it are the same split.
+    pub fn shape(&self) -> Vec<u32> {
+        self.seasons
+            .iter()
+            .filter_map(|s| s.episodes.filter(|n| *n > 0))
+            .collect()
+    }
+
+    /// Whether `other` splits the show as this does.
+    pub fn same_as(&self, other: &SeasonSplit) -> bool {
+        let shape = self.shape();
+        shape == other.shape() && (!shape.is_empty() || self.count() == other.count())
+    }
+
+    /// Whether the seasons have names worth showing: an arcs split's, or
+    /// a service's when it names them.
+    pub fn named(&self) -> bool {
+        self.arcs || self.seasons.iter().any(|s| s.name.is_some())
+    }
+
+    /// The seasons as an entry gets them: numbered and dated, no status.
+    pub fn to_seasons(&self) -> Vec<Season> {
+        self.seasons
+            .iter()
+            .map(|s| season(s.season, s.released))
+            .collect()
+    }
+
+    /// `splits`, those that split alike folded into one, in the order
+    /// given: the first of them stands and takes the others' ids, the
+    /// arc names of an arcs split among them, a service among them, and
+    /// the long mark.
+    pub fn distinct(splits: Vec<SeasonSplit>) -> Vec<SeasonSplit> {
+        let mut out: Vec<SeasonSplit> = Vec::new();
+        for split in splits {
+            let Some(kept) = out.iter_mut().find(|o| o.same_as(&split)) else {
+                out.push(split);
+                continue;
+            };
+            if !kept.named() && split.named() {
+                for (j, s) in kept.seasons.iter_mut().enumerate() {
+                    if let Some(name) = split.seasons.get(j).and_then(|o| o.name.clone()) {
+                        s.name = Some(name);
+                    }
+                }
+            }
+            for id in split.ids {
+                if !kept.ids.contains(&id) {
+                    kept.ids.push(id);
+                }
+            }
+            kept.arcs = kept.arcs || split.arcs;
+            kept.service = kept.service.take().or(split.service);
+            kept.long = kept.long || split.long;
+        }
+        out
+    }
+
+    /// The split Libri picks on its own (the phone's `automatic`; owner's
+    /// decision, 2026-11-04): the regular list, AniList's chain with its
+    /// parts folded for an anime, else the TMDB show's own seasons;
+    /// except for a long run, which takes one season per arc when the
+    /// sources have one, the coarsest of several. The first of `splits`
+    /// when there is no regular list.
+    pub fn automatic(splits: &[SeasonSplit]) -> Option<&SeasonSplit> {
+        let regular = SeasonSplit::regular_of(splits);
+        if regular.is_some_and(|r| r.long) {
+            let mut arcs: Option<&SeasonSplit> = None;
+            for s in splits {
+                if s.arcs && arcs.is_none_or(|a| s.count() < a.count()) {
+                    arcs = Some(s);
+                }
+            }
+            if arcs.is_some() {
+                return arcs;
+            }
+        }
+        regular.or(splits.first())
+    }
+
+    /// The regular list among `splits`: AniList's chain, else the TMDB
+    /// show's own seasons.
+    pub fn regular_of(splits: &[SeasonSplit]) -> Option<&SeasonSplit> {
+        [ANILIST, TMDB_SEASONS]
+            .into_iter()
+            .find_map(|id| splits.iter().find(|s| s.has(id)))
+    }
+
+    /// Whether an entry's `seasons` can be this split's: every season out
+    /// that is not set by hand is numbered in it and dated as it dates
+    /// it, as far as both dates go (a season dated "1990" agrees with
+    /// "1990-04-08"). A season not out yet is not held against it, and a
+    /// season of the split beyond them is one the source added since.
+    pub fn fits(&self, seasons: &[Season], today: Date) -> bool {
+        seasons.iter().all(|s| {
+            if s.manual == Some(true) || !s.is_released_on(today) {
+                return true;
+            }
+            self.seasons
+                .iter()
+                .rev()
+                .find(|span| span.season == s.season)
+                .is_some_and(|span| agree(s.released, span.released))
+        })
+    }
+
+    /// How many seasons this split has beyond `seasons`' highest.
+    pub fn beyond(&self, seasons: &[Season]) -> usize {
+        let highest = seasons.last().map_or(0, |s| s.season);
+        self.seasons.iter().filter(|s| s.season > highest).count()
+    }
+
+    /// Of `splits`, the one an entry's `seasons` are in, told by their
+    /// shape (an entry from before `seasons_from`): the one that fits
+    /// with the fewest seasons beyond them, the first of equals.
+    pub fn fitting<'a>(
+        splits: &'a [SeasonSplit],
+        seasons: &[Season],
+        today: Date,
+    ) -> Option<&'a SeasonSplit> {
+        let mut best: Option<&SeasonSplit> = None;
+        for s in splits {
+            if s.fits(seasons, today) && best.is_none_or(|b| s.beyond(seasons) < b.beyond(seasons))
+            {
+                best = Some(s);
+            }
+        }
+        best
+    }
+}
+
+fn season(number: u32, released: Option<Released>) -> Season {
+    Season {
+        season: number,
+        released,
+        status: None,
+        fresh: None,
+        manual: None,
+    }
+}
+
+/// Whether two dates agree as far as both go; an unknown date agrees
+/// with any.
+fn agree(a: Option<Released>, b: Option<Released>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else {
+        return true;
+    };
+    if a.year != b.year {
+        return false;
+    }
+    if let (Some(x), Some(y)) = (a.month, b.month)
+        && x != y
+    {
+        return false;
+    }
+    match (a.day, b.day) {
+        (Some(x), Some(y)) => x == y,
+        _ => true,
+    }
+}
+
+/// The seasons of a lookup's list that belong in the library: every
+/// numbered season with a date, in number order, without status or marks
+/// (the phone's `Season.listable`).
+pub fn listable(fetched: &[Season]) -> Vec<Season> {
+    let mut seasons: Vec<Season> = fetched
+        .iter()
+        .filter(|s| s.season > 0 && s.released.is_some())
+        .map(|s| season(s.season, s.released))
+        .collect();
+    seasons.sort_by_key(|s| s.season);
+    seasons
+}
+
+/// Whether every season of an entry is set by hand: no source touches
+/// them (the phone's `seasonsByHand`).
+pub fn by_hand(seasons: &[Season]) -> bool {
+    !seasons.is_empty() && seasons.iter().all(|s| s.manual == Some(true))
+}
+
+/// A show's seasons as the split they are in has them now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InSplit {
+    pub seasons: Vec<Season>,
+    /// The split's id to write with a show's first seasons; `None` when
+    /// the show has seasons already (its `seasons_from` stays as it is).
+    pub from: Option<String>,
+    /// Whether the split is the provider's own list, the only one the
+    /// later parts of a season are numbered in.
+    pub own: bool,
+}
+
+/// The seasons of `show` as the split its seasons are in has them now
+/// (the phone's `_inSplit`, rule for rule). `regular` is the provider's
+/// own list, read already.
+///
+/// - `seasons_from` names the split: that split's seasons, or `None`
+///   when the provider no longer has it (nothing learned).
+/// - No seasons yet: the split Libri picks on its own among every split
+///   the sources offer, its id to be written with the seasons; the
+///   provider's own list when there are none.
+/// - Seasons from before splits: the provider's own list when it fits
+///   them; for an anime that fits with seasons beyond them, the other
+///   regular list (the TMDB show's) is asked for first, in case it fits
+///   exactly (adding AniList's seasons would re-split them by stealth);
+///   when the own list does not fit at all, the split among every one
+///   the sources offer that fits best, else `None` and the show is left
+///   alone.
+pub fn in_split(
+    source: &dyn Source,
+    show: &Entry,
+    regular: &ShowSeasons,
+    today: Date,
+) -> Reply<Option<InSplit>> {
+    let Some(id) = show.source.as_deref() else {
+        return Ok(None);
+    };
+    let anime = show.media == MediaType::Anime;
+    let tmdb = show.tmdb.as_deref();
+    let existing = show.season_list();
+    let is_own = |s: &SeasonSplit| s.ids.iter().any(|id| source.is_own_split(Some(id)));
+    let seasons_of = |s: &SeasonSplit| {
+        if is_own(s) {
+            regular.seasons.clone()
+        } else {
+            s.to_seasons()
+        }
+    };
+    let own_list = |from: Option<String>| InSplit {
+        seasons: regular.seasons.clone(),
+        from,
+        own: true,
+    };
+
+    if let Some(from) = show.seasons_from.as_deref() {
+        if source.is_own_split(Some(from)) {
+            return Ok(Some(own_list(None)));
+        }
+        return Ok(source.split_seasons(id, from, tmdb)?.map(|split| InSplit {
+            seasons: split.seasons,
+            from: None,
+            own: false,
+        }));
+    }
+    let splits = || -> Reply<Vec<SeasonSplit>> {
+        Ok(SeasonSplit::distinct(
+            source.season_splits(id, tmdb)?.unwrap_or_default(),
+        ))
+    };
+
+    if existing.is_empty() {
+        let all = splits()?;
+        return Ok(Some(match SeasonSplit::automatic(&all) {
+            None => own_list(None),
+            Some(auto) => InSplit {
+                seasons: seasons_of(auto),
+                from: Some(auto.id().to_owned()),
+                own: is_own(auto),
+            },
+        }));
+    }
+    // Only dated seasons count: an undated one is never added anyway.
+    let own = SeasonSplit::new(
+        "own",
+        listable(&regular.seasons)
+            .iter()
+            .map(|s| SeasonSpan::new(s.season, None, s.released))
+            .collect(),
+    );
+    let fits_own = own.fits(existing, today);
+    // A show has one regular list, TMDB's: nothing else could fit it
+    // exactly, so the groups are not read for it.
+    if fits_own && (!anime || own.beyond(existing) == 0) {
+        return Ok(Some(own_list(None)));
+    }
+    let all = splits()?;
+    if fits_own {
+        let other = all.iter().find(|s| {
+            !is_own(s)
+                && s.ids.iter().any(|id| SeasonSplit::is_regular(id))
+                && s.fits(existing, today)
+                && s.beyond(existing) == 0
+        });
+        return Ok(Some(match other {
+            Some(s) => InSplit {
+                seasons: s.to_seasons(),
+                from: None,
+                own: false,
+            },
+            None => own_list(None),
+        }));
+    }
+    Ok(
+        SeasonSplit::fitting(&all, existing, today).map(|fit| InSplit {
+            seasons: seasons_of(fit),
+            from: None,
+            own: is_own(fit),
+        }),
+    )
+}
+
+/// The seasons a new entry gets from a pick, and the split they are in
+/// (the phone's form: the lookup's own list, then the split Libri picks
+/// on its own once the splits are read). `own` is the provider's own
+/// split with its long mark and `seasons` that list's seasons; only a
+/// long run can be picked another split (its arcs), so `all`, every
+/// split the sources offer, is asked for a long run alone. A provider
+/// that cannot answer leaves the own list.
+pub fn for_new_entry(
+    own: &SeasonSplit,
+    seasons: Vec<Season>,
+    all: impl FnOnce() -> Reply<Option<Vec<SeasonSplit>>>,
+) -> (Vec<Season>, String) {
+    if own.long
+        && let Ok(Some(found)) = all()
+    {
+        let splits = SeasonSplit::distinct(found);
+        if let Some(auto) = SeasonSplit::automatic(&splits)
+            && !auto.has(own.id())
+        {
+            return (auto.to_seasons(), auto.id().to_owned());
+        }
+    }
+    (seasons, own.id().to_owned())
+}
+
+/// A source that answers a show's seasons and splits from a script, and
+/// notes what it was asked, for the tests of the split rules and of the
+/// daily check.
+#[cfg(test)]
+pub mod scripted {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::lookup::{ComingSeasonPart, Hits, Match};
+    use crate::model::EntryKind;
+
+    pub struct Scripted {
+        /// The provider's own split: "anilist" or "tmdb:seasons".
+        pub own: &'static str,
+        /// The provider's own list.
+        pub seasons: Vec<Season>,
+        /// Every split the sources offer, the own one among them.
+        pub splits: Vec<SeasonSplit>,
+        pub parts: Vec<ComingSeasonPart>,
+        pub calls: Mutex<Vec<String>>,
+    }
+
+    impl Scripted {
+        pub fn new(own: &'static str, seasons: Vec<Season>, splits: Vec<SeasonSplit>) -> Scripted {
+            Scripted {
+                own,
+                seasons,
+                splits,
+                parts: Vec::new(),
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn note(&self, what: String) {
+            self.calls.lock().unwrap().push(what);
+        }
+
+        /// What was asked since the last call, in order.
+        pub fn asked(&self) -> Vec<String> {
+            std::mem::take(&mut self.calls.lock().unwrap())
+        }
+    }
+
+    impl Source for Scripted {
+        fn id(&self) -> &'static str {
+            if self.own == ANILIST {
+                "anilist"
+            } else {
+                "tmdb"
+            }
+        }
+        fn name(&self) -> &'static str {
+            "Scripted"
+        }
+        fn types(&self) -> &'static [MediaType] {
+            &[MediaType::Shows, MediaType::Anime]
+        }
+        fn search(&self, _: &str, _: MediaType, _: usize) -> Reply<Hits> {
+            Ok(Hits::of(Vec::new()))
+        }
+        fn match_title(
+            &self,
+            _: &str,
+            _: MediaType,
+            _: Option<u16>,
+            _: Option<&str>,
+        ) -> Reply<Option<Match>> {
+            Ok(None)
+        }
+        fn cover_url(&self, _: &str, _: MediaType) -> Reply<Option<String>> {
+            Ok(None)
+        }
+        fn seasons(&self, _source: &str) -> Reply<Option<ShowSeasons>> {
+            self.note("seasons".into());
+            Ok(Some(ShowSeasons {
+                seasons: self.seasons.clone(),
+                canceled: false,
+                kind: (self.own == ANILIST).then_some(EntryKind::Series),
+            }))
+        }
+        fn season_splits(&self, _: &str, _: Option<&str>) -> Reply<Option<Vec<SeasonSplit>>> {
+            self.note("splits".into());
+            Ok(Some(self.splits.clone()))
+        }
+        fn split_seasons(
+            &self,
+            _: &str,
+            from: &str,
+            _: Option<&str>,
+        ) -> Reply<Option<ShowSeasons>> {
+            self.note(format!("split:{from}"));
+            Ok(self
+                .splits
+                .iter()
+                .find(|s| s.has(from))
+                .map(|s| ShowSeasons {
+                    seasons: s.to_seasons(),
+                    canceled: false,
+                    kind: None,
+                }))
+        }
+        fn season_parts(&self, _: &str, _: Date) -> Reply<Vec<ComingSeasonPart>> {
+            self.note("parts".into());
+            Ok(self.parts.clone())
+        }
+        fn is_own_split(&self, from: Option<&str>) -> bool {
+            from.is_none_or(|from| from == self.own)
+        }
+    }
+
+    pub fn season(number: u32, date: &str) -> Season {
+        super::season(number, Released::parse(date))
+    }
+
+    pub fn span(number: u32, episodes: Option<u32>, date: &str) -> SeasonSpan {
+        SeasonSpan::new(number, episodes, Released::parse(date))
+    }
+
+    /// Frieren as AniList splits it (the phone's `season_check_test.dart`,
+    /// "splits"): two seasons and an announced third.
+    pub fn frieren_chain() -> Vec<Season> {
+        vec![
+            season(1, "2023-09-29"),
+            season(2, "2026-01-16"),
+            season(3, "2027-10"),
+        ]
+    }
+
+    pub fn anilist_split() -> SeasonSplit {
+        SeasonSplit::new(
+            ANILIST,
+            vec![
+                span(1, Some(28), "2023-09-29"),
+                span(2, Some(10), "2026-01-16"),
+                span(3, None, "2027-10"),
+            ],
+        )
+    }
+
+    /// And as its TMDB show does: one season of 38.
+    pub fn tmdb_split() -> SeasonSplit {
+        SeasonSplit::new(TMDB_SEASONS, vec![span(1, Some(38), "2023-09-29")])
+    }
+
+    pub fn arcs_split() -> SeasonSplit {
+        let arc = |number, name: &str, episodes, date| SeasonSpan {
+            name: Some(name.to_owned()),
+            ..span(number, Some(episodes), date)
+        };
+        SeasonSplit {
+            arcs: true,
+            ..SeasonSplit::new(
+                "tmdb:group:arcs",
+                vec![
+                    arc(1, "Journey", 20, "2023-09-29"),
+                    arc(2, "Exam", 18, "2024-01-05"),
+                ],
+            )
+        }
+    }
+
+    pub const FRIEREN: &str = "anime/frieren-beyond-journeys-end-2023";
+
+    /// The fixture's Frieren linked to AniList, with these seasons, all
+    /// Done, in the split `from`.
+    pub fn frieren(seasons: &[Season], from: Option<&str>) -> Entry {
+        let library = crate::model::codec::decode(crate::fixtures::LIBRARY_JSON).unwrap();
+        let entry = library.entry(FRIEREN).unwrap().clone();
+        let seasons: Vec<Season> = seasons
+            .iter()
+            .map(|s| Season {
+                status: Some(crate::model::EntryStatus::Done),
+                ..s.clone()
+            })
+            .collect();
+        Entry {
+            source: Some("anilist:154587".into()),
+            seasons_from: from.map(str::to_owned),
+            seasons: (!seasons.is_empty()).then_some(seasons),
+            ..entry
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn released(text: &str) -> Option<Released> {
+        Released::parse(text)
+    }
+
+    fn span(season: u32, episodes: u32, date: &str) -> SeasonSpan {
+        SeasonSpan::new(season, Some(episodes), released(date))
+    }
+
+    fn arc(season: u32, name: &str, episodes: u32, date: &str) -> SeasonSpan {
+        SeasonSpan {
+            name: Some(name.to_owned()),
+            ..span(season, episodes, date)
+        }
+    }
+
+    fn with_id(split: &SeasonSplit, id: &str) -> SeasonSplit {
+        SeasonSplit {
+            ids: vec![id.to_owned()],
+            ..split.clone()
+        }
+    }
+
+    fn done(season: u32, date: &str) -> Season {
+        Season {
+            status: Some(crate::model::EntryStatus::Done),
+            ..super::season(season, released(date))
+        }
+    }
+
+    fn today() -> Date {
+        Date::parse("2026-11-03").unwrap()
+    }
+
+    // Hunter x Hunter as its sources split it (the phone's
+    // `season_split_test.dart`): AniList's one entry of 148, TMDB's three
+    // seasons, a production group split alike, a story-arc group of six,
+    // and an "absolute" group of one long season.
+    fn one() -> SeasonSplit {
+        SeasonSplit::new(ANILIST, vec![span(1, 148, "2011-10-02")])
+    }
+
+    fn three() -> SeasonSplit {
+        SeasonSplit::new(
+            TMDB_SEASONS,
+            vec![
+                span(1, 62, "2011-10-02"),
+                span(2, 74, "2012-12-15"),
+                span(3, 12, "2014-07-07"),
+            ],
+        )
+    }
+
+    fn production() -> SeasonSplit {
+        SeasonSplit::new(
+            "tmdb:group:prod",
+            vec![
+                span(1, 62, "2011-10-02"),
+                span(2, 74, "2013-01-20"),
+                span(3, 12, "2014-07-08"),
+            ],
+        )
+    }
+
+    fn arcs() -> SeasonSplit {
+        SeasonSplit {
+            arcs: true,
+            ..SeasonSplit::new(
+                "tmdb:group:arcs",
+                vec![
+                    arc(1, "Hunter Exam", 26, "2011-10-02"),
+                    arc(2, "Heavens Arena", 12, "2012-04-15"),
+                    arc(3, "Phantom Troupe", 20, "2012-07-15"),
+                    arc(4, "Greed Island", 17, "2012-12-16"),
+                    arc(5, "Chimera Ant", 61, "2013-04-21"),
+                    arc(6, "Election", 12, "2014-07-08"),
+                ],
+            )
+        }
+    }
+
+    fn absolute() -> SeasonSplit {
+        SeasonSplit::new("tmdb:group:abs", vec![span(1, 148, "2011-10-02")])
+    }
+
+    fn more_arcs() -> SeasonSplit {
+        SeasonSplit {
+            arcs: true,
+            ..SeasonSplit::new(
+                "tmdb:group:nine",
+                (1..=9)
+                    .map(|n| SeasonSpan::new(n, Some(10), None))
+                    .collect(),
+            )
+        }
+    }
+
+    fn ids(splits: &[SeasonSplit]) -> Vec<&str> {
+        splits.iter().map(SeasonSplit::id).collect()
+    }
+
+    #[test]
+    fn splits_alike_are_one_with_every_id_the_first_standing() {
+        let splits = SeasonSplit::distinct(vec![one(), three(), production(), arcs(), absolute()]);
+        assert_eq!(ids(&splits), [ANILIST, TMDB_SEASONS, "tmdb:group:arcs"]);
+        assert_eq!(splits[0].ids, [ANILIST, "tmdb:group:abs"]);
+        assert_eq!(splits[1].ids, [TMDB_SEASONS, "tmdb:group:prod"]);
+        // The first's dates stand.
+        assert_eq!(splits[1].seasons[1].released, released("2012-12-15"));
+        assert!(splits[1].has("tmdb:group:prod"));
+    }
+
+    #[test]
+    fn an_arcs_split_alike_to_a_plain_one_names_its_seasons() {
+        let plain = SeasonSplit::new(
+            "tmdb:group:plain",
+            vec![
+                SeasonSpan::new(1, Some(5), None),
+                SeasonSpan::new(2, Some(7), None),
+                SeasonSpan::new(3, None, None),
+            ],
+        );
+        let named = SeasonSplit {
+            arcs: true,
+            ..SeasonSplit::new(
+                "tmdb:group:named",
+                vec![arc(1, "A", 5, ""), arc(2, "B", 7, "")],
+            )
+        };
+        let folded = SeasonSplit::distinct(vec![plain, named]);
+        let [folded] = folded.as_slice() else {
+            panic!("one split: {folded:?}");
+        };
+        assert!(folded.arcs);
+        assert_eq!(folded.ids, ["tmdb:group:plain", "tmdb:group:named"]);
+        let names: Vec<Option<&str>> = folded.seasons.iter().map(|s| s.name.as_deref()).collect();
+        assert_eq!(names, [Some("A"), Some("B"), None]);
+        // The announced third season is kept.
+        assert_eq!(folded.count(), 3);
+    }
+
+    #[test]
+    fn a_service_carries_to_a_plain_split_that_stands_first() {
+        let netflix = SeasonSplit {
+            service: Some("Netflix".into()),
+            ..SeasonSplit::new(
+                "tmdb:group:nf",
+                vec![arc(1, "East Blue", 61, ""), arc(2, "Alabasta", 82, "")],
+            )
+        };
+        let plain = SeasonSplit::new("tmdb:group:plain", vec![span(1, 61, ""), span(2, 82, "")]);
+        let folded = SeasonSplit::distinct(vec![plain, netflix]);
+        assert_eq!(folded.len(), 1);
+        assert_eq!(folded[0].service.as_deref(), Some("Netflix"));
+        assert_eq!(folded[0].seasons[0].name.as_deref(), Some("East Blue"));
+    }
+
+    #[test]
+    fn a_shape_unknown_yet_tells_by_the_count_alone() {
+        let a = SeasonSplit::new("a", vec![SeasonSpan::new(1, None, None)]);
+        let b = SeasonSplit::new(
+            "b",
+            vec![
+                SeasonSpan::new(1, None, None),
+                SeasonSpan::new(2, None, None),
+            ],
+        );
+        assert_eq!(SeasonSplit::distinct(vec![a.clone(), b]).len(), 2);
+        assert_eq!(
+            SeasonSplit::distinct(vec![a.clone(), with_id(&a, "c")]).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_long_run_takes_the_coarsest_arcs_split() {
+        let long = SeasonSplit {
+            long: true,
+            ..one()
+        };
+        let splits = [long, three(), more_arcs(), arcs()];
+        assert_eq!(SeasonSplit::automatic(&splits), Some(&arcs()));
+        // Among the arcs splits alone: no regular list, the first stands.
+        let splits = [more_arcs(), arcs()];
+        assert_eq!(SeasonSplit::automatic(&splits), Some(&more_arcs()));
+    }
+
+    #[test]
+    fn else_the_regular_list_the_chains_before_tmdbs_arcs_or_not() {
+        let auto = |splits: &[SeasonSplit]| SeasonSplit::automatic(splits).cloned();
+        assert_eq!(auto(&[one(), three(), more_arcs(), arcs()]), Some(one()));
+        assert_eq!(auto(&[three(), one(), arcs()]), Some(one()));
+        assert_eq!(auto(&[three(), arcs()]), Some(three()));
+        assert_eq!(auto(&[three(), absolute()]), Some(three()));
+    }
+
+    #[test]
+    fn a_long_run_without_arcs_keeps_its_regular_list() {
+        let long = SeasonSplit {
+            long: true,
+            ..one()
+        };
+        let auto = |splits: &[SeasonSplit]| SeasonSplit::automatic(splits).cloned();
+        assert_eq!(auto(&[long.clone(), three()]), Some(long.clone()));
+        assert_eq!(auto(std::slice::from_ref(&long)), Some(long));
+        assert_eq!(auto(&[]), None);
+    }
+
+    #[test]
+    fn the_split_that_fits_with_the_fewest_seasons_beyond() {
+        let seasons = [done(1, "2011-10-02"), done(2, "2012-12-15")];
+        let splits = [one(), three(), arcs()];
+        assert_eq!(
+            SeasonSplit::fitting(&splits, &seasons, today()),
+            Some(&three())
+        );
+        // One season of 148 fits the plain list's first too, and the
+        // arcs': the exact fit wins.
+        let splits = [three(), arcs(), one()];
+        assert_eq!(
+            SeasonSplit::fitting(&splits, &seasons[..1], today()),
+            Some(&one())
+        );
+    }
+
+    #[test]
+    fn a_season_out_and_dated_otherwise_does_not_fit() {
+        let first = done(1, "2011-10-02");
+        let moved = [first.clone(), done(2, "2013-01-20")];
+        assert!(!three().fits(&moved, today()));
+        assert!(production().fits(&moved, today()));
+        // A manual season, or one not out yet, is not held against a
+        // split.
+        let by_hand = Season {
+            manual: Some(true),
+            ..super::season(2, released("2027"))
+        };
+        assert!(three().fits(&[first.clone(), by_hand], today()));
+        assert!(three().fits(&[first, super::season(2, released("2027"))], today()));
+        assert!(!three().fits(&[super::season(7, None)], today()));
+        // A season dated by its year alone agrees with the full date.
+        assert!(three().fits(&[done(1, "2011"), done(2, "2012-12")], today()));
+    }
+
+    #[test]
+    fn the_regular_split_is_the_lookups_own() {
+        assert_eq!(regular_split_of("anilist:154587"), Some(ANILIST));
+        assert_eq!(regular_split_of("tmdb:tv:95396"), Some(TMDB_SEASONS));
+        assert_eq!(regular_split_of("tmdb:movie:603"), None);
+    }
+
+    #[test]
+    fn a_new_entry_takes_the_arcs_of_a_long_run_and_the_own_list_otherwise() {
+        let chain = one();
+        let own = chain.to_seasons();
+        // A seasonal anime: the splits are not even asked for.
+        let (seasons, from) =
+            for_new_entry(&chain, own.clone(), || panic!("not asked for a short run"));
+        assert_eq!((seasons, from.as_str()), (own.clone(), ANILIST));
+        // A long run: the coarsest arcs split.
+        let long = SeasonSplit {
+            long: true,
+            ..one()
+        };
+        let all = || Ok(Some(vec![long.clone(), three(), more_arcs(), arcs()]));
+        let (seasons, from) = for_new_entry(&long, own.clone(), all);
+        assert_eq!(from, "tmdb:group:arcs");
+        assert_eq!(seasons, arcs().to_seasons());
+        // Without arcs, or without an answer: the own list.
+        let all = || Ok(Some(vec![long.clone(), three()]));
+        assert_eq!(for_new_entry(&long, own.clone(), all).1, ANILIST);
+        let failed = || Err(crate::lookup::Failure::other("offline"));
+        assert_eq!(
+            for_new_entry(&long, own.clone(), failed),
+            (own, ANILIST.into())
+        );
+    }
+
+    // The phone's season check cases ("splits (section 10c)"), on what
+    // its `_inSplit` answers.
+
+    use super::scripted::{
+        Scripted, anilist_split, arcs_split, frieren, frieren_chain, tmdb_split,
+    };
+
+    fn check_day() -> Date {
+        Date::parse("2026-10-18").unwrap()
+    }
+
+    fn read(source: &Scripted, show: &Entry) -> Option<InSplit> {
+        let regular = source.seasons("").unwrap().unwrap();
+        source.asked();
+        in_split(source, show, &regular, check_day()).unwrap()
+    }
+
+    fn numbers(found: &InSplit) -> Vec<u32> {
+        found.seasons.iter().map(|s| s.season).collect()
+    }
+
+    #[test]
+    fn seasons_still_split_as_the_tmdb_shows_are_left_so() {
+        let source = Scripted::new(
+            ANILIST,
+            frieren_chain(),
+            vec![anilist_split(), tmdb_split()],
+        );
+        let entry = frieren(&frieren_chain()[..1], None);
+        let found = read(&source, &entry).unwrap();
+        // AniList's season 2 would re-split it by stealth: the TMDB
+        // show's one season stands, and nothing is beyond it.
+        assert_eq!(numbers(&found), [1]);
+        assert!(!found.own, "no part is numbered in this split");
+        assert_eq!(found.from, None);
+        assert_eq!(source.asked(), ["splits"]);
+    }
+
+    #[test]
+    fn seasons_in_the_chains_split_get_its_new_seasons() {
+        let source = Scripted::new(
+            ANILIST,
+            frieren_chain(),
+            vec![anilist_split(), tmdb_split()],
+        );
+        let entry = frieren(&frieren_chain()[..2], None);
+        let found = read(&source, &entry).unwrap();
+        assert_eq!(numbers(&found), [1, 2, 3]);
+        assert!(found.own);
+        assert_eq!(found.from, None, "the entry's split is not rewritten");
+        // With `seasons_from` saying so, nothing else is asked.
+        let named = frieren(&frieren_chain()[..2], Some(ANILIST));
+        assert_eq!(numbers(&read(&source, &named).unwrap()), [1, 2, 3]);
+        assert!(source.asked().is_empty());
+    }
+
+    #[test]
+    fn a_chosen_split_is_read_as_such_and_updated_within() {
+        let source = Scripted::new(
+            ANILIST,
+            frieren_chain(),
+            vec![anilist_split(), tmdb_split(), arcs_split()],
+        );
+        let entry = frieren(&frieren_chain()[..1], Some("tmdb:group:arcs"));
+        let found = read(&source, &entry).unwrap();
+        assert_eq!(found.seasons, arcs_split().to_seasons());
+        assert!(!found.own);
+        assert_eq!(source.asked(), ["split:tmdb:group:arcs"]);
+        // The chosen split gone from the source: nothing learned.
+        let gone = frieren(&frieren_chain()[..1], Some("tmdb:group:gone"));
+        assert_eq!(read(&source, &gone), None);
+    }
+
+    #[test]
+    fn a_long_run_without_seasons_gets_the_arcs_split_libri_picks() {
+        let long = SeasonSplit {
+            long: true,
+            ..SeasonSplit::new(ANILIST, vec![span(1, 148, "2023-09-29")])
+        };
+        let source = Scripted::new(
+            ANILIST,
+            frieren_chain(),
+            vec![long, tmdb_split(), arcs_split()],
+        );
+        let found = read(&source, &frieren(&[], None)).unwrap();
+        assert_eq!(found.from.as_deref(), Some("tmdb:group:arcs"));
+        assert_eq!(found.seasons, arcs_split().to_seasons());
+        assert!(!found.own);
+    }
+
+    #[test]
+    fn a_seasonal_anime_without_seasons_gets_the_chains_split_arcs_or_not() {
+        let source = Scripted::new(
+            ANILIST,
+            frieren_chain(),
+            vec![anilist_split(), tmdb_split(), arcs_split()],
+        );
+        let found = read(&source, &frieren(&[], None)).unwrap();
+        assert_eq!(found.from.as_deref(), Some(ANILIST));
+        assert_eq!(found.seasons, frieren_chain());
+        assert!(found.own);
+    }
+
+    #[test]
+    fn a_show_fitting_its_own_list_never_has_its_groups_read() {
+        let list = vec![
+            scripted::season(1, "2022-02-18"),
+            scripted::season(2, "2025-01-17"),
+            scripted::season(3, "2027"),
+        ];
+        let source = Scripted::new(TMDB_SEASONS, list.clone(), Vec::new());
+        let show = Entry {
+            media: MediaType::Shows,
+            source: Some("tmdb:tv:95396".into()),
+            ..frieren(&list[..2], None)
+        };
+        let found = read(&source, &show).unwrap();
+        assert_eq!(numbers(&found), [1, 2, 3]);
+        assert!(source.asked().is_empty());
+    }
+
+    #[test]
+    fn seasons_no_list_of_the_providers_fits_are_looked_for_among_every_split() {
+        // Kept in the arcs split from before `seasons_from`: season 2 is
+        // out and dated as the arcs date it, not as the chain does.
+        let source = Scripted::new(
+            ANILIST,
+            frieren_chain(),
+            vec![anilist_split(), tmdb_split(), arcs_split()],
+        );
+        let in_arcs = arcs_split().to_seasons();
+        let found = read(&source, &frieren(&in_arcs, None)).unwrap();
+        assert_eq!(found.seasons, in_arcs);
+        assert!(!found.own);
+        // In no split at all: the show is left alone.
+        let odd = [
+            scripted::season(1, "2019-01-01"),
+            scripted::season(2, "2020-01-01"),
+        ];
+        assert_eq!(read(&source, &frieren(&odd, None)), None);
+    }
+
+    #[test]
+    fn seasons_all_set_by_hand_are_by_hand() {
+        let manual = Season {
+            manual: Some(true),
+            ..scripted::season(1, "2023")
+        };
+        assert!(by_hand(std::slice::from_ref(&manual)));
+        assert!(!by_hand(&[manual, scripted::season(2, "2026")]));
+        assert!(!by_hand(&[]));
+    }
+}

@@ -1380,6 +1380,12 @@ impl<'a> Check<'a> {
             let Some(source) = self.service.source_of(&id) else {
                 continue;
             };
+            // Seasons set by hand: no source touches them, so none is
+            // asked about them.
+            if lookup::split::by_hand(show.season_list()) {
+                self.answered(&owner, Vec::new());
+                continue;
+            }
             let listed = match self.ask(source, "a show's seasons", || source.seasons(&id))? {
                 Asked::Got(Some(listed)) => listed,
                 Asked::Got(None) | Asked::Nothing => {
@@ -1388,11 +1394,27 @@ impl<'a> Check<'a> {
                 }
                 Asked::NoAnswer => continue,
             };
+            // The seasons as the split the show's are in has them: its
+            // `seasons_from`, else the split its seasons' shape fits (the
+            // phone's season check, rule for rule), so a season found
+            // here has the number both apps give it. A split that could
+            // not be told, or that its provider no longer has, leaves the
+            // show as it is.
+            let today = self.today;
+            let linked = Entry {
+                source: Some(id.clone()),
+                ..show.clone()
+            };
+            let split = || lookup::split::in_split(source, &linked, &listed, today);
+            let in_split = match self.ask(source, "a show's seasons", split)? {
+                Asked::Got(Some(in_split)) => in_split,
+                Asked::Got(None) | Asked::Nothing | Asked::NoAnswer => continue,
+            };
             // The coming parts of its seasons, in the lookup's own split
-            // only (a part is its own season elsewhere). With no answer
-            // the show keeps the parts it had.
-            if show.media == MediaType::Anime && source.is_own_split(show.seasons_from.as_deref()) {
-                let today = self.today;
+            // only (a part is its own season elsewhere), so "Season 3,
+            // Part 2" is a part of the season 3 the details show. With no
+            // answer the show keeps the parts it had.
+            if show.media == MediaType::Anime && in_split.own {
                 let parts = || source.season_parts(&id, today);
                 if let Asked::Got(found) = self.ask(source, "a season's later parts", parts)? {
                     let mine = self.parts.iter().filter(|part| part.entry_id == show.id);
@@ -1402,6 +1424,9 @@ impl<'a> Check<'a> {
                         self.parts = season_parts::replaced(&self.parts, &show.id, mine);
                     }
                 }
+            } else if self.parts.iter().any(|part| part.entry_id == show.id) {
+                // In another split now: the parts recorded for it go.
+                self.parts = season_parts::replaced(&self.parts, &show.id, Vec::new());
             }
             let highest = show
                 .season_list()
@@ -1410,7 +1435,7 @@ impl<'a> Check<'a> {
                 .max()
                 .unwrap_or(0);
             let mut items = Vec::new();
-            for season in listed.seasons {
+            for season in in_split.seasons {
                 let Some(released) = season.released else {
                     continue;
                 };
@@ -2120,7 +2145,7 @@ mod tests {
     use super::*;
     use crate::fixtures;
     use crate::lookup::fake::Fake;
-    use crate::model::{EntryStatus, codec};
+    use crate::model::{EntryStatus, Season, codec};
     use crate::shared::{self, Edit};
     use std::sync::Mutex;
 
@@ -3141,5 +3166,103 @@ mod tests {
         assert_eq!(authors.len(), 1);
         assert_eq!(authors[0].name, "J. K. Rowling");
         assert_eq!(authors[0].key(), "authors/j-k-rowling");
+    }
+
+    /// One run over a library that is Frieren alone, asked of `source`:
+    /// the seasons found, and the parts recorded.
+    fn frieren_run(
+        source: lookup::split::scripted::Scripted,
+        entry: Entry,
+    ) -> (Vec<(u32, String)>, Vec<ComingPart>) {
+        let mut library = library();
+        library.entries = vec![entry];
+        let source: Arc<dyn Source> = Arc::new(source);
+        let outcome = run(
+            &Service::with(vec![source], true),
+            &library,
+            today(),
+            &Settings::default(),
+            &Record::default(),
+            None,
+        );
+        assert!(outcome.complete, "{:?}", outcome.failures);
+        let seasons = outcome.items.iter().filter_map(|item| match &item.kind {
+            Kind::Season { number, .. } => Some((
+                *number,
+                item.released.map(|r| r.to_string()).unwrap_or_default(),
+            )),
+            _ => None,
+        });
+        (seasons.collect(), outcome.parts.unwrap_or_default())
+    }
+
+    /// Where the phone and the desktop disagreed before 2026-12-05: the
+    /// desktop numbered an anime's next season in its TMDB show's season
+    /// list whatever split the entry was in, and its parts in AniList's
+    /// chain. Frieren is two seasons and an announced third on AniList,
+    /// and one season with a second announced on TMDB.
+    #[test]
+    fn the_next_season_and_the_parts_are_numbered_in_the_entrys_own_split() {
+        use lookup::split::scripted::{
+            Scripted, anilist_split, frieren, frieren_chain, season, span,
+        };
+        use lookup::split::{ANILIST, SeasonSplit, TMDB_SEASONS};
+        let tmdb = || {
+            SeasonSplit::new(
+                TMDB_SEASONS,
+                vec![span(1, Some(38), "2023-09-29"), span(2, None, "2027-10")],
+            )
+        };
+        let source = || {
+            let mut source = Scripted::new(ANILIST, frieren_chain(), vec![anilist_split(), tmdb()]);
+            // A second part of AniList's season 2 on its way.
+            source.parts = vec![lookup::ComingSeasonPart {
+                season: 2,
+                part: 2,
+                released: Released::parse("2027-01-15").unwrap(),
+            }];
+            source
+        };
+        // In AniList's split, as the phone adds it: the announced season
+        // is season 3 (TMDB's list would have called it season 2, which
+        // the entry has, and found nothing), and the part is of the
+        // season 2 the details show.
+        let (seasons, parts) = frieren_run(source(), frieren(&frieren_chain()[..2], Some(ANILIST)));
+        assert_eq!(seasons, [(3, "2027-10".to_owned())]);
+        assert_eq!(parts.len(), 1);
+        assert_eq!(
+            parts[0].key(),
+            format!("{}#2.2", lookup::split::scripted::FRIEREN)
+        );
+        // The same from before `seasons_from`, told by the seasons' shape.
+        let (seasons, parts) = frieren_run(source(), frieren(&frieren_chain()[..2], None));
+        assert_eq!(seasons, [(3, "2027-10".to_owned())]);
+        assert_eq!(parts.len(), 1);
+        // Kept as the TMDB show splits it, one season, and saying so: the
+        // next is TMDB's season 2. AniList's season 2 (out in January) is
+        // not it, and no part is recorded, since AniList's "season 2" is
+        // not this entry's.
+        let in_tmdb = [season(1, "2023-09-29")];
+        let (seasons, parts) = frieren_run(source(), frieren(&in_tmdb, Some(TMDB_SEASONS)));
+        assert_eq!(seasons, [(2, "2027-10".to_owned())]);
+        assert!(parts.is_empty());
+        // From before `seasons_from`, with a TMDB list that is that one
+        // season exactly: it stays TMDB's, so AniList's seasons are not
+        // offered on top of it (the phone's "no re-split").
+        let mut exact = source();
+        exact.splits[1].seasons.truncate(1);
+        let (seasons, parts) = frieren_run(exact, frieren(&in_tmdb, None));
+        assert!(seasons.is_empty() && parts.is_empty());
+        // Seasons set by hand are not asked about.
+        let manual: Vec<Season> = frieren_chain()[..1]
+            .iter()
+            .map(|s| Season {
+                manual: Some(true),
+                ..s.clone()
+            })
+            .collect();
+        let asked = source();
+        let (seasons, parts) = frieren_run(asked, frieren(&manual, None));
+        assert!(seasons.is_empty() && parts.is_empty());
     }
 }

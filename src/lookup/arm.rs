@@ -1,11 +1,13 @@
 //! ARM (arm.haglund.dev), the community map between the anime databases
 //! (the phone's `arm_ids.dart`; its DESIGN.md section 10c): one request
-//! per AniList id answers which TVDB show and, for a seasonal anime,
-//! which TVDB season the entry is. That is what folds a "Part 2" into
-//! its season (`AniList::season_groups`), so both apps number the later
-//! parts of a season alike. No key. A row is kept in `anime_arm.json`
-//! under the cache folder: one with a TVDB show for good, a miss for two
-//! weeks.
+//! per AniList id answers which TMDB show, which TVDB show and, for a
+//! seasonal anime, which TVDB season the entry is. That is what folds a
+//! "Part 2" into its season (`AniList::season_groups`), so both apps
+//! number the seasons and their later parts alike, and the TMDB show is
+//! where the series' other splits are read (`lookup::split`). No key. A
+//! row is kept in `anime_arm.json` under the cache folder: one with a
+//! TVDB show for good, a miss for two weeks; a row kept before the TMDB
+//! show was (2026-12-05) is asked for again.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -22,11 +24,13 @@ const API: &str = "https://arm.haglund.dev/api/v2/ids";
 /// How long a row without a TVDB show stands before ARM is asked again.
 const RETRY_AFTER: i64 = 14 * 86_400;
 
-/// What ARM knows of an AniList entry: the TVDB show and the TVDB season
-/// it is; no season for a long run that is one TVDB season list of its
-/// own (Hunter x Hunter), nothing at all when ARM has no row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// What ARM knows of an AniList entry: the TMDB show it is on (a lookup
+/// id, "tmdb:tv:46298"), the TVDB show and the TVDB season it is; no
+/// season for a long run that is one TVDB season list of its own (Hunter
+/// x Hunter), nothing at all when ARM has no row.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ArmRow {
+    pub tmdb: Option<String>,
     pub tvdb: Option<i64>,
     pub tvdb_season: Option<i64>,
 }
@@ -35,6 +39,7 @@ impl ArmRow {
     /// ARM's answer as a row; `null` (no row) is the empty one.
     pub fn parse(json: &Value) -> ArmRow {
         ArmRow {
+            tmdb: int_at(json, "themoviedb").map(|id| format!("tmdb:tv:{id}")),
             tvdb: int_at(json, "thetvdb"),
             tvdb_season: int_at(json, "thetvdb-season"),
         }
@@ -59,16 +64,19 @@ impl Arm {
     fn stored(&self, id: i64) -> Option<(ArmRow, Timestamp)> {
         let mut rows = self.rows.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(row) = rows.get(&id) {
-            return Some(*row);
+            return Some(row.clone());
         }
         let json = self.file.as_ref()?.read()?;
         let kept = json.get(id.to_string())?;
+        // A row kept before the TMDB show was has no such key: asked again.
+        kept.get("tmdb")?;
         let checked = Timestamp::parse(str_at(kept, "checked")?)?;
         let row = ArmRow {
+            tmdb: str_at(kept, "tmdb").map(str::to_owned),
             tvdb: int_at(kept, "tvdb"),
             tvdb_season: int_at(kept, "tvdb_season"),
         };
-        rows.insert(id, (row, checked));
+        rows.insert(id, (row.clone(), checked));
         Some((row, checked))
     }
 
@@ -79,6 +87,7 @@ impl Arm {
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
             json[id.to_string()] = json!({
+                "tmdb": row.tmdb,
                 "tvdb": row.tvdb,
                 "tvdb_season": row.tvdb_season,
                 "checked": now.to_rfc3339(),
@@ -107,7 +116,7 @@ impl Arm {
             404 => ArmRow::default(),
             _ => ArmRow::parse(&response.json()?),
         };
-        self.keep(id, row, now);
+        self.keep(id, row.clone(), now);
         Ok(row)
     }
 }
@@ -121,6 +130,7 @@ mod tests {
         let row = json!({"themoviedb": 1429, "thetvdb": 267440, "thetvdb-season": 3});
         let row = ArmRow::parse(&row);
         assert_eq!((row.tvdb, row.tvdb_season), (Some(267440), Some(3)));
+        assert_eq!(row.tmdb.as_deref(), Some("tmdb:tv:1429"), "a lookup id");
         // A long run: the show, no season.
         let long = json!({"themoviedb": 46298, "thetvdb": 252322, "thetvdb-season": null});
         assert_eq!(ArmRow::parse(&long).tvdb_season, None);

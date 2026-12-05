@@ -132,6 +132,12 @@ pub struct Form {
     pub album: String,
     /// A show's seasons (and an anime series'), edited in place.
     pub seasons: Vec<SeasonDraft>,
+    /// The split the seasons are in (the entry's `seasons_from`): the
+    /// entry's own, or the one a pick's seasons came in.
+    pub seasons_from: Option<String>,
+    /// The seasons are only the Season 1 a search hit's date gave, until
+    /// the pick's details bring the real list.
+    seasons_seeded: bool,
     /// The season whose status menu is open.
     pub season_menu: Option<u32>,
     /// An anime's "Series or movie"; `None` for an anime from before kinds
@@ -819,6 +825,8 @@ impl Form {
             } else {
                 Vec::new()
             },
+            seasons_from: None,
+            seasons_seeded: false,
             season_menu: None,
             anime_kind: None,
             pages: String::new(),
@@ -878,6 +886,8 @@ impl Form {
                 .iter()
                 .map(SeasonDraft::from_season)
                 .collect(),
+            seasons_from: entry.seasons_from.clone(),
+            seasons_seeded: false,
             anime_kind: entry
                 .kind
                 .filter(|k| matches!(k, EntryKind::Series | EntryKind::Movie)),
@@ -1396,6 +1406,7 @@ impl Form {
     /// A match picked: the form takes it, and its details are fetched
     /// (at once from the fake).
     fn pick(&mut self, found: Match, ctx: &Context) {
+        self.seasons_seeded = false;
         if self.editing.is_some() {
             self.refill(&found, ctx.library);
         } else {
@@ -1595,28 +1606,29 @@ impl Form {
             }
             None => {}
         }
-        // A show's seasons from the lookup, with their dates: every one
-        // when the entry is new or its seasons are all by hand; else
-        // Season 1 on the match's date for a show filled in from the
-        // search alone.
+        // A show's seasons from the lookup, with their dates and the
+        // split they are in (the split Libri picks on its own, as on the
+        // phone): every one when the entry is new or its seasons are all
+        // by hand; else Season 1 on the match's date for a show filled
+        // in from the search alone, which the pick's details replace.
         if self.uses_seasons() {
             let listed = Form::listable(&found.seasons);
             let by_hand = self.seasons.iter().all(|s| s.manual == Some(true));
-            if !listed.is_empty() && (!keep || by_hand || self.seasons.is_empty()) {
-                self.seasons = listed
-                    .iter()
-                    .map(|season| SeasonDraft {
-                        released: season.released.map(|r| r.to_string()).unwrap_or_default(),
-                        manual: None,
-                        ..SeasonDraft::new(season.season)
-                    })
-                    .collect();
+            if !listed.is_empty() && (!keep || by_hand || self.seasons_seeded) {
+                self.seasons = listed.iter().map(SeasonDraft::from_season).collect();
+                self.seasons_from = found.seasons_from.clone();
+                self.seasons_seeded = false;
             } else if listed.is_empty() && (!keep || by_hand) && found.released.is_some() {
-                self.seasons = vec![SeasonDraft {
-                    released: found.released.map(|r| r.to_string()).unwrap_or_default(),
+                // The lookup's date, not one typed here: not manual.
+                self.seasons = vec![SeasonDraft::from_season(&Season {
+                    season: 1,
+                    released: found.released,
+                    status: None,
+                    fresh: None,
                     manual: None,
-                    ..SeasonDraft::new(1)
-                }];
+                })];
+                self.seasons_from = None;
+                self.seasons_seeded = true;
             }
         }
     }
@@ -1625,19 +1637,7 @@ impl Form {
     /// with a date, in number order, without status or marks. Specials
     /// (season 0) and seasons not dated yet are left out.
     pub fn listable(fetched: &[Season]) -> Vec<Season> {
-        let mut seasons: Vec<Season> = fetched
-            .iter()
-            .filter(|s| s.season > 0 && s.released.is_some())
-            .map(|s| Season {
-                season: s.season,
-                released: s.released,
-                status: None,
-                fresh: None,
-                manual: None,
-            })
-            .collect();
-        seasons.sort_by_key(|s| s.season);
-        seasons
+        lookup::split::listable(fetched)
     }
 
     /// Ticks the match's tags the library has and offers the rest: the
@@ -2203,10 +2203,14 @@ impl Form {
             let mut seasons = self.season_list();
             seasons.sort_by_key(|s| s.season);
             // The split the seasons are in stays while they come from a
-            // lookup; seasons all set by hand have none, as on the phone.
-            if seasons.is_empty() || seasons.iter().all(|s| s.manual == Some(true)) {
-                entry.seasons_from = None;
-            }
+            // lookup; seasons all set by hand have none, as on the phone,
+            // and neither has an entry moved to another type.
+            let by_hand = seasons.iter().all(|s| s.manual == Some(true));
+            entry.seasons_from = if by_hand || base.is_some_and(|b| b.media != self.media) {
+                None
+            } else {
+                self.seasons_from.clone()
+            };
             entry.seasons = (!seasons.is_empty()).then_some(seasons);
             entry.refresh_status(today);
         } else {
@@ -2975,6 +2979,8 @@ fn update_form(form: &mut Form, message: Message, ctx: &Context) -> Option<Vec<O
             form.ebook_note = false;
             form.music.artist = None;
             form.music.artists.clear();
+            form.seasons_from = None;
+            form.seasons_seeded = false;
             form.ensure_season();
             form.search(ctx);
         }
@@ -5505,6 +5511,82 @@ mod tests {
             "the genre takes the library's spelling"
         );
         assert_eq!(f.title, "Dune", "the details never change the title");
+    }
+
+    /// A pick's details bring the show's seasons and the split they are
+    /// in (the split Libri picks on its own, as on the phone), in place
+    /// of the Season 1 the search hit's date gave; Save writes it as
+    /// `seasons_from`, and seasons all set by hand have none.
+    #[test]
+    fn a_picks_seasons_come_with_their_split_and_save_writes_it() {
+        let mut app = app();
+        app.lookups = Arc::new(Service::with(vec![Arc::new(Slow)], false));
+        send(&mut app, Message::Add);
+        send(&mut app, Message::Type(MediaType::Shows));
+        send(&mut app, Message::Query("pluribus".into()));
+        let generation = form(&app).search_generation;
+        let source = "tmdb:tv:225171";
+        let hit = Match {
+            released: Released::parse("2025-11-07"),
+            ..Match::new(MediaType::Shows, "Pluribus", source)
+        };
+        send(
+            &mut app,
+            Message::SearchStep {
+                generation,
+                result: SearchResult {
+                    matches: vec![hit.clone()],
+                    asked: 1,
+                    complete: true,
+                    ..SearchResult::default()
+                },
+            },
+        );
+        send(&mut app, Message::Pick(0));
+        let f = form(&app);
+        assert_eq!(f.seasons.len(), 1, "Season 1 on the hit's date, for now");
+        assert_eq!(f.seasons_from, None);
+        let season = |n: u32, date: &str| Season {
+            season: n,
+            released: Released::parse(date),
+            status: None,
+            fresh: None,
+            manual: None,
+        };
+        let full = Match {
+            seasons: vec![season(1, "2025-11-07"), season(2, "2027")],
+            seasons_from: Some("tmdb:seasons".into()),
+            ..hit
+        };
+        send(
+            &mut app,
+            Message::Details {
+                source: source.into(),
+                result: Ok(Box::new(full)),
+            },
+        );
+        let f = form(&app);
+        assert_eq!(f.seasons.len(), 2, "the details' list replaces the seed");
+        assert_eq!(f.seasons_from.as_deref(), Some("tmdb:seasons"));
+        send(&mut app, Message::Save);
+        let library = app.repo.library();
+        let saved = library.entries.iter().find(|e| e.title == "Pluribus");
+        let saved = saved.expect("saved");
+        assert_eq!(saved.season_list().len(), 2);
+        assert!(
+            saved.season_list().iter().all(|s| s.manual.is_none()),
+            "the lookup's seasons are not set by hand"
+        );
+        assert_eq!(saved.seasons_from.as_deref(), Some("tmdb:seasons"));
+
+        // An entry keeps its split through an edit that leaves the
+        // seasons the lookup's.
+        let id = saved.id.clone();
+        send(&mut app, Message::Edit(id.clone()));
+        send(&mut app, Message::SeasonStatus(1, Some(EntryStatus::Done)));
+        send(&mut app, Message::Save);
+        let saved = app.repo.library().entry(&id).unwrap();
+        assert_eq!(saved.seasons_from.as_deref(), Some("tmdb:seasons"));
     }
 
     #[test]
