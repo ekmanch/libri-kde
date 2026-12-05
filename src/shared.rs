@@ -150,13 +150,22 @@ pub fn item_key(id: &str, season: Option<u32>) -> String {
 
 /// The key of an entry, of one of its seasons, or of a later part of a
 /// season, as in the phone's Not interested key: "anime/frieren#3.2" is
-/// season 3, part 2.
+/// season 3, part 2. Season 0 is no season of the entry's split: new
+/// episodes it has no season for (`new_episodes_key`).
 pub fn part_key(id: &str, season: Option<u32>, part: Option<u32>) -> String {
     match (season, part) {
+        (Some(0), Some(_)) => new_episodes_key(id),
         (Some(season), Some(part)) => format!("{id}#{season}.{part}"),
         (Some(season), None) => format!("{id}#{season}"),
         (None, _) => id.to_owned(),
     }
+}
+
+/// The key of a show's "New episodes" row, for episodes on their way that
+/// the split its seasons are in has no season for: "anime/one-punch-man#new"
+/// (the phone's `ComingPart.newEpisodesKey`).
+pub fn new_episodes_key(id: &str) -> String {
+    format!("{id}#new")
 }
 
 /// The first day a release still counts on `today`: the same day of the

@@ -250,12 +250,21 @@ pub fn items(app: &App, target: &Target) -> Option<(String, Vec<Item>)> {
             let entry = Target::Entry(target.entry_id()?.to_owned());
             let (title, mut items) = items(app, &entry)?;
             let (_, part) = key.split_once('#')?;
-            let (season, part) = part.split_once('.')?;
-            let label = crate::season_parts::label(season.parse().ok()?, part.parse().ok()?);
+            let (label, hides) = match part.split_once('.') {
+                Some((season, part)) => (
+                    crate::season_parts::label(season.parse().ok()?, part.parse().ok()?),
+                    "Hides this part",
+                ),
+                // "<id>#new": episodes the split has no season for.
+                None => (
+                    crate::season_parts::NEW_EPISODES.to_owned(),
+                    "Hides these episodes",
+                ),
+            };
             let hide = if app.shared.settings.not_interested.contains(key) {
                 row("Restore", "", Action::Restore)
             } else {
-                row("Not interested", "Hides this part", Action::NotInterested)
+                row("Not interested", hides, Action::NotInterested)
             };
             let at = items.len().saturating_sub(3);
             items.splice(at..at, [Item::Separator, hide]);

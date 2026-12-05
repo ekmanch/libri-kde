@@ -3835,7 +3835,8 @@ impl App {
     }
 
     /// "+ Add" or "Add to library" on a Discover item: a season goes onto
-    /// its show as Want at once (the show is in the library already);
+    /// its show as Want at once (the show is in the library already),
+    /// unless it was numbered in another split than the show's is in now;
     /// anything else opens the Add dialog prefilled from the item, with
     /// the status Want.
     fn add_found(&mut self, key: &str) -> Task<Message> {
@@ -3847,6 +3848,33 @@ impl App {
                 let Some(entry) = self.repo.library().entry(show) else {
                     return Task::none();
                 };
+                // A season is only ever numbered in the split the show's
+                // seasons are in. One found before that split changed has
+                // another split's number (One Punch Man, kept as two story
+                // arcs, got AniList's "season 5" this way, 2026-12-05): no
+                // season is added for it. What it dated stays in sight as
+                // "New episodes" until the next check says where it goes.
+                if found.is_stale(self.repo.library(), &self.discover.record().splits) {
+                    let placed = |s: &crate::model::Season| {
+                        s.released
+                            .zip(found.released)
+                            .is_some_and(|(mine, theirs)| {
+                                !mine.is_released_on(self.today)
+                                    && season_parts::same_release(theirs, mine)
+                            })
+                    };
+                    if let Some(released) = found.released
+                        && !released.is_released_on(self.today)
+                        && !entry.season_list().iter().any(placed)
+                    {
+                        let episodes = season_parts::ComingPart::new_episodes(show, released);
+                        self.season_parts =
+                            season_parts::replaced(&self.season_parts, show, vec![episodes]);
+                    }
+                    self.library
+                        .update(library::Message::HideFound(key.to_owned()));
+                    return Task::none();
+                }
                 let mut seasons = entry.season_list().to_vec();
                 // A season the check added already: it is set Want.
                 if seasons.iter().any(|s| s.season == *number) {

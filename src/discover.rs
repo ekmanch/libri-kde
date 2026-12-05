@@ -132,6 +132,13 @@ pub struct Found {
     /// That follow's name, for the menu's "Unfollow Stephen King".
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub owner_name: String,
+    /// For a season: the id of the split it is numbered in, the one the
+    /// show's seasons were in when it was found (`seasons_from`, else the
+    /// split told from their shape). A season is only ever numbered in
+    /// the entry's split, so one found before the show's split changed is
+    /// stale (`Found::is_stale`) and is neither listed nor added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<String>,
     #[serde(flatten)]
     pub kind: Kind,
     /// Every follow the title was found for, on the row the page draws:
@@ -188,6 +195,26 @@ impl Found {
                         .titles
                         .contains(&(self.media, lookup::text::title_key(&self.title)))
             }
+        }
+    }
+
+    /// Whether a found season predates the split its show's seasons are
+    /// in now (`splits` are the ones told from the seasons' shape, by
+    /// entry id): numbered in another split, or before seasons were
+    /// tagged with theirs, its number is not one of this show's. A show
+    /// whose split nothing names keeps what was found for it.
+    pub fn is_stale(&self, library: &Library, splits: &BTreeMap<String, String>) -> bool {
+        let Kind::Season { show, .. } = &self.kind else {
+            return false;
+        };
+        let Some(entry) = library.entry(show) else {
+            return false;
+        };
+        let current = entry.seasons_from.as_ref().or_else(|| splits.get(show));
+        match (&self.split, current) {
+            (Some(found), Some(current)) => found != current,
+            (None, Some(_)) => true,
+            (_, None) => false,
         }
     }
 
@@ -597,7 +624,18 @@ pub struct CreatorStatus {
 /// Version 2 (2026-11-09): version 1 recorded a creator as active when
 /// Wikidata refused to say, so its authors, artists and studios without
 /// a reason are dropped on reading and asked again.
-const RECORD_VERSION: u64 = 3;
+///
+/// Version 4 (2026-12-05): a found season names the split it is numbered
+/// in. Those of older versions were numbered in the TMDB show's list or
+/// AniList's chain whatever split the entry was in (One Punch Man, kept
+/// as two story arcs, was offered "Season 5": AniList's chain counted
+/// from a prequel OVA), so they are dropped on reading and their shows
+/// asked again.
+const RECORD_VERSION: u64 = 4;
+/// The first version whose living creators are to be believed.
+const CREATORS_VERSION: u64 = 3;
+/// The first version whose found seasons name their split.
+const SPLIT_VERSION: u64 = 4;
 
 impl Record {
     fn from_json(json: &Value) -> Option<Record> {
@@ -605,7 +643,7 @@ impl Record {
         if !(1..=RECORD_VERSION).contains(&version) {
             return None;
         }
-        let items = json
+        let mut items: Vec<Found> = json
             .get("items")
             .and_then(Value::as_array)
             .map(|items| {
@@ -615,6 +653,19 @@ impl Record {
                     .collect()
             })
             .unwrap_or_default();
+        let mut asked: BTreeSet<String> =
+            serde_json::from_value(json["asked"].clone()).unwrap_or_default();
+        if version < SPLIT_VERSION {
+            // Seasons numbered whatever split their show was in: gone,
+            // and their shows asked again today.
+            items.retain(|item| {
+                let season = matches!(item.kind, Kind::Season { .. });
+                if season {
+                    asked.remove(&item.owner);
+                }
+                !season
+            });
+        }
         let day = |key: &str| json.get(key).and_then(Value::as_str).and_then(Date::parse);
         Some(Record {
             checked: json
@@ -634,12 +685,12 @@ impl Record {
             items,
             last_run: day("last_run"),
             done: serde_json::from_value(json["done"].clone()).unwrap_or_default(),
-            asked: serde_json::from_value(json["asked"].clone()).unwrap_or_default(),
+            asked,
             asked_on: day("asked_on"),
             creators: {
                 let mut creators: BTreeMap<String, CreatorStatus> =
                     serde_json::from_value(json["creators"].clone()).unwrap_or_default();
-                if version < RECORD_VERSION {
+                if version < CREATORS_VERSION {
                     // Who is recorded as active is asked again where the
                     // answer was Wikidata's: version 1 took a refusal for
                     // one, version 2 let any living namesake stand for
@@ -773,7 +824,8 @@ impl State {
             .collect()
     }
 
-    /// The items Discover lists: not in the library, not hidden.
+    /// The items Discover lists: not in the library, not hidden, and no
+    /// season found before its show's split changed.
     pub fn visible(&self, library: &Library, settings: &Settings) -> Vec<&Found> {
         self.lists(library, settings).0
     }
@@ -794,6 +846,7 @@ impl State {
         self.rows
             .iter()
             .filter(|item| !item.in_owned(&owned))
+            .filter(|item| !item.is_stale(library, &self.record.splits))
             .filter(|item| {
                 item.reasons.is_empty()
                     || item
@@ -1492,9 +1545,40 @@ impl<'a> Check<'a> {
                         self.parts = season_parts::replaced(&self.parts, &show.id, mine);
                     }
                 }
-            } else if self.parts.iter().any(|part| part.entry_id == show.id) {
-                // In another split now: the parts recorded for it go.
-                self.parts = season_parts::replaced(&self.parts, &show.id, Vec::new());
+            } else {
+                // In another split a source's "season 3, part 2" is not
+                // this show's season 3: no numbered part is recorded, and
+                // those it had go. Episodes the source dates that the
+                // split has no season for are recorded without a number
+                // ("New episodes"; the phone's `_newEpisodes`). With no
+                // answer the show keeps what it had.
+                let found = if show.media == MediaType::Anime {
+                    let parts = || source.season_parts(&id, today);
+                    match self.ask(source, "a season's later parts", parts)? {
+                        Asked::Got(found) => Some(found),
+                        Asked::Nothing => Some(Vec::new()),
+                        Asked::NoAnswer => None,
+                    }
+                } else {
+                    Some(Vec::new())
+                };
+                if let Some(found) = found {
+                    let mine = self.parts.iter().filter(|part| part.entry_id == show.id);
+                    let before: Vec<ComingPart> = mine.cloned().collect();
+                    let mine: Vec<ComingPart> = season_parts::unplaced(
+                        &show.id,
+                        &listed.seasons,
+                        &found,
+                        &in_split.seasons,
+                        show.season_list(),
+                        today,
+                    )
+                    .into_iter()
+                    .collect();
+                    if mine != before {
+                        self.parts = season_parts::replaced(&self.parts, &show.id, mine);
+                    }
+                }
             }
             // What the phone's season check writes (the entry's own lookup
             // id only: a show matched by its title is not written to).
@@ -1505,6 +1589,13 @@ impl<'a> Check<'a> {
                 Some(found) => self.record.splits.insert(show.id.clone(), found),
                 None => self.record.splits.remove(&show.id),
             };
+            // The split the seasons found here are numbered in, kept on
+            // each so one found before the show's split changes is told.
+            let split_id = show
+                .seasons_from
+                .clone()
+                .or_else(|| in_split.from.clone())
+                .or_else(|| in_split.found.clone());
             let coming = self.season_changes(show, &in_split, listed.canceled, writes);
             let mut items = Vec::new();
             for season in coming {
@@ -1532,6 +1623,7 @@ impl<'a> Check<'a> {
                     source: id.clone(),
                     provider: source.name().to_owned(),
                     cover_url: None,
+                    split: split_id.clone(),
                     kind: Kind::Season {
                         show: show.id.clone(),
                         number: season.season,
@@ -1846,6 +1938,7 @@ impl<'a> Check<'a> {
                     key,
                     provider: provider.to_owned(),
                     cover_url: part.cover.clone(),
+                    split: None,
                     kind: Kind::Part {
                         series: display.clone(),
                     },
@@ -1980,6 +2073,7 @@ impl<'a> Check<'a> {
                             key: hit.source.clone(),
                             provider: source.name().to_owned(),
                             cover_url: hit.cover_url.clone(),
+                            split: None,
                             kind: Kind::Franchise {
                                 series: display.clone(),
                             },
@@ -2299,6 +2393,7 @@ impl<'a> Check<'a> {
                 key: found_key,
                 provider: source.name().to_owned(),
                 cover_url: hit.cover_url.clone(),
+                split: None,
                 kind: Kind::Creator,
                 reasons: Vec::new(),
                 also: Vec::new(),
@@ -3363,6 +3458,105 @@ mod tests {
         assert_eq!(authors[0].key(), "authors/j-k-rowling");
     }
 
+    /// A found season carries the split it is numbered in, and one found
+    /// before its show's split changed is stale: never listed.
+    #[test]
+    fn a_found_season_names_its_split_and_is_stale_once_the_shows_split_changes() {
+        use lookup::split::scripted::{Scripted, anilist_split, frieren, frieren_chain};
+        use lookup::split::{ANILIST, TMDB_SEASONS};
+        let entry = frieren(&frieren_chain()[..2], Some(ANILIST));
+        let mut library = library();
+        library.entries = vec![entry.clone()];
+        let source: Arc<dyn Source> = Arc::new(Scripted::new(
+            ANILIST,
+            frieren_chain(),
+            vec![anilist_split()],
+        ));
+        let outcome = run(
+            &Service::with(vec![source], true),
+            &library,
+            today(),
+            &Settings::default(),
+            &Record::default(),
+            None,
+        );
+        let record = outcome.record.unwrap();
+        let item = record
+            .items
+            .iter()
+            .find(|item| matches!(item.kind, Kind::Season { number: 3, .. }))
+            .unwrap();
+        // It fits the split: numbered in it, and saying so.
+        assert_eq!(item.split.as_deref(), Some(ANILIST));
+        assert!(!item.is_stale(&library, &record.splits));
+        // The show moved to another split since: the number is not one of
+        // its seasons' any more.
+        let mut moved = library.clone();
+        moved.entries[0].seasons_from = Some(TMDB_SEASONS.to_owned());
+        assert!(item.is_stale(&moved, &record.splits));
+        // The same for a split told from the seasons' shape.
+        let mut shaped = library.clone();
+        shaped.entries[0].seasons_from = None;
+        let told = BTreeMap::from([(entry.id.clone(), TMDB_SEASONS.to_owned())]);
+        assert!(item.is_stale(&shaped, &told));
+        assert!(!item.is_stale(&shaped, &BTreeMap::new()));
+        // A season found before seasons named their split is stale for a
+        // show that names one.
+        let untagged = Found {
+            split: None,
+            ..item.clone()
+        };
+        assert!(untagged.is_stale(&library, &record.splits));
+        // And the page does not list it.
+        let mut state = State::default();
+        state.finish(
+            Outcome {
+                record: Some(record.clone()),
+                ..Outcome::failed("test")
+            },
+            crate::clock::Timestamp::now(),
+        );
+        let settings = Settings::default();
+        assert_eq!(state.visible(&library, &settings).len(), 1);
+        assert!(state.visible(&moved, &settings).is_empty());
+    }
+
+    /// The record of a build that numbered a found season whatever split
+    /// its show was in (One Punch Man's "Season 5", 2026-11-18) loses its
+    /// seasons on reading, and their shows are asked again.
+    #[test]
+    fn an_older_records_found_seasons_are_dropped_and_their_shows_asked_again() {
+        let season = json!({
+            "media": "anime", "title": "One Punch Man", "sub": "Season 5",
+            "released": "2027-01-09", "why": "Next season of One Punch Man",
+            "key": "anime/one-punch-man-2015#5", "source": "anilist:21087",
+            "provider": "AniList", "found": "2026-11-18",
+            "owner": "shows/anime/one-punch-man-2015", "kind": "season",
+            "show": "anime/one-punch-man-2015", "number": 5,
+        });
+        let json = |version: u64| {
+            json!({
+                "version": version,
+                "items": [season],
+                "asked": ["shows/anime/one-punch-man-2015", "authors/stephen-king"],
+                "creators": {
+                    "authors/stephen-king": {"checked_on": "2026-11-21", "inactive": null},
+                },
+            })
+        };
+        let old = Record::from_json(&json(3)).unwrap();
+        assert!(old.items.is_empty());
+        assert_eq!(
+            old.asked.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["authors/stephen-king"]
+        );
+        // Nothing else of a version 3 record is asked again.
+        assert_eq!(old.creators.len(), 1);
+        let kept = Record::from_json(&json(RECORD_VERSION)).unwrap();
+        assert_eq!(kept.items.len(), 1);
+        assert_eq!(kept.asked.len(), 2);
+    }
+
     /// One run over a library that is Frieren alone, asked of `source`:
     /// the seasons found, and the parts recorded.
     fn frieren_run(
@@ -3679,14 +3873,24 @@ mod tests {
         let in_tmdb = [season(1, "2023-09-29")];
         let (seasons, parts) = frieren_run(source(), frieren(&in_tmdb, Some(TMDB_SEASONS)));
         assert_eq!(seasons, [(2, "2027-10".to_owned())]);
-        assert!(parts.is_empty());
+        // AniList's part has no season in this split: "New episodes"
+        // with its date, and no number.
+        assert_eq!(parts.len(), 1);
+        assert!(parts[0].is_unplaced());
+        assert_eq!(
+            parts[0].key(),
+            format!("{}#new", lookup::split::scripted::FRIEREN)
+        );
+        assert_eq!(parts[0].released, Released::parse("2027-01-15").unwrap());
         // From before `seasons_from`, with a TMDB list that is that one
         // season exactly: it stays TMDB's, so AniList's seasons are not
         // offered on top of it (the phone's "no re-split").
         let mut exact = source();
         exact.splits[1].seasons.truncate(1);
         let (seasons, parts) = frieren_run(exact, frieren(&in_tmdb, None));
-        assert!(seasons.is_empty() && parts.is_empty());
+        assert!(seasons.is_empty());
+        // What AniList has coming is new episodes there, never a season.
+        assert!(parts.iter().all(ComingPart::is_unplaced) && parts.len() == 1);
         // Seasons set by hand are not asked about.
         let manual: Vec<Season> = frieren_chain()[..1]
             .iter()

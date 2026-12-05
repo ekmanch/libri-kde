@@ -17,7 +17,10 @@
 //! when its season is Want, In progress or Done (new episodes of
 //! something watched) and hidden by Not interested under its key
 //! (`anime/frieren#3.2`, `upcoming.not_interested` in `settings.json`,
-//! the phone's list). The order is as before:
+//! the phone's list). Episodes on their way that the entry's split has
+//! no season for are such a row too, "Title · New episodes" under the key
+//! `anime/one-punch-man#new`, wanted when a season of the show is
+//! (2026-12-05; `season_parts`). The order is as before:
 //! undated rows last, then by title; the page groups that order under the
 //! month ("November", "January 2027" outside this year), the year alone
 //! ("2027") and "Date not set", consecutive rows only, as the phone does.
@@ -51,7 +54,9 @@ pub struct Upcoming<'a> {
 }
 
 impl<'a> Upcoming<'a> {
-    /// "Season 3" for a season row, "Season 3, Part 2" for a part.
+    /// "Season 3" for a season row, "Season 3, Part 2" for a part, "New
+    /// episodes" for episodes the entry's split has no season for
+    /// (season and part 0).
     pub fn sub(&self) -> Option<String> {
         match (self.season, self.part) {
             (Some(season), Some(part)) => Some(season_parts::label(season, part)),
@@ -225,10 +230,24 @@ fn part_rows<'a>(
         let Some(entry) = library.entry(&part.entry_id) else {
             continue;
         };
-        let mut seasons = entry.season_list().iter();
-        let wanted = seasons
-            .find(|s| s.season == part.season)
-            .is_some_and(wants_part);
+        let seasons = entry.season_list();
+        let wanted = if part.is_unplaced() {
+            // New episodes the split has no season for: wanted when a
+            // season of the show is, unless the show has a season of its
+            // own coming on that date by now (the phone's
+            // `wantsNewEpisodes` and `comingPartItems`).
+            let placed = seasons.iter().any(|s| {
+                s.released.is_some_and(|r| {
+                    !r.is_released_on(today) && season_parts::same_release(part.released, r)
+                })
+            });
+            !placed && entry.status != EntryStatus::Dnf && seasons.iter().any(wants_part)
+        } else {
+            let mut seasons = seasons.iter();
+            seasons
+                .find(|s| s.season == part.season)
+                .is_some_and(wants_part)
+        };
         if !wanted
             || entry.seasonal_only
             || part.released.is_released_on(today)
@@ -456,6 +475,59 @@ mod tests {
 
     /// A later part of a season is its own row: while its season is
     /// Want, In progress or Done, until its day, unless hidden.
+    /// Episodes the show's split has no season for: "New episodes" with
+    /// their date under the key "<id>#new", never a numbered season.
+    #[test]
+    fn episodes_the_split_has_no_season_for_are_a_new_episodes_row() {
+        const ANIME: &str = "anime/frieren-beyond-journeys-end-2023";
+        let mut library = library();
+        let released = Released::parse("2027-01-09").unwrap();
+        let mut coming = Coming {
+            parts: vec![ComingPart::new_episodes(ANIME, released)],
+            hidden: BTreeSet::new(),
+        };
+        let key = format!("{ANIME}#new");
+        let rows = library_upcoming(&library, today(), &Picked::default(), &coming);
+        let row = rows.iter().find(|row| row.key() == key).unwrap();
+        assert_eq!(row.sub().as_deref(), Some("New episodes"));
+        assert_eq!(
+            row.full_title(),
+            "Frieren: Beyond Journey's End · New episodes"
+        );
+        assert_eq!(row.released, Some(released));
+        let listed = |library: &Library, coming: &Coming| {
+            let rows = library_upcoming(library, today(), &Picked::default(), coming);
+            rows.iter().any(|row| row.key() == key)
+        };
+        // Not interested hides it by its key.
+        coming.hidden.insert(key.clone());
+        assert!(!listed(&library, &coming));
+        assert_eq!(hidden_parts(&library, today(), &coming).len(), 1);
+        coming.hidden.clear();
+        // A season of the show's own coming on that date (a day apart):
+        // that season is the row, and the episodes are not listed twice.
+        let show = library.entries.iter_mut().find(|e| e.id == ANIME).unwrap();
+        let mut seasons = show.season_list().to_vec();
+        let before = seasons.clone();
+        seasons.push(Season {
+            season: 9,
+            released: Released::parse("2027-01-10"),
+            status: None,
+            fresh: None,
+            manual: None,
+        });
+        show.seasons = Some(seasons);
+        assert!(!listed(&library, &coming));
+        // A show with no season set (never started) has none on the list.
+        let show = library.entries.iter_mut().find(|e| e.id == ANIME).unwrap();
+        let unset = before.iter().map(|s| Season {
+            status: None,
+            ..s.clone()
+        });
+        show.seasons = Some(unset.collect());
+        assert!(!listed(&library, &coming));
+    }
+
     #[test]
     fn a_coming_part_is_a_row_of_its_own() {
         const ANIME: &str = "anime/frieren-beyond-journeys-end-2023";

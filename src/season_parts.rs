@@ -12,6 +12,17 @@
 //! `anime/frieren#3.2` names the same part everywhere: Not interested
 //! hides the Coming soon row by it, and `just_released` lists it by it.
 //!
+//! A part's numbers are those of the split the entry's seasons are in,
+//! never a source's own: a part is recorded only for an entry in the
+//! source's own split. Episodes a source dates that the entry's split has
+//! no season for (a TMDB episode group nobody keeps up, a "Part 2" of
+//! AniList's on a show kept as its story arcs) are recorded with no
+//! number at all (`ComingPart::new_episodes`, season and part 0, the key
+//! `anime/one-punch-man#new`): Coming soon lists them as "New episodes"
+//! with their date, and no season is added for them (owner's decision,
+//! 2026-12-05, after One Punch Man, kept as a TMDB group of two arcs, was
+//! offered and given AniList's "season 5"; the phone's `ComingPart`).
+//!
 //! The lookup lists a part only until it is out. One that came out in the
 //! last month stays recorded, for Just released; Coming soon lists only
 //! what is still ahead.
@@ -22,7 +33,7 @@ use serde_json::{Value, json};
 
 use crate::lookup::ComingSeasonPart;
 use crate::lookup::store::JsonFile;
-use crate::model::{Date, Library, Released};
+use crate::model::{Date, Library, Released, Season};
 use crate::shared;
 
 /// One later part of a season of an entry in the library.
@@ -35,9 +46,26 @@ pub struct ComingPart {
 }
 
 impl ComingPart {
+    /// Episodes on their way that the entry's split has no season for.
+    pub fn new_episodes(entry_id: &str, released: Released) -> ComingPart {
+        ComingPart {
+            entry_id: entry_id.to_owned(),
+            season: 0,
+            part: 0,
+            released,
+        }
+    }
+
+    /// Whether these are new episodes with no place in the entry's split:
+    /// no season of the show is theirs.
+    pub fn is_unplaced(&self) -> bool {
+        self.season == 0
+    }
+
     /// The key Not interested hides the row by and `just_released` lists
     /// the part by: the season's key with the part after a dot,
-    /// `anime/frieren#3.2`.
+    /// `anime/frieren#3.2`; `anime/one-punch-man#new` for new episodes
+    /// with no place in the split.
     pub fn key(&self) -> String {
         shared::part_key(&self.entry_id, Some(self.season), Some(self.part))
     }
@@ -67,9 +95,62 @@ impl ComingPart {
     }
 }
 
-/// "Season 3, Part 2".
+/// What a "New episodes" row is called.
+pub const NEW_EPISODES: &str = "New episodes";
+
+/// "Season 3, Part 2"; "New episodes" for season 0, episodes the entry's
+/// split has no season for.
 pub fn label(season: u32, part: u32) -> String {
+    if season == 0 {
+        return NEW_EPISODES.to_owned();
+    }
     format!("Season {season}, Part {part}")
+}
+
+/// Whether two sources' dates are the same release: two exact days within
+/// a week of each other (the sources differ by a time zone, or by a
+/// premiere and its broadcast), else agreeing as far as both go (the
+/// phone's `SeasonCheck.sameRelease`).
+pub fn same_release(a: Released, b: Released) -> bool {
+    if a.day.is_some() && b.day.is_some() {
+        return a.available_from().days_until(b.available_from()).abs() <= 7;
+    }
+    a.year == b.year
+        && match (a.month, b.month) {
+            (Some(x), Some(y)) => x == y,
+            _ => true,
+        }
+}
+
+/// The episodes on their way that a show's split has no season for, for a
+/// show in a split that is not its provider's own (the phone's
+/// `SeasonCheck._newEpisodes`): the earliest season of the provider's own
+/// list (`own`) or later part of one (`parts`) that is dated, not out,
+/// and dated unlike every season still to come of the split (`split`) and
+/// of the show (`existing`). A source's number never leaves here. `None`
+/// when the split places everything.
+pub fn unplaced(
+    entry_id: &str,
+    own: &[Season],
+    parts: &[ComingSeasonPart],
+    split: &[Season],
+    existing: &[Season],
+    today: Date,
+) -> Option<ComingPart> {
+    let ahead = |released: &Released| !released.is_released_on(today);
+    let seasons = |list: &[Season]| -> Vec<Released> {
+        let dates = list.iter().filter(|s| s.season > 0);
+        dates.filter_map(|s| s.released).filter(ahead).collect()
+    };
+    let mut placed = seasons(split);
+    placed.extend(seasons(existing));
+    let mut found = seasons(own);
+    found.extend(parts.iter().map(|p| p.released).filter(ahead));
+    found
+        .into_iter()
+        .filter(|date| !placed.iter().any(|p| same_release(*date, *p)))
+        .min_by_key(|date| date.available_from())
+        .map(|released| ComingPart::new_episodes(entry_id, released))
 }
 
 fn file(cache: &Path) -> JsonFile {
@@ -175,6 +256,74 @@ mod tests {
         );
         assert_eq!(parts[0].key(), "anime/frieren#3.2");
         assert_eq!(parts[0].label(), "Season 3, Part 2");
+    }
+
+    fn season(number: u32, released: &str) -> Season {
+        Season {
+            season: number,
+            released: Released::parse(released),
+            status: None,
+            fresh: None,
+            manual: None,
+        }
+    }
+
+    /// One Punch Man kept as a TMDB group of two story arcs while AniList
+    /// dates a "Season 3 Part 2": what the split has no season for is
+    /// "New episodes" with the date, never a numbered season or part.
+    #[test]
+    fn what_the_split_has_no_season_for_is_new_episodes_without_a_number() {
+        let today = Date::parse("2026-12-05").unwrap();
+        let id = "anime/one-punch-man-2015";
+        let chain = [
+            season(1, "2015-10-05"),
+            season(2, "2019-04-10"),
+            season(3, "2025-10-12"),
+        ];
+        let arcs = [season(1, "2015-10-05"), season(2, "2015-11-02")];
+        let part = [found(3, 2, "2027-01-09")];
+        // No season of the split is dated so: new episodes.
+        let episodes = unplaced(id, &chain, &part, &arcs, &arcs, today).unwrap();
+        assert!(episodes.is_unplaced());
+        assert_eq!((episodes.season, episodes.part), (0, 0));
+        assert_eq!(episodes.released, Released::parse("2027-01-09").unwrap());
+        assert_eq!(episodes.key(), "anime/one-punch-man-2015#new");
+        assert_eq!(episodes.label(), "New episodes");
+        // It reads back from the file as it was written.
+        let dir = TempDir::new("season-parts-new");
+        write(&dir.0, std::slice::from_ref(&episodes));
+        assert_eq!(read(Some(&dir.0)), [episodes]);
+        // It fits the split: a season of the split still to come is dated
+        // as the source dates it (a day apart, another time zone), so it
+        // is that season and nothing is left over.
+        let listed = [arcs[0].clone(), arcs[1].clone(), season(3, "2027-01-10")];
+        assert_eq!(unplaced(id, &chain, &part, &listed, &arcs, today), None);
+        // The show has a season coming on that date already (written in
+        // another numbering by an older build): not listed twice.
+        let stray = [arcs[0].clone(), arcs[1].clone(), season(5, "2027-01-09")];
+        assert_eq!(unplaced(id, &chain, &part, &arcs, &stray, today), None);
+        // An announced season of the source's own list counts as a part
+        // does, and the earliest unplaced date is the one recorded.
+        let mut longer = chain.to_vec();
+        longer.push(season(4, "2028"));
+        let episodes = unplaced(id, &longer, &part, &arcs, &arcs, today).unwrap();
+        assert_eq!(episodes.released, Released::parse("2027-01-09").unwrap());
+        let later = unplaced(id, &longer, &[], &arcs, &arcs, today).unwrap();
+        assert_eq!(later.released, Released::parse("2028").unwrap());
+        // What is out already is nobody's new episodes.
+        assert_eq!(unplaced(id, &chain, &[], &arcs, &arcs, today), None);
+    }
+
+    #[test]
+    fn two_sources_dates_are_one_release_within_a_week_or_as_far_as_both_go() {
+        let date = |text: &str| Released::parse(text).unwrap();
+        let day = date("2027-01-10");
+        assert!(same_release(day, date("2027-01-09")));
+        assert!(same_release(day, date("2027-01-17")));
+        assert!(!same_release(day, date("2027-01-18")));
+        assert!(same_release(day, date("2027-01")));
+        assert!(same_release(day, date("2027")));
+        assert!(!same_release(day, date("2027-02")));
     }
 
     #[test]

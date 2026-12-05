@@ -2288,6 +2288,48 @@ mod tests {
         assert_eq!(from(&app, frieren), None);
     }
 
+    /// A season found before its show's split changed has another
+    /// split's number: it is not listed, and Add puts no season on the
+    /// show; what it dated is "New episodes" until the next check (One
+    /// Punch Man's "season 5", 2026-12-05).
+    #[test]
+    fn a_season_found_before_the_shows_split_changed_is_never_added() {
+        let mut app = on_page();
+        let key = "shows/severance-2022#3";
+        let offered = |app: &App| {
+            let rows = app
+                .discover
+                .visible(app.repo.library(), &app.shared.settings);
+            rows.iter().any(|f| f.key == key)
+        };
+        assert!(offered(&app));
+        let before = app
+            .repo
+            .library()
+            .entry("shows/severance-2022")
+            .unwrap()
+            .season_list()
+            .to_vec();
+        // The show's seasons are said to be in another split now.
+        app.apply(crate::repo::Operation::SetSeasonsFrom {
+            id: "shows/severance-2022".into(),
+            from: "tmdb:group:arcs".into(),
+        });
+        assert!(!offered(&app), "stale: no longer listed");
+        let _ = app.update(lib(Message::AddFound(key.into())));
+        let show = app.repo.library().entry("shows/severance-2022").unwrap();
+        assert_eq!(show.season_list(), before, "no season in another numbering");
+        // Its date is kept in sight without a number.
+        let episodes = app
+            .season_parts
+            .iter()
+            .find(|part| part.entry_id == "shows/severance-2022")
+            .unwrap();
+        assert!(episodes.is_unplaced());
+        assert_eq!(episodes.key(), "shows/severance-2022#new");
+        assert_eq!(Some(episodes.released), Released::parse("2027"));
+    }
+
     #[test]
     fn adding_a_found_season_puts_it_on_the_show_and_a_title_opens_the_add_form() {
         let mut app = on_page();
