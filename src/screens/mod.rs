@@ -139,7 +139,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
     // The conflict dialog and the token warning sit over every dialog.
     let screen = following::overlay(app, screen);
     let screen = entry::overlay(app, plans::overlay(app, screen));
-    token::overlay(app, shell::conflict_overlay(app, screen))
+    let screen = token::overlay(app, shell::conflict_overlay(app, screen));
+    // No pointing hand over anything pressable (`ui::arrow`).
+    crate::ui::arrow::Arrow::new(screen).into()
 }
 
 /// The screen's part of the window title, or `None` for plain "Libri".

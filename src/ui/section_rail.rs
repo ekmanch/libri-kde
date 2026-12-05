@@ -388,7 +388,7 @@ where
         // Held, the pointer is the rail's wherever it is, so nothing under
         // it lights up.
         if tree.state.downcast_ref::<State>().dragging {
-            return mouse::Interaction::Pointer;
+            return mouse::Interaction::Idle;
         }
         self.children
             .iter()

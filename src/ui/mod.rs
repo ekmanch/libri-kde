@@ -1,6 +1,7 @@
 //! Widgets shared by every screen. Anything that repeats across screens
 //! (rows, chips, buttons, search field) lives here, never copied.
 
+pub mod arrow;
 pub mod calendar;
 pub mod chip;
 pub mod context;

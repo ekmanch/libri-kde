@@ -438,6 +438,7 @@ Artist photos from Apple Music, kept in the library repo (owner's decisions of 2
 - [ ] An episode list says nothing of where it is from; the phone credits "TMDB and AniList" when an anime season's titles are TMDB's. The stored provider is the lookup's name ("AniList") here
 - [ ] Home's Coming soon and the type panels' glance list entries only: show the later parts of seasons there too.
 - [ ] Canvas: the "Home: just released" boards show the grid view only; in the list and text views the app puts the section first in the right column, above Coming soon (dots for covers in the text view).
+- [x] The pointer stays an arrow over covers, rows, chips and buttons: iced's button asked for the pointing hand, so the pointer changed shape all the way across a grid. `ui::arrow` wraps the whole view and its overlays; the text beam, the grabbing hand and the cover's magnifier stay. Done 2026-12-05
 
 ### Plans
 
