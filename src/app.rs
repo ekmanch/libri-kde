@@ -99,7 +99,7 @@ const TYPED_ON: std::time::Duration = std::time::Duration::from_millis(300);
 /// after `EXIT_GRACE` the process ends where it stands. Nothing is lost:
 /// the library and `pending.json` are on disk before a save is sent, and
 /// the next start settles a save cut off on its way (`sync::Engine`).
-fn quit() -> Task<Message> {
+pub(crate) fn quit() -> Task<Message> {
     Task::future(async {
         discover::cancel();
         lookup::apple_artists::cancel();
@@ -293,6 +293,9 @@ pub struct App {
     /// When the message being handled arrived (`update_at`), so a slide
     /// it starts is timed from it.
     now: Instant,
+    /// The screenshot tour while it runs (`LIBRI_SHOT_TOUR`).
+    #[cfg(debug_assertions)]
+    pub tour: Option<Box<crate::tour::Tour>>,
 }
 
 #[derive(Debug, Clone)]
@@ -359,6 +362,9 @@ pub enum Message {
         work: covers::backfill::Work,
         result: Result<Option<Vec<u8>>, lookup::Failure>,
     },
+    /// The screenshot tour's clock and its captures.
+    #[cfg(debug_assertions)]
+    Tour(crate::tour::Message),
 }
 
 #[derive(Debug, Clone)]
@@ -561,6 +567,10 @@ impl App {
     /// connect, branch, file, create, existing, done).
     fn boot() -> (App, Task<Message>) {
         let var = |name| std::env::var(name).ok();
+        #[cfg(debug_assertions)]
+        if var("LIBRI_SHOT_TOUR").is_some() {
+            return crate::tour::boot();
+        }
         let screen = var("LIBRI_SCREEN")
             .and_then(|name| Screen::from_name(&name))
             .unwrap_or_default();
@@ -866,6 +876,8 @@ impl App {
             loading: false,
             mock: true,
             now: std::time::Instant::now(),
+            #[cfg(debug_assertions)]
+            tour: None,
         };
         app.refresh_follows();
         app
@@ -1156,7 +1168,7 @@ impl App {
 
     /// The settings changed: Settings' own three follow them, and the
     /// follows are counted again.
-    fn shared_changed(&mut self) {
+    pub(crate) fn shared_changed(&mut self) {
         let shared = &self.shared.settings;
         self.settings.timeline = shared.timeline;
         self.settings.seasonal = shared.seasonal;
@@ -1639,7 +1651,7 @@ impl App {
     // `lookup::apple_artists`; DESIGN.md "Artist photos").
 
     /// Whether a lookup of the Add and Edit dialog is on its way.
-    fn lookup_running(&self) -> bool {
+    pub(crate) fn lookup_running(&self) -> bool {
         match &self.dialog {
             Some(entry::Dialog::Form(form) | entry::Dialog::Tags(form)) => {
                 form.searching || form.fetching.is_some() || form.choices_loading
@@ -2375,6 +2387,10 @@ impl App {
     /// new one. The splash and the setup are not places to come back to.
     /// The title bar follows the theme.
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        #[cfg(debug_assertions)]
+        if self.tour.is_some() {
+            return crate::tour::update(self, message);
+        }
         self.update_at(message, Instant::now())
     }
 
@@ -3448,6 +3464,9 @@ impl App {
             Message::PhotoFound { work, result } => return self.photo_found(work, result),
             Message::PhotoHistory(result) => return self.sharper_history(result),
             Message::PhotoSharper { work, result } => return self.photo_sharper(work, result),
+            // The tour takes its own messages before they come here.
+            #[cfg(debug_assertions)]
+            Message::Tour(_) => {}
             Message::Lookup(artwork::Message::Prune) => {
                 // Discover's covers belong to no entry; the prune keeps
                 // them too, hidden ones included.
@@ -3499,6 +3518,10 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        #[cfg(debug_assertions)]
+        if self.tour.is_some() {
+            return crate::tour::view(screens::view(self));
+        }
         screens::view(self)
     }
 
@@ -3651,6 +3674,10 @@ impl App {
                 time::every(Duration::from_millis(250))
                     .map(|_| Message::Discover(discover::Message::Tick)),
             );
+        }
+        #[cfg(debug_assertions)]
+        if self.tour.is_some() {
+            subscriptions.push(crate::tour::subscription());
         }
         if self.engine.is_some() {
             let interval = if self.focused {

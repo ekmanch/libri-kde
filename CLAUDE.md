@@ -45,6 +45,7 @@ Desktop front end (KDE Plasma on CachyOS) for my personal media library: movies,
 - `clock`: timestamps as GitHub and the sync files write them, local dates, "5 minutes ago".
 - `animation`: Plasma's animation speed (`AnimationDurationFactor` in `kdeglobals`, 0 is instant) and the timing of a slide; `ui::slide` moves a widget sideways for the details drawer.
 - `fixtures`: the bundled fixture library.
+- `tour` (debug builds only): the screenshot tour, `LIBRI_SHOT_TOUR`: the run on a read-only copy of the real files, the settle-and-capture loop and the checklist (`tour`), and every state as the messages that show it (`tour::steps`). A new screen, dialog or state gets a step there.
 
 ## Git rules
 
@@ -71,6 +72,7 @@ LIBRI_SCREEN=plans cargo run       # a mock run on another screen: splash, setup
 LIBRI_SYNC=expired cargo run       # the sync row's state: synced, saving, offline, error, not-found, conflict, unreadable, expired; expires-in-6 shows the warning
 LIBRI_LOCAL=1 cargo run            # disconnected with the library kept on this computer (local mode)
 LIBRI_SHOT=settings cargo test --test screenshots -- --ignored capture_every_screen   # only the captures whose name contains it; LIBRI_SHOT_THEME=charcoal,mocha picks other themes than Graphite, Light and Glass, LIBRI_SHOT_FLAT=1 the flat style (named "-flat")
+LIBRI_SHOT_TOUR=1 cargo run        # the screenshot tour: every screen and state of the real library, read-only (a copy under the temp dir; no sync, no wallet, no daily check), each window saved to design/screenshots/<area>/<name>-dark.png (git-ignored) and listed in design/screens.md; with LIBRI_THEME=light the -light set; LIBRI_SHOT=plans/ only the states whose area/name contains it. The window ignores the pointer and the keyboard while it runs
 LIBRI_PLASMA=light cargo run       # a light Plasma, for the System theme (any value stops following the portal)
 LIBRI_THEME=glass cargo run        # starts in a theme: system, graphite, charcoal, mocha, glass, light; LIBRI_FLAT=1 for the flat style. With LIBRI_THEME, LIBRI_FLAT or LIBRI_PLASMA set the preferences are read but never written
 LIBRI_FIRST_RUN=1 cargo run        # no repository yet (the splash's first-run line, Settings not connected)

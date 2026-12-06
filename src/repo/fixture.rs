@@ -18,6 +18,15 @@ impl FixtureLibraryRepository {
     }
 }
 
+impl FixtureLibraryRepository {
+    /// `library` kept in memory: the screenshot tour's copy of the real
+    /// one, which its states change and nothing writes.
+    #[cfg(debug_assertions)]
+    pub fn of(library: Library) -> Self {
+        FixtureLibraryRepository { library }
+    }
+}
+
 impl LibraryRepository for FixtureLibraryRepository {
     fn library(&self) -> &Library {
         &self.library

@@ -449,6 +449,21 @@ impl Artwork {
         self.changed_at = None;
     }
 
+    /// Whether a lookup, a download or a blur is queued or on its way
+    /// (the screenshot tour waits for none).
+    #[cfg(debug_assertions)]
+    pub fn busy(&self) -> bool {
+        !self.resolving.is_empty()
+            || !self.queue.is_empty()
+            || !self.downloading.is_empty()
+            || !self.image_queue.is_empty()
+            || !self.blurring.is_empty()
+            || self.platforms_loading
+            || self.series.values().any(|state| state.loading)
+            || self.episodes.values().any(|state| state.loading)
+            || self.tracks.values().any(|state| state.loading)
+    }
+
     // What the views read.
 
     /// What identifies the entry for its record: a change to any of these

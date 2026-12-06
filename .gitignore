@@ -31,5 +31,8 @@ rustc-ice-*.txt
 # Screen captures from tests/screenshots.rs
 /screenshots
 
+# The screenshot tour's captures (LIBRI_SHOT_TOUR, src/tour)
+/design/screenshots/
+
 # API keys for the lookup providers (phase 4); never committed
 /secrets.json

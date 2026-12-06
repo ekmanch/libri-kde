@@ -34,6 +34,8 @@ pub mod storage;
 pub mod sync;
 pub mod tags;
 pub mod theme;
+#[cfg(debug_assertions)]
+pub mod tour;
 pub mod ui;
 pub mod upcoming;
 pub mod wallet;

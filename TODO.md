@@ -449,6 +449,7 @@ Artist photos from Apple Music, kept in the library repo (owner's decisions of 2
 - [ ] Home's Coming soon and the type panels' glance list entries only: show the later parts of seasons there too.
 - [ ] Canvas: the "Home: just released" boards show the grid view only; in the list and text views the app puts the section first in the right column, above Coming soon (dots for covers in the text view).
 - [x] The pointer stays an arrow over covers, rows, chips and buttons: iced's button asked for the pointing hand, so the pointer changed shape all the way across a grid. `ui::arrow` wraps the whole view and its overlays; the text beam, the grabbing hand and the cover's magnifier stay. Done 2026-12-05
+- [x] A screenshot tour of the real app, for rebuilding the design in Figcraft (the phone got the same over ADB): `LIBRI_SHOT_TOUR=1 cargo run` (debug builds only) steps through every screen and state with the app's own messages on a read-only copy of the library, and saves each window as a PNG under `design/screenshots/<area>/` (git-ignored); `design/screens.md` is the checklist it writes. Done 2026-12-06.
 
 ### Plans
 

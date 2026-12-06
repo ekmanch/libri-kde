@@ -73,6 +73,12 @@ impl Kept {
         }
     }
 
+    /// Whether the renderer still owes an answer about a picture.
+    #[cfg(debug_assertions)]
+    pub fn waiting(&self) -> bool {
+        !self.asked.is_empty()
+    }
+
     /// How many pictures are held.
     pub fn len(&self) -> usize {
         self.held.len()

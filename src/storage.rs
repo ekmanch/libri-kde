@@ -13,9 +13,34 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+/// A folder that stands in for the three homes from now on, with `data`,
+/// `cache` and `config` in it: the screenshot tour's copy of the files
+/// (`tour`), so nothing it does reaches the real ones.
+#[cfg(debug_assertions)]
+static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(debug_assertions)]
+pub fn use_root(root: PathBuf) {
+    let _ = ROOT.set(root);
+}
+
+/// `name` under the root that stands in for the homes, when there is one.
+fn rooted(name: &str) -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    return ROOT.get().map(|root| root.join(name));
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = name;
+        None
+    }
+}
+
 /// `$XDG_DATA_HOME/libri`, or `~/.local/share/libri`. `None` without a
 /// home folder.
 pub fn data_dir() -> Option<PathBuf> {
+    if let Some(dir) = rooted("data") {
+        return Some(dir);
+    }
     xdg_dir(
         std::env::var_os("XDG_DATA_HOME"),
         std::env::var_os("HOME"),
@@ -26,6 +51,9 @@ pub fn data_dir() -> Option<PathBuf> {
 /// `$XDG_CACHE_HOME/libri`, or `~/.cache/libri`: what can be fetched
 /// again (covers, track lists, episodes, series, the IGDB token).
 pub fn cache_dir() -> Option<PathBuf> {
+    if let Some(dir) = rooted("cache") {
+        return Some(dir);
+    }
     xdg_dir(
         std::env::var_os("XDG_CACHE_HOME"),
         std::env::var_os("HOME"),
@@ -35,6 +63,9 @@ pub fn cache_dir() -> Option<PathBuf> {
 
 /// `$XDG_CONFIG_HOME/libri`, or `~/.config/libri`.
 pub fn config_dir() -> Option<PathBuf> {
+    if let Some(dir) = rooted("config") {
+        return Some(dir);
+    }
     xdg_dir(
         std::env::var_os("XDG_CONFIG_HOME"),
         std::env::var_os("HOME"),
