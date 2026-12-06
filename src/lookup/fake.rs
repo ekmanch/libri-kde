@@ -867,7 +867,8 @@ pub fn seasons(source: &str) -> Option<super::ShowSeasons> {
 /// The ways the fake splits a fixture show into seasons, for "Split
 /// into": Frieren by AniList's chain (the automatic one, which the TMDB
 /// list splits alike), by the chain's parts as a streaming service lists
-/// them, and by story arc; Severance by its season list and as one run.
+/// them, and by story arc; Severance by its season list, as one run and
+/// by a story-arc group that stops after its first season.
 pub fn season_splits(source: &str) -> Option<Vec<SeasonSplit>> {
     let span = |n: u32, episodes: Option<u32>, released: &str| {
         SeasonSpan::new(n, episodes, Released::parse(released))
@@ -922,6 +923,18 @@ pub fn season_splits(source: &str) -> Option<Vec<SeasonSplit>> {
                 "tmdb:group:fake-severance-run",
                 vec![span(1, Some(19), "2022-02-18")],
             ),
+            // A group nobody kept up: the first season's episodes alone,
+            // so the picker says how much of the show it covers.
+            SeasonSplit {
+                arcs: true,
+                ..SeasonSplit::new(
+                    "tmdb:group:fake-severance-arcs",
+                    vec![
+                        arc(1, "Orientation", 4, "2022-02-18"),
+                        arc(2, "The Break Room", 5, "2022-03-11"),
+                    ],
+                )
+            },
         ]),
         _ => None,
     }

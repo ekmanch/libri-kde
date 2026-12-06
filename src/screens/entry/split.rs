@@ -96,7 +96,8 @@ pub fn dialog<'a>(
     let today = app.today;
     let rows = form.split_rows();
     let current = form.current_split_row(today);
-    let automatic = SeasonSplit::automatic(form.splits.as_deref().unwrap_or_default());
+    let splits = form.splits.as_deref().unwrap_or_default();
+    let automatic = SeasonSplit::automatic(splits);
 
     let episodes = rows.iter().map(|s| s.episodes()).max().unwrap_or(0);
     let mut about = if form.title.trim().is_empty() {
@@ -122,6 +123,7 @@ pub fn dialog<'a>(
             split.service.clone(),
             automatic.is_some_and(|a| std::ptr::eq(a, *split)),
             split.detail(),
+            split.covers_line(splits),
             i == selected,
             i == current,
             msg(Message::SelectSplit(i)),
@@ -136,6 +138,7 @@ pub fn dialog<'a>(
             None,
             false,
             BY_HAND_HELP.to_owned(),
+            None,
             selected == by_hand,
             current == by_hand,
             msg(Message::SelectSplit(by_hand)),
@@ -206,13 +209,16 @@ pub fn dialog<'a>(
 }
 
 /// One split: its name, the service it follows, "Automatic", the line
-/// describing its shape, and a check on the one the seasons are in.
+/// describing its shape, "Covers 24 of 37 episodes" for a group that
+/// has fewer episodes than the show, and a check on the one the seasons
+/// are in.
 #[allow(clippy::too_many_arguments)]
 fn option<'a>(
     name: String,
     service: Option<String>,
     automatic: bool,
     detail: String,
+    covers: Option<String>,
     selected: bool,
     current: bool,
     on_press: AppMessage,
@@ -240,15 +246,21 @@ fn option<'a>(
             }),
         );
     }
-    let mut line = row![
-        column![
-            title,
-            text(detail).size(12.5).line_height(1.4).color(tokens.sub),
-        ]
-        .spacing(3)
-        .width(Fill),
+    let mut about = column![
+        title,
+        text(detail).size(12.5).line_height(1.4).color(tokens.sub),
     ]
-    .spacing(12);
+    .spacing(3)
+    .width(Fill);
+    if let Some(covers) = covers {
+        about = about.push(
+            text(covers)
+                .size(12.5)
+                .font(font::SEMIBOLD)
+                .color(tokens.warning),
+        );
+    }
+    let mut line = row![about].spacing(12);
     if current {
         line = line.push(container(ui::icon(Icon::Check, 16.0, tokens.ink)).padding([2, 0]));
     }

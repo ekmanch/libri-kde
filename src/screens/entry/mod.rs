@@ -6018,6 +6018,36 @@ mod tests {
         assert_eq!(saved.seasons_from, None);
     }
 
+    /// A group that covers fewer episodes than the show says so in the
+    /// dialog (the fake's Severance has a story-arc group that stops
+    /// after the first season, 9 of 19 episodes); the others do not.
+    #[test]
+    fn split_into_marks_a_group_that_covers_fewer_episodes_than_the_show() {
+        const SEVERANCE: &str = "shows/severance-2022";
+        let mut app = app();
+        let entry = Entry {
+            source: Some("fake:show:severance".into()),
+            ..app.repo.library().entry(SEVERANCE).unwrap().clone()
+        };
+        app.apply(Operation::UpdateEntry(entry));
+        send(&mut app, Message::Edit(SEVERANCE.into()));
+        let f = form(&app);
+        let splits = f.splits.as_deref().unwrap();
+        let lines: Vec<Option<String>> = f
+            .split_rows()
+            .iter()
+            .map(|s| s.covers_line(splits))
+            .collect();
+        assert_eq!(
+            lines,
+            [None, Some("Covers 9 of 19 episodes".to_owned()), None],
+            "one run, the arcs, the season list"
+        );
+        assert!(!shows(&app, "Covers 9 of 19 episodes"), "not on the form");
+        send(&mut app, Message::OpenSplit);
+        assert!(shows(&app, "Covers 9 of 19 episodes"));
+    }
+
     #[test]
     fn a_show_every_source_splits_alike_has_no_split_into() {
         let mut app = app();

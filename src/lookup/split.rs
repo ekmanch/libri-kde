@@ -274,6 +274,34 @@ impl SeasonSplit {
         }
     }
 
+    /// How much of the show an episode group covers when it covers less
+    /// than the show has: its episodes and those of the list it is
+    /// measured against, the TMDB show's own seasons (the list a group's
+    /// episodes are taken from), else the regular list among `splits`.
+    /// `None` for a regular list, for a group with every episode and
+    /// while either count is unknown. One Punch Man's "Sagas" group has
+    /// 24 of the show's 37 episodes: its third arc is empty and season 3
+    /// is missing, so an entry kept in it never gets a new season
+    /// (owner's decision, 2026-12-05; the phone's same rule).
+    pub fn covers(&self, splits: &[SeasonSplit]) -> Option<(u32, u32)> {
+        if !self.ids.iter().all(|id| id.starts_with(TMDB_GROUP_PREFIX)) {
+            return None;
+        }
+        let whole = splits
+            .iter()
+            .find(|s| s.has(TMDB_SEASONS))
+            .or_else(|| SeasonSplit::regular_of(splits))?;
+        let (have, of) = (self.episodes(), whole.episodes());
+        (have > 0 && have < of).then_some((have, of))
+    }
+
+    /// "Covers 24 of 37 episodes", for a group that covers fewer episodes
+    /// than the show has ([`SeasonSplit::covers`]).
+    pub fn covers_line(&self, splits: &[SeasonSplit]) -> Option<String> {
+        let (have, of) = self.covers(splits)?;
+        Some(format!("Covers {have} of {of} episodes"))
+    }
+
     /// The splits as the picker lists them: fewest seasons first, the
     /// sources' order among equals (the phone's `SplitSheet.ordered`).
     pub fn ordered(splits: &[SeasonSplit]) -> Vec<&SeasonSplit> {
@@ -374,14 +402,19 @@ impl SeasonSplit {
     /// decision, 2026-11-04): the regular list, AniList's chain with its
     /// parts folded for an anime, else the TMDB show's own seasons;
     /// except for a long run, which takes one season per arc when the
-    /// sources have one, the coarsest of several. The first of `splits`
-    /// when there is no regular list.
+    /// sources have one, the coarsest of several. A group that covers
+    /// fewer episodes than the show has ([`SeasonSplit::covers`]) is
+    /// never picked: an entry in it would get no new season. The first
+    /// of `splits` when there is no regular list.
     pub fn automatic(splits: &[SeasonSplit]) -> Option<&SeasonSplit> {
         let regular = SeasonSplit::regular_of(splits);
         if regular.is_some_and(|r| r.long) {
             let mut arcs: Option<&SeasonSplit> = None;
             for s in splits {
-                if s.arcs && arcs.is_none_or(|a| s.count() < a.count()) {
+                if s.arcs
+                    && s.covers(splits).is_none()
+                    && arcs.is_none_or(|a| s.count() < a.count())
+                {
                     arcs = Some(s);
                 }
             }
@@ -1276,6 +1309,91 @@ mod tests {
         // Among the arcs splits alone: no regular list, the first stands.
         let splits = [more_arcs(), arcs()];
         assert_eq!(SeasonSplit::automatic(&splits), Some(&more_arcs()));
+    }
+
+    /// One Punch Man on 2026-12-06: TMDB's "Sagas" group has 24 of the
+    /// show's 37 episodes (its third arc is empty), and "Chronological
+    /// Order" has the specials too.
+    #[test]
+    fn a_group_with_fewer_episodes_than_the_show_says_so_and_is_never_automatic() {
+        let chain = SeasonSplit::new(
+            ANILIST,
+            vec![
+                span(1, 12, "2015-10-05"),
+                span(2, 12, "2019-04-10"),
+                span(3, 12, "2025-10-12"),
+            ],
+        );
+        let seasons = SeasonSplit::new(
+            TMDB_SEASONS,
+            vec![
+                span(1, 12, "2015-10-05"),
+                span(2, 12, "2019-04-10"),
+                span(3, 13, "2025-10-12"),
+            ],
+        );
+        let sagas = SeasonSplit {
+            arcs: true,
+            ..SeasonSplit::new(
+                "tmdb:group:sagas",
+                vec![
+                    arc(1, "Introduction", 4, "2015-10-05"),
+                    arc(2, "Hero Association", 20, "2015-11-02"),
+                ],
+            )
+        };
+        let chronological = SeasonSplit::new(
+            "tmdb:group:chronological",
+            vec![span(1, 19, "2015-10-05"), span(2, 19, "2019-04-03")],
+        );
+        let splits = [
+            chain.clone(),
+            seasons.clone(),
+            sagas.clone(),
+            chronological.clone(),
+        ];
+        // Measured against the TMDB show's own seasons, the list a
+        // group's episodes are taken from.
+        assert_eq!(sagas.covers(&splits), Some((24, 37)));
+        assert_eq!(
+            sagas.covers_line(&splits).as_deref(),
+            Some("Covers 24 of 37 episodes")
+        );
+        // A group with every episode and more, and the regular lists
+        // themselves, are whole.
+        assert_eq!(chronological.covers(&splits), None);
+        assert_eq!(chain.covers(&splits), None);
+        assert_eq!(seasons.covers(&splits), None);
+        // Without the TMDB list, against the regular one; with neither,
+        // or while a count is unknown, nothing is said.
+        assert_eq!(
+            sagas.covers(&[chain.clone(), sagas.clone()]),
+            Some((24, 36))
+        );
+        assert_eq!(sagas.covers(std::slice::from_ref(&sagas)), None);
+        let unknown = SeasonSplit::new(TMDB_SEASONS, vec![SeasonSpan::new(1, None, None)]);
+        assert_eq!(sagas.covers(&[unknown, sagas.clone()]), None);
+        // A long run never takes such a group on its own: the coarsest
+        // arcs split that is whole, else the regular list.
+        let long = SeasonSplit {
+            long: true,
+            ..one()
+        };
+        let auto = |splits: &[SeasonSplit]| SeasonSplit::automatic(splits).cloned();
+        assert_eq!(
+            more_arcs().covers(&[long.clone(), more_arcs()]),
+            Some((90, 148))
+        );
+        assert_eq!(auto(&[long.clone(), more_arcs()]), Some(long.clone()));
+        assert_eq!(auto(&[long.clone(), more_arcs(), arcs()]), Some(arcs()));
+        let short = SeasonSplit {
+            arcs: true,
+            ..SeasonSplit::new(
+                "tmdb:group:two",
+                vec![arc(1, "Hunter Exam", 26, "2011-10-02")],
+            )
+        };
+        assert_eq!(auto(&[long.clone(), short, arcs()]), Some(arcs()));
     }
 
     #[test]
