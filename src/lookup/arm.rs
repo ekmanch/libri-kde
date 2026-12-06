@@ -61,6 +61,16 @@ impl Arm {
         }
     }
 
+    /// ARM answering from recorded rows, nothing kept in a file.
+    #[cfg(test)]
+    pub fn replaying(replay: super::http::Replay) -> Arm {
+        Arm {
+            http: Http::replaying(replay),
+            file: None,
+            rows: Mutex::new(HashMap::new()),
+        }
+    }
+
     fn stored(&self, id: i64) -> Option<(ArmRow, Timestamp)> {
         let mut rows = self.rows.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(row) = rows.get(&id) {

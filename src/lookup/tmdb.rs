@@ -112,6 +112,16 @@ impl Tmdb {
         }
     }
 
+    /// TMDB answering from recorded answers, with a token that is never
+    /// sent.
+    #[cfg(test)]
+    pub fn replaying(replay: http::Replay) -> Tmdb {
+        Tmdb {
+            http: Http::replaying(replay),
+            ..Tmdb::new("recorded")
+        }
+    }
+
     fn require_configured(&self) -> Reply<()> {
         if self.is_configured() {
             Ok(())

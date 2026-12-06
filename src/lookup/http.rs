@@ -75,7 +75,17 @@ pub struct Http {
     agent: ureq::Agent,
     limiter: Limiter,
     rate_limited: &'static [u16],
+    /// Recorded answers served in place of the network, in a test.
+    #[cfg(test)]
+    replay: Option<Replay>,
 }
+
+/// Recorded answers for a test, by the address asked and the body sent
+/// (none for a GET): the JSON the provider answered with a 200. A
+/// request that was not recorded fails, so a test never reaches the
+/// network and never passes on an answer it did not have.
+#[cfg(test)]
+pub type Replay = std::sync::Arc<dyn Fn(&str, Option<&str>) -> Option<Value> + Send + Sync>;
 
 impl Http {
     pub fn new(min_gap: Duration) -> Http {
@@ -92,7 +102,33 @@ impl Http {
             agent: config.into(),
             limiter: Limiter::new(min_gap),
             rate_limited,
+            #[cfg(test)]
+            replay: None,
         }
+    }
+
+    /// A client that answers from `replay` and never sends anything.
+    #[cfg(test)]
+    pub fn replaying(replay: Replay) -> Http {
+        Http {
+            replay: Some(replay),
+            ..Http::new(Duration::ZERO)
+        }
+    }
+
+    /// The recorded answer to a request, when this client replays.
+    #[cfg(test)]
+    fn replayed(&self, url: &str, body: Option<&str>) -> Option<Reply<Response>> {
+        let replay = self.replay.as_ref()?;
+        Some(match replay(url, body) {
+            Some(json) => Ok(Response {
+                status: 200,
+                bytes: json.to_string().into_bytes(),
+                content_type: "application/json".into(),
+                retry_after: None,
+            }),
+            None => Err(Failure::other(format!("not recorded: {url}"))),
+        })
     }
 
     pub fn is_rate_limited(&self, status: u16) -> bool {
@@ -102,6 +138,10 @@ impl Http {
     /// A GET with `headers`, under the limiter; a 429 pauses the whole
     /// source and tries again, twice at most.
     pub fn get(&self, url: &str, headers: &[(&str, &str)]) -> Reply<Response> {
+        #[cfg(test)]
+        if let Some(recorded) = self.replayed(url, None) {
+            return recorded;
+        }
         self.send(|| {
             let mut request = self.agent.get(url);
             for (name, value) in headers {
@@ -114,6 +154,10 @@ impl Http {
     /// A GET under the limiter, sent once: a refusal comes back as it is,
     /// for a caller that stops at the first one (the artist photos).
     pub fn get_once(&self, url: &str, headers: &[(&str, &str)]) -> Reply<Response> {
+        #[cfg(test)]
+        if let Some(recorded) = self.replayed(url, None) {
+            return recorded;
+        }
         self.limiter.wait();
         let mut request = self.agent.get(url);
         for (name, value) in headers {
@@ -124,6 +168,10 @@ impl Http {
 
     /// A POST of `body` with `headers`.
     pub fn post(&self, url: &str, headers: &[(&str, &str)], body: &str) -> Reply<Response> {
+        #[cfg(test)]
+        if let Some(recorded) = self.replayed(url, Some(body)) {
+            return recorded;
+        }
         self.send(|| {
             let mut request = self.agent.post(url);
             for (name, value) in headers {

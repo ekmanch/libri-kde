@@ -3956,4 +3956,205 @@ mod tests {
         let (seasons, parts) = frieren_run(asked, frieren(&manual, None));
         assert!(seasons.is_empty() && parts.is_empty());
     }
+    /// One Punch Man end to end on 2026-12-06, from the answers AniList,
+    /// ARM and TMDB gave that day (`lookup::recorded`): the chain One
+    /// Punch Man → One Punch Man 2 → One Punch Man 3 (2025-10-12) → One
+    /// Punch Man 3 Part 2, not yet released, dated 2027-01-09, with no
+    /// TVDB season in ARM. The owner's reports of 2026-12-05 in one run:
+    /// in AniList's split the part is season 3's second part, never a
+    /// season 4; in TMDB's "Sagas" group, which has 24 of the show's 37
+    /// episodes, it is "New episodes", never a season 4 or 5.
+    #[test]
+    fn one_punch_man_as_recorded_gets_a_part_in_its_own_split_and_new_episodes_in_sagas() {
+        use crate::movie_dates::Picked;
+        use crate::upcoming::{self, Coming};
+        use lookup::recorded;
+        use lookup::split::{ANILIST, SeasonSplit, TMDB_SEASONS};
+        const SHOW: &str = "anime/one-punch-man-2015";
+        const SOURCE: &str = "anilist:21087";
+        const TMDB_SHOW: &str = "tmdb:tv:63926";
+        const SAGAS: &str = "tmdb:group:6346ae5b9bcd0f007d321cac";
+        let today = Date::parse("2026-12-06").unwrap();
+        let part_date = Released::parse("2027-01-09").unwrap();
+        let service = recorded::service(recorded::ONE_PUNCH_MAN);
+        let settings = Settings::default();
+
+        // The splits the sources offer: AniList's chain is three seasons,
+        // the part folded into the third by its title.
+        let source = service.source_of(SOURCE).unwrap();
+        let splits = source.season_splits(SOURCE, Some(TMDB_SHOW)).unwrap();
+        let splits = SeasonSplit::distinct(splits.unwrap());
+        let chain = splits.iter().find(|s| s.has(ANILIST)).unwrap().clone();
+        assert_eq!(chain.count(), 3, "{chain:?}");
+        assert_eq!(chain.shape(), [12, 12, 12]);
+        let dates: Vec<String> = chain
+            .seasons
+            .iter()
+            .map(|s| s.released.unwrap().to_string())
+            .collect();
+        assert_eq!(dates, ["2015-10-05", "2019-04-10", "2025-10-12"]);
+        let listed = splits.iter().find(|s| s.has(TMDB_SEASONS)).unwrap();
+        assert_eq!(listed.shape(), [12, 12, 13]);
+        // "Sagas" stops after 24 of the 37 episodes, and says so; Libri
+        // picks the chain on its own.
+        let sagas = splits.iter().find(|s| s.has(SAGAS)).unwrap().clone();
+        assert_eq!(sagas.shape(), [4, 20]);
+        assert_eq!(
+            sagas.covers_line(&splits).as_deref(),
+            Some("Covers 24 of 37 episodes")
+        );
+        assert_eq!(SeasonSplit::automatic(&splits), Some(&chain));
+
+        // The entry: in AniList's split, seasons 1 and 2 Done and season
+        // 3 without a status (as "Split into" left it).
+        let season = |number: u32, date: &str, status: Option<EntryStatus>| Season {
+            season: number,
+            released: Released::parse(date),
+            status,
+            fresh: None,
+            manual: None,
+        };
+        let base = library();
+        let frieren = base.entry(lookup::split::scripted::FRIEREN).unwrap();
+        let entry = Entry {
+            id: SHOW.into(),
+            title: "One Punch Man".into(),
+            released: Released::parse("2015-10-05"),
+            creator: None,
+            tags: Vec::new(),
+            tag_categories: None,
+            series: None,
+            status: EntryStatus::InProgress,
+            source: Some(SOURCE.into()),
+            tmdb: Some(TMDB_SHOW.into()),
+            seasons_from: Some(ANILIST.into()),
+            seasons: Some(vec![
+                season(1, "2015-10-05", Some(EntryStatus::Done)),
+                season(2, "2019-04-10", Some(EntryStatus::Done)),
+                season(3, "2025-10-12", None),
+            ]),
+            ..frieren.clone()
+        };
+        let numbers = |library: &Library| -> Vec<u32> {
+            let show = library.entry(SHOW).unwrap();
+            show.season_list().iter().map(|s| s.season).collect()
+        };
+        let found_seasons = |outcome: &Outcome| -> Vec<String> {
+            let seasons = outcome
+                .items
+                .iter()
+                .filter(|item| matches!(item.kind, Kind::Season { .. }));
+            seasons.map(|item| item.key.clone()).collect()
+        };
+        // What Coming soon lists for the show: each row's key, and its
+        // name with its date in full, "Season 3, Part 2 · Jan 9, 2027".
+        let coming_soon = |library: &Library, parts: &[ComingPart], today: Date| {
+            let coming = Coming {
+                parts: parts.to_vec(),
+                hidden: BTreeSet::new(),
+            };
+            let rows = upcoming::library_upcoming(library, today, &Picked::default(), &coming);
+            let rows = rows.iter().filter(|row| row.entry.id == SHOW);
+            rows.map(|row| {
+                let date = row.released.map(Released::long).unwrap_or_default();
+                let line = format!("{} · {date}", row.sub().unwrap_or_default());
+                (row.key(), line)
+            })
+            .collect::<Vec<(String, String)>>()
+        };
+
+        // The check in AniList's split: no season is added, and the part
+        // is recorded as season 3's second.
+        let first = run(
+            &service,
+            &applied(&entry, &[]),
+            today,
+            &settings,
+            &Record::default(),
+            None,
+        );
+        assert!(first.complete, "{:?}", first.failures);
+        assert_eq!(first.dropped, []);
+        let library = applied(&entry, &first.operations);
+        assert_eq!(numbers(&library), [1, 2, 3], "{:?}", first.operations);
+        assert_eq!(found_seasons(&first), [] as [String; 0]);
+        let parts = first.parts.clone().unwrap();
+        assert_eq!(
+            parts,
+            [ComingPart {
+                entry_id: SHOW.into(),
+                season: 3,
+                part: 2,
+                released: part_date,
+            }]
+        );
+        assert_eq!(
+            coming_soon(&library, &parts, today),
+            [(
+                format!("{SHOW}#3.2"),
+                "Season 3, Part 2 · Jan 9, 2027".to_owned()
+            )]
+        );
+
+        // The page's own date column is short for another year's day.
+        assert_eq!(upcoming::date_label(Some(part_date), today), "Jan 2027");
+
+        // "Split into" moves the entry to the Sagas group: two arcs, the
+        // statuses carried over by episode range.
+        let show = library.entry(SHOW).unwrap();
+        let moved = Entry {
+            seasons_from: Some(SAGAS.into()),
+            seasons: Some(sagas.seasons_from(show.season_list(), Some(&chain), today)),
+            ..show.clone()
+        };
+        let statuses: Vec<Option<EntryStatus>> =
+            moved.season_list().iter().map(|s| s.status).collect();
+        assert_eq!(statuses, [Some(EntryStatus::Done); 2]);
+
+        // The show is asked again at once, then on a later day by Check
+        // now: the group has no season for what AniList dates, so it is
+        // "New episodes", and no season is ever added to the two arcs.
+        let mut library = applied(&moved, &[]);
+        let mut record = first.record.clone().unwrap();
+        let mut parts = parts;
+        let later = Date::parse("2026-12-20").unwrap();
+        for (day, force) in [(today, false), (later, true)] {
+            let options = Options {
+                force,
+                parts: parts.clone(),
+                again: BTreeSet::from([SHOW.to_owned()]),
+                ..Options::default()
+            };
+            let again = run_with(&service, &library, day, &settings, &record, None, &options);
+            assert!(again.complete, "{:?}", again.failures);
+            for operation in &again.operations {
+                operation.clone().apply_to(&mut library).unwrap();
+            }
+            assert_eq!(numbers(&library), [1, 2], "{:?}", again.operations);
+            assert_eq!(again.dropped, []);
+            assert_eq!(found_seasons(&again), [] as [String; 0]);
+            if let Some(found) = again.parts.clone() {
+                parts = found;
+            }
+            assert_eq!(parts, [ComingPart::new_episodes(SHOW, part_date)]);
+            assert_eq!(
+                coming_soon(&library, &parts, day),
+                [(
+                    format!("{SHOW}#new"),
+                    "New episodes · Jan 9, 2027".to_owned()
+                )]
+            );
+            // Nothing of the first run's survives the change of split.
+            let state_items: Vec<&Found> = again
+                .items
+                .iter()
+                .filter(|item| !item.is_stale(&library, &BTreeMap::new()))
+                .filter(|item| matches!(item.kind, Kind::Season { .. }))
+                .collect();
+            assert!(state_items.is_empty(), "{state_items:?}");
+            if let Some(next) = again.record.clone() {
+                record = next;
+            }
+        }
+    }
 }

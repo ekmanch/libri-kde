@@ -17,6 +17,8 @@ pub mod http;
 mod igdb;
 mod iso;
 mod keys;
+#[cfg(test)]
+pub mod recorded;
 pub mod split;
 pub mod store;
 pub mod text;

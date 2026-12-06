@@ -200,6 +200,17 @@ impl AniList {
         }
     }
 
+    /// AniList and ARM answering from recorded answers, nothing kept in
+    /// a file.
+    #[cfg(test)]
+    pub fn replaying(tmdb: Option<Arc<Tmdb>>, replay: super::http::Replay) -> AniList {
+        AniList {
+            http: Http::replaying(replay.clone()),
+            arm: Some(Arm::replaying(replay)),
+            ..AniList::new(tmdb, None)
+        }
+    }
+
     /// An AniList format as a kind: TV, TV short, ONA and OVA are a series
     /// (seasons, like a show); a movie, a special or a music video is a
     /// movie. `None` for no format, or one that is neither.

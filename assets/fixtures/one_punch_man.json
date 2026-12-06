@@ -1,0 +1,2642 @@
+{
+ "recorded": "2026-12-06",
+ "anilist": {
+  "21087": {
+   "id": 21087,
+   "format": "TV",
+   "status": "FINISHED",
+   "title": {
+    "romaji": "One Punch Man",
+    "english": "One-Punch Man"
+   },
+   "startDate": {
+    "year": 2015,
+    "month": 10,
+    "day": 5
+   },
+   "endDate": {
+    "year": 2015,
+    "month": 12,
+    "day": 21
+   },
+   "episodes": 12,
+   "duration": 24,
+   "relations": {
+    "edges": [
+     {
+      "relationType": "ADAPTATION",
+      "node": {
+       "id": 74347,
+       "format": "MANGA",
+       "status": "RELEASING",
+       "title": {
+        "romaji": "One Punch-Man",
+        "english": "One-Punch Man"
+       },
+       "startDate": {
+        "year": 2012,
+        "month": 6,
+        "day": 14
+       },
+       "endDate": {
+        "year": null,
+        "month": null,
+        "day": null
+       },
+       "episodes": null,
+       "duration": null,
+       "relations": {
+        "edges": [
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 21087,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man",
+            "english": "One-Punch Man"
+           },
+           "startDate": {
+            "year": 2015,
+            "month": 10,
+            "day": 5
+           },
+           "endDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 21
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 97668,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man 2",
+            "english": "One-Punch Man Season 2"
+           },
+           "startDate": {
+            "year": 2019,
+            "month": 4,
+            "day": 10
+           },
+           "endDate": {
+            "year": 2019,
+            "month": 7,
+            "day": 3
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 108945,
+           "format": "OVA",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man 2 OVA",
+            "english": "One-Punch Man Season 2 OVA"
+           },
+           "startDate": {
+            "year": 2019,
+            "month": 10,
+            "day": 25
+           },
+           "endDate": {
+            "year": 2020,
+            "month": 3,
+            "day": 27
+           },
+           "episodes": 6,
+           "duration": 12
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 21416,
+           "format": "OVA",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man OVA",
+            "english": "One-Punch Man OVA"
+           },
+           "startDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 24
+           },
+           "endDate": {
+            "year": 2016,
+            "month": 5,
+            "day": 27
+           },
+           "episodes": 6,
+           "duration": 13
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 21386,
+           "format": "OVA",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man: Road to Hero",
+            "english": "One-Punch Man: Road to Hero"
+           },
+           "startDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 4
+           },
+           "endDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 4
+           },
+           "episodes": 1,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "SIDE_STORY",
+          "node": {
+           "id": 139586,
+           "format": "ONA",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "Go! Saitama",
+            "english": null
+           },
+           "startDate": {
+            "year": 2021,
+            "month": 9,
+            "day": 23
+           },
+           "endDate": {
+            "year": 2021,
+            "month": 9,
+            "day": 23
+           },
+           "episodes": 1,
+           "duration": 2
+          }
+         },
+         {
+          "relationType": "ALTERNATIVE",
+          "node": {
+           "id": 85364,
+           "format": "MANGA",
+           "status": "RELEASING",
+           "title": {
+            "romaji": "One Punch Man",
+            "english": null
+           },
+           "startDate": {
+            "year": 2009,
+            "month": 7,
+            "day": 3
+           },
+           "endDate": {
+            "year": null,
+            "month": null,
+            "day": null
+           },
+           "episodes": null,
+           "duration": null
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 153800,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man 3",
+            "english": "One-Punch Man Season 3"
+           },
+           "startDate": {
+            "year": 2025,
+            "month": 10,
+            "day": 12
+           },
+           "endDate": {
+            "year": 2025,
+            "month": 12,
+            "day": 28
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 204747,
+           "format": "TV",
+           "status": "NOT_YET_RELEASED",
+           "title": {
+            "romaji": "One Punch Man 3 Part 2",
+            "english": "One Punch Man Season 3 Part 2"
+           },
+           "startDate": {
+            "year": 2027,
+            "month": 1,
+            "day": 9
+           },
+           "endDate": {
+            "year": null,
+            "month": null,
+            "day": null
+           },
+           "episodes": null,
+           "duration": null
+          }
+         }
+        ]
+       }
+      }
+     },
+     {
+      "relationType": "SIDE_STORY",
+      "node": {
+       "id": 21416,
+       "format": "OVA",
+       "status": "FINISHED",
+       "title": {
+        "romaji": "One Punch Man OVA",
+        "english": "One-Punch Man OVA"
+       },
+       "startDate": {
+        "year": 2015,
+        "month": 12,
+        "day": 24
+       },
+       "endDate": {
+        "year": 2016,
+        "month": 5,
+        "day": 27
+       },
+       "episodes": 6,
+       "duration": 13,
+       "relations": {
+        "edges": [
+         {
+          "relationType": "PARENT",
+          "node": {
+           "id": 21087,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man",
+            "english": "One-Punch Man"
+           },
+           "startDate": {
+            "year": 2015,
+            "month": 10,
+            "day": 5
+           },
+           "endDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 21
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 74347,
+           "format": "MANGA",
+           "status": "RELEASING",
+           "title": {
+            "romaji": "One Punch-Man",
+            "english": "One-Punch Man"
+           },
+           "startDate": {
+            "year": 2012,
+            "month": 6,
+            "day": 14
+           },
+           "endDate": {
+            "year": null,
+            "month": null,
+            "day": null
+           },
+           "episodes": null,
+           "duration": null
+          }
+         }
+        ]
+       }
+      }
+     },
+     {
+      "relationType": "SEQUEL",
+      "node": {
+       "id": 97668,
+       "format": "TV",
+       "status": "FINISHED",
+       "title": {
+        "romaji": "One Punch Man 2",
+        "english": "One-Punch Man Season 2"
+       },
+       "startDate": {
+        "year": 2019,
+        "month": 4,
+        "day": 10
+       },
+       "endDate": {
+        "year": 2019,
+        "month": 7,
+        "day": 3
+       },
+       "episodes": 12,
+       "duration": 24,
+       "relations": {
+        "edges": [
+         {
+          "relationType": "PREQUEL",
+          "node": {
+           "id": 21087,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man",
+            "english": "One-Punch Man"
+           },
+           "startDate": {
+            "year": 2015,
+            "month": 10,
+            "day": 5
+           },
+           "endDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 21
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 74347,
+           "format": "MANGA",
+           "status": "RELEASING",
+           "title": {
+            "romaji": "One Punch-Man",
+            "english": "One-Punch Man"
+           },
+           "startDate": {
+            "year": 2012,
+            "month": 6,
+            "day": 14
+           },
+           "endDate": {
+            "year": null,
+            "month": null,
+            "day": null
+           },
+           "episodes": null,
+           "duration": null
+          }
+         },
+         {
+          "relationType": "SIDE_STORY",
+          "node": {
+           "id": 108945,
+           "format": "OVA",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man 2 OVA",
+            "english": "One-Punch Man Season 2 OVA"
+           },
+           "startDate": {
+            "year": 2019,
+            "month": 10,
+            "day": 25
+           },
+           "endDate": {
+            "year": 2020,
+            "month": 3,
+            "day": 27
+           },
+           "episodes": 6,
+           "duration": 12
+          }
+         },
+         {
+          "relationType": "SEQUEL",
+          "node": {
+           "id": 153800,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man 3",
+            "english": "One-Punch Man Season 3"
+           },
+           "startDate": {
+            "year": 2025,
+            "month": 10,
+            "day": 12
+           },
+           "endDate": {
+            "year": 2025,
+            "month": 12,
+            "day": 28
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         }
+        ]
+       }
+      }
+     },
+     {
+      "relationType": "PREQUEL",
+      "node": {
+       "id": 21386,
+       "format": "OVA",
+       "status": "FINISHED",
+       "title": {
+        "romaji": "One Punch Man: Road to Hero",
+        "english": "One-Punch Man: Road to Hero"
+       },
+       "startDate": {
+        "year": 2015,
+        "month": 12,
+        "day": 4
+       },
+       "endDate": {
+        "year": 2015,
+        "month": 12,
+        "day": 4
+       },
+       "episodes": 1,
+       "duration": 24,
+       "relations": {
+        "edges": [
+         {
+          "relationType": "SEQUEL",
+          "node": {
+           "id": 21087,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man",
+            "english": "One-Punch Man"
+           },
+           "startDate": {
+            "year": 2015,
+            "month": 10,
+            "day": 5
+           },
+           "endDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 21
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 74347,
+           "format": "MANGA",
+           "status": "RELEASING",
+           "title": {
+            "romaji": "One Punch-Man",
+            "english": "One-Punch Man"
+           },
+           "startDate": {
+            "year": 2012,
+            "month": 6,
+            "day": 14
+           },
+           "endDate": {
+            "year": null,
+            "month": null,
+            "day": null
+           },
+           "episodes": null,
+           "duration": null
+          }
+         }
+        ]
+       }
+      }
+     }
+    ]
+   }
+  },
+  "97668": {
+   "id": 97668,
+   "format": "TV",
+   "status": "FINISHED",
+   "title": {
+    "romaji": "One Punch Man 2",
+    "english": "One-Punch Man Season 2"
+   },
+   "startDate": {
+    "year": 2019,
+    "month": 4,
+    "day": 10
+   },
+   "endDate": {
+    "year": 2019,
+    "month": 7,
+    "day": 3
+   },
+   "episodes": 12,
+   "duration": 24,
+   "relations": {
+    "edges": [
+     {
+      "relationType": "PREQUEL",
+      "node": {
+       "id": 21087,
+       "format": "TV",
+       "status": "FINISHED",
+       "title": {
+        "romaji": "One Punch Man",
+        "english": "One-Punch Man"
+       },
+       "startDate": {
+        "year": 2015,
+        "month": 10,
+        "day": 5
+       },
+       "endDate": {
+        "year": 2015,
+        "month": 12,
+        "day": 21
+       },
+       "episodes": 12,
+       "duration": 24,
+       "relations": {
+        "edges": [
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 74347,
+           "format": "MANGA",
+           "status": "RELEASING",
+           "title": {
+            "romaji": "One Punch-Man",
+            "english": "One-Punch Man"
+           },
+           "startDate": {
+            "year": 2012,
+            "month": 6,
+            "day": 14
+           },
+           "endDate": {
+            "year": null,
+            "month": null,
+            "day": null
+           },
+           "episodes": null,
+           "duration": null
+          }
+         },
+         {
+          "relationType": "SIDE_STORY",
+          "node": {
+           "id": 21416,
+           "format": "OVA",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man OVA",
+            "english": "One-Punch Man OVA"
+           },
+           "startDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 24
+           },
+           "endDate": {
+            "year": 2016,
+            "month": 5,
+            "day": 27
+           },
+           "episodes": 6,
+           "duration": 13
+          }
+         },
+         {
+          "relationType": "SEQUEL",
+          "node": {
+           "id": 97668,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man 2",
+            "english": "One-Punch Man Season 2"
+           },
+           "startDate": {
+            "year": 2019,
+            "month": 4,
+            "day": 10
+           },
+           "endDate": {
+            "year": 2019,
+            "month": 7,
+            "day": 3
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "PREQUEL",
+          "node": {
+           "id": 21386,
+           "format": "OVA",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man: Road to Hero",
+            "english": "One-Punch Man: Road to Hero"
+           },
+           "startDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 4
+           },
+           "endDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 4
+           },
+           "episodes": 1,
+           "duration": 24
+          }
+         }
+        ]
+       }
+      }
+     },
+     {
+      "relationType": "ADAPTATION",
+      "node": {
+       "id": 74347,
+       "format": "MANGA",
+       "status": "RELEASING",
+       "title": {
+        "romaji": "One Punch-Man",
+        "english": "One-Punch Man"
+       },
+       "startDate": {
+        "year": 2012,
+        "month": 6,
+        "day": 14
+       },
+       "endDate": {
+        "year": null,
+        "month": null,
+        "day": null
+       },
+       "episodes": null,
+       "duration": null,
+       "relations": {
+        "edges": [
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 21087,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man",
+            "english": "One-Punch Man"
+           },
+           "startDate": {
+            "year": 2015,
+            "month": 10,
+            "day": 5
+           },
+           "endDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 21
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 97668,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man 2",
+            "english": "One-Punch Man Season 2"
+           },
+           "startDate": {
+            "year": 2019,
+            "month": 4,
+            "day": 10
+           },
+           "endDate": {
+            "year": 2019,
+            "month": 7,
+            "day": 3
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 108945,
+           "format": "OVA",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man 2 OVA",
+            "english": "One-Punch Man Season 2 OVA"
+           },
+           "startDate": {
+            "year": 2019,
+            "month": 10,
+            "day": 25
+           },
+           "endDate": {
+            "year": 2020,
+            "month": 3,
+            "day": 27
+           },
+           "episodes": 6,
+           "duration": 12
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 21416,
+           "format": "OVA",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man OVA",
+            "english": "One-Punch Man OVA"
+           },
+           "startDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 24
+           },
+           "endDate": {
+            "year": 2016,
+            "month": 5,
+            "day": 27
+           },
+           "episodes": 6,
+           "duration": 13
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 21386,
+           "format": "OVA",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man: Road to Hero",
+            "english": "One-Punch Man: Road to Hero"
+           },
+           "startDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 4
+           },
+           "endDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 4
+           },
+           "episodes": 1,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "SIDE_STORY",
+          "node": {
+           "id": 139586,
+           "format": "ONA",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "Go! Saitama",
+            "english": null
+           },
+           "startDate": {
+            "year": 2021,
+            "month": 9,
+            "day": 23
+           },
+           "endDate": {
+            "year": 2021,
+            "month": 9,
+            "day": 23
+           },
+           "episodes": 1,
+           "duration": 2
+          }
+         },
+         {
+          "relationType": "ALTERNATIVE",
+          "node": {
+           "id": 85364,
+           "format": "MANGA",
+           "status": "RELEASING",
+           "title": {
+            "romaji": "One Punch Man",
+            "english": null
+           },
+           "startDate": {
+            "year": 2009,
+            "month": 7,
+            "day": 3
+           },
+           "endDate": {
+            "year": null,
+            "month": null,
+            "day": null
+           },
+           "episodes": null,
+           "duration": null
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 153800,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man 3",
+            "english": "One-Punch Man Season 3"
+           },
+           "startDate": {
+            "year": 2025,
+            "month": 10,
+            "day": 12
+           },
+           "endDate": {
+            "year": 2025,
+            "month": 12,
+            "day": 28
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 204747,
+           "format": "TV",
+           "status": "NOT_YET_RELEASED",
+           "title": {
+            "romaji": "One Punch Man 3 Part 2",
+            "english": "One Punch Man Season 3 Part 2"
+           },
+           "startDate": {
+            "year": 2027,
+            "month": 1,
+            "day": 9
+           },
+           "endDate": {
+            "year": null,
+            "month": null,
+            "day": null
+           },
+           "episodes": null,
+           "duration": null
+          }
+         }
+        ]
+       }
+      }
+     },
+     {
+      "relationType": "SIDE_STORY",
+      "node": {
+       "id": 108945,
+       "format": "OVA",
+       "status": "FINISHED",
+       "title": {
+        "romaji": "One Punch Man 2 OVA",
+        "english": "One-Punch Man Season 2 OVA"
+       },
+       "startDate": {
+        "year": 2019,
+        "month": 10,
+        "day": 25
+       },
+       "endDate": {
+        "year": 2020,
+        "month": 3,
+        "day": 27
+       },
+       "episodes": 6,
+       "duration": 12,
+       "relations": {
+        "edges": [
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 74347,
+           "format": "MANGA",
+           "status": "RELEASING",
+           "title": {
+            "romaji": "One Punch-Man",
+            "english": "One-Punch Man"
+           },
+           "startDate": {
+            "year": 2012,
+            "month": 6,
+            "day": 14
+           },
+           "endDate": {
+            "year": null,
+            "month": null,
+            "day": null
+           },
+           "episodes": null,
+           "duration": null
+          }
+         },
+         {
+          "relationType": "PARENT",
+          "node": {
+           "id": 97668,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man 2",
+            "english": "One-Punch Man Season 2"
+           },
+           "startDate": {
+            "year": 2019,
+            "month": 4,
+            "day": 10
+           },
+           "endDate": {
+            "year": 2019,
+            "month": 7,
+            "day": 3
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         }
+        ]
+       }
+      }
+     },
+     {
+      "relationType": "SEQUEL",
+      "node": {
+       "id": 153800,
+       "format": "TV",
+       "status": "FINISHED",
+       "title": {
+        "romaji": "One Punch Man 3",
+        "english": "One-Punch Man Season 3"
+       },
+       "startDate": {
+        "year": 2025,
+        "month": 10,
+        "day": 12
+       },
+       "endDate": {
+        "year": 2025,
+        "month": 12,
+        "day": 28
+       },
+       "episodes": 12,
+       "duration": 24,
+       "relations": {
+        "edges": [
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 74347,
+           "format": "MANGA",
+           "status": "RELEASING",
+           "title": {
+            "romaji": "One Punch-Man",
+            "english": "One-Punch Man"
+           },
+           "startDate": {
+            "year": 2012,
+            "month": 6,
+            "day": 14
+           },
+           "endDate": {
+            "year": null,
+            "month": null,
+            "day": null
+           },
+           "episodes": null,
+           "duration": null
+          }
+         },
+         {
+          "relationType": "PREQUEL",
+          "node": {
+           "id": 97668,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man 2",
+            "english": "One-Punch Man Season 2"
+           },
+           "startDate": {
+            "year": 2019,
+            "month": 4,
+            "day": 10
+           },
+           "endDate": {
+            "year": 2019,
+            "month": 7,
+            "day": 3
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "SEQUEL",
+          "node": {
+           "id": 204747,
+           "format": "TV",
+           "status": "NOT_YET_RELEASED",
+           "title": {
+            "romaji": "One Punch Man 3 Part 2",
+            "english": "One Punch Man Season 3 Part 2"
+           },
+           "startDate": {
+            "year": 2027,
+            "month": 1,
+            "day": 9
+           },
+           "endDate": {
+            "year": null,
+            "month": null,
+            "day": null
+           },
+           "episodes": null,
+           "duration": null
+          }
+         }
+        ]
+       }
+      }
+     }
+    ]
+   }
+  },
+  "153800": {
+   "id": 153800,
+   "format": "TV",
+   "status": "FINISHED",
+   "title": {
+    "romaji": "One Punch Man 3",
+    "english": "One-Punch Man Season 3"
+   },
+   "startDate": {
+    "year": 2025,
+    "month": 10,
+    "day": 12
+   },
+   "endDate": {
+    "year": 2025,
+    "month": 12,
+    "day": 28
+   },
+   "episodes": 12,
+   "duration": 24,
+   "relations": {
+    "edges": [
+     {
+      "relationType": "ADAPTATION",
+      "node": {
+       "id": 74347,
+       "format": "MANGA",
+       "status": "RELEASING",
+       "title": {
+        "romaji": "One Punch-Man",
+        "english": "One-Punch Man"
+       },
+       "startDate": {
+        "year": 2012,
+        "month": 6,
+        "day": 14
+       },
+       "endDate": {
+        "year": null,
+        "month": null,
+        "day": null
+       },
+       "episodes": null,
+       "duration": null,
+       "relations": {
+        "edges": [
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 21087,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man",
+            "english": "One-Punch Man"
+           },
+           "startDate": {
+            "year": 2015,
+            "month": 10,
+            "day": 5
+           },
+           "endDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 21
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 97668,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man 2",
+            "english": "One-Punch Man Season 2"
+           },
+           "startDate": {
+            "year": 2019,
+            "month": 4,
+            "day": 10
+           },
+           "endDate": {
+            "year": 2019,
+            "month": 7,
+            "day": 3
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 108945,
+           "format": "OVA",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man 2 OVA",
+            "english": "One-Punch Man Season 2 OVA"
+           },
+           "startDate": {
+            "year": 2019,
+            "month": 10,
+            "day": 25
+           },
+           "endDate": {
+            "year": 2020,
+            "month": 3,
+            "day": 27
+           },
+           "episodes": 6,
+           "duration": 12
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 21416,
+           "format": "OVA",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man OVA",
+            "english": "One-Punch Man OVA"
+           },
+           "startDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 24
+           },
+           "endDate": {
+            "year": 2016,
+            "month": 5,
+            "day": 27
+           },
+           "episodes": 6,
+           "duration": 13
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 21386,
+           "format": "OVA",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man: Road to Hero",
+            "english": "One-Punch Man: Road to Hero"
+           },
+           "startDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 4
+           },
+           "endDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 4
+           },
+           "episodes": 1,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "SIDE_STORY",
+          "node": {
+           "id": 139586,
+           "format": "ONA",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "Go! Saitama",
+            "english": null
+           },
+           "startDate": {
+            "year": 2021,
+            "month": 9,
+            "day": 23
+           },
+           "endDate": {
+            "year": 2021,
+            "month": 9,
+            "day": 23
+           },
+           "episodes": 1,
+           "duration": 2
+          }
+         },
+         {
+          "relationType": "ALTERNATIVE",
+          "node": {
+           "id": 85364,
+           "format": "MANGA",
+           "status": "RELEASING",
+           "title": {
+            "romaji": "One Punch Man",
+            "english": null
+           },
+           "startDate": {
+            "year": 2009,
+            "month": 7,
+            "day": 3
+           },
+           "endDate": {
+            "year": null,
+            "month": null,
+            "day": null
+           },
+           "episodes": null,
+           "duration": null
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 153800,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man 3",
+            "english": "One-Punch Man Season 3"
+           },
+           "startDate": {
+            "year": 2025,
+            "month": 10,
+            "day": 12
+           },
+           "endDate": {
+            "year": 2025,
+            "month": 12,
+            "day": 28
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 204747,
+           "format": "TV",
+           "status": "NOT_YET_RELEASED",
+           "title": {
+            "romaji": "One Punch Man 3 Part 2",
+            "english": "One Punch Man Season 3 Part 2"
+           },
+           "startDate": {
+            "year": 2027,
+            "month": 1,
+            "day": 9
+           },
+           "endDate": {
+            "year": null,
+            "month": null,
+            "day": null
+           },
+           "episodes": null,
+           "duration": null
+          }
+         }
+        ]
+       }
+      }
+     },
+     {
+      "relationType": "PREQUEL",
+      "node": {
+       "id": 97668,
+       "format": "TV",
+       "status": "FINISHED",
+       "title": {
+        "romaji": "One Punch Man 2",
+        "english": "One-Punch Man Season 2"
+       },
+       "startDate": {
+        "year": 2019,
+        "month": 4,
+        "day": 10
+       },
+       "endDate": {
+        "year": 2019,
+        "month": 7,
+        "day": 3
+       },
+       "episodes": 12,
+       "duration": 24,
+       "relations": {
+        "edges": [
+         {
+          "relationType": "PREQUEL",
+          "node": {
+           "id": 21087,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man",
+            "english": "One-Punch Man"
+           },
+           "startDate": {
+            "year": 2015,
+            "month": 10,
+            "day": 5
+           },
+           "endDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 21
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 74347,
+           "format": "MANGA",
+           "status": "RELEASING",
+           "title": {
+            "romaji": "One Punch-Man",
+            "english": "One-Punch Man"
+           },
+           "startDate": {
+            "year": 2012,
+            "month": 6,
+            "day": 14
+           },
+           "endDate": {
+            "year": null,
+            "month": null,
+            "day": null
+           },
+           "episodes": null,
+           "duration": null
+          }
+         },
+         {
+          "relationType": "SIDE_STORY",
+          "node": {
+           "id": 108945,
+           "format": "OVA",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man 2 OVA",
+            "english": "One-Punch Man Season 2 OVA"
+           },
+           "startDate": {
+            "year": 2019,
+            "month": 10,
+            "day": 25
+           },
+           "endDate": {
+            "year": 2020,
+            "month": 3,
+            "day": 27
+           },
+           "episodes": 6,
+           "duration": 12
+          }
+         },
+         {
+          "relationType": "SEQUEL",
+          "node": {
+           "id": 153800,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man 3",
+            "english": "One-Punch Man Season 3"
+           },
+           "startDate": {
+            "year": 2025,
+            "month": 10,
+            "day": 12
+           },
+           "endDate": {
+            "year": 2025,
+            "month": 12,
+            "day": 28
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         }
+        ]
+       }
+      }
+     },
+     {
+      "relationType": "SEQUEL",
+      "node": {
+       "id": 204747,
+       "format": "TV",
+       "status": "NOT_YET_RELEASED",
+       "title": {
+        "romaji": "One Punch Man 3 Part 2",
+        "english": "One Punch Man Season 3 Part 2"
+       },
+       "startDate": {
+        "year": 2027,
+        "month": 1,
+        "day": 9
+       },
+       "endDate": {
+        "year": null,
+        "month": null,
+        "day": null
+       },
+       "episodes": null,
+       "duration": null,
+       "relations": {
+        "edges": [
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 74347,
+           "format": "MANGA",
+           "status": "RELEASING",
+           "title": {
+            "romaji": "One Punch-Man",
+            "english": "One-Punch Man"
+           },
+           "startDate": {
+            "year": 2012,
+            "month": 6,
+            "day": 14
+           },
+           "endDate": {
+            "year": null,
+            "month": null,
+            "day": null
+           },
+           "episodes": null,
+           "duration": null
+          }
+         },
+         {
+          "relationType": "PREQUEL",
+          "node": {
+           "id": 153800,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man 3",
+            "english": "One-Punch Man Season 3"
+           },
+           "startDate": {
+            "year": 2025,
+            "month": 10,
+            "day": 12
+           },
+           "endDate": {
+            "year": 2025,
+            "month": 12,
+            "day": 28
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         }
+        ]
+       }
+      }
+     }
+    ]
+   }
+  },
+  "204747": {
+   "id": 204747,
+   "format": "TV",
+   "status": "NOT_YET_RELEASED",
+   "title": {
+    "romaji": "One Punch Man 3 Part 2",
+    "english": "One Punch Man Season 3 Part 2"
+   },
+   "startDate": {
+    "year": 2027,
+    "month": 1,
+    "day": 9
+   },
+   "endDate": {
+    "year": null,
+    "month": null,
+    "day": null
+   },
+   "episodes": null,
+   "duration": null,
+   "relations": {
+    "edges": [
+     {
+      "relationType": "ADAPTATION",
+      "node": {
+       "id": 74347,
+       "format": "MANGA",
+       "status": "RELEASING",
+       "title": {
+        "romaji": "One Punch-Man",
+        "english": "One-Punch Man"
+       },
+       "startDate": {
+        "year": 2012,
+        "month": 6,
+        "day": 14
+       },
+       "endDate": {
+        "year": null,
+        "month": null,
+        "day": null
+       },
+       "episodes": null,
+       "duration": null,
+       "relations": {
+        "edges": [
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 21087,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man",
+            "english": "One-Punch Man"
+           },
+           "startDate": {
+            "year": 2015,
+            "month": 10,
+            "day": 5
+           },
+           "endDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 21
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 97668,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man 2",
+            "english": "One-Punch Man Season 2"
+           },
+           "startDate": {
+            "year": 2019,
+            "month": 4,
+            "day": 10
+           },
+           "endDate": {
+            "year": 2019,
+            "month": 7,
+            "day": 3
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 108945,
+           "format": "OVA",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man 2 OVA",
+            "english": "One-Punch Man Season 2 OVA"
+           },
+           "startDate": {
+            "year": 2019,
+            "month": 10,
+            "day": 25
+           },
+           "endDate": {
+            "year": 2020,
+            "month": 3,
+            "day": 27
+           },
+           "episodes": 6,
+           "duration": 12
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 21416,
+           "format": "OVA",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man OVA",
+            "english": "One-Punch Man OVA"
+           },
+           "startDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 24
+           },
+           "endDate": {
+            "year": 2016,
+            "month": 5,
+            "day": 27
+           },
+           "episodes": 6,
+           "duration": 13
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 21386,
+           "format": "OVA",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man: Road to Hero",
+            "english": "One-Punch Man: Road to Hero"
+           },
+           "startDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 4
+           },
+           "endDate": {
+            "year": 2015,
+            "month": 12,
+            "day": 4
+           },
+           "episodes": 1,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "SIDE_STORY",
+          "node": {
+           "id": 139586,
+           "format": "ONA",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "Go! Saitama",
+            "english": null
+           },
+           "startDate": {
+            "year": 2021,
+            "month": 9,
+            "day": 23
+           },
+           "endDate": {
+            "year": 2021,
+            "month": 9,
+            "day": 23
+           },
+           "episodes": 1,
+           "duration": 2
+          }
+         },
+         {
+          "relationType": "ALTERNATIVE",
+          "node": {
+           "id": 85364,
+           "format": "MANGA",
+           "status": "RELEASING",
+           "title": {
+            "romaji": "One Punch Man",
+            "english": null
+           },
+           "startDate": {
+            "year": 2009,
+            "month": 7,
+            "day": 3
+           },
+           "endDate": {
+            "year": null,
+            "month": null,
+            "day": null
+           },
+           "episodes": null,
+           "duration": null
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 153800,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man 3",
+            "english": "One-Punch Man Season 3"
+           },
+           "startDate": {
+            "year": 2025,
+            "month": 10,
+            "day": 12
+           },
+           "endDate": {
+            "year": 2025,
+            "month": 12,
+            "day": 28
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 204747,
+           "format": "TV",
+           "status": "NOT_YET_RELEASED",
+           "title": {
+            "romaji": "One Punch Man 3 Part 2",
+            "english": "One Punch Man Season 3 Part 2"
+           },
+           "startDate": {
+            "year": 2027,
+            "month": 1,
+            "day": 9
+           },
+           "endDate": {
+            "year": null,
+            "month": null,
+            "day": null
+           },
+           "episodes": null,
+           "duration": null
+          }
+         }
+        ]
+       }
+      }
+     },
+     {
+      "relationType": "PREQUEL",
+      "node": {
+       "id": 153800,
+       "format": "TV",
+       "status": "FINISHED",
+       "title": {
+        "romaji": "One Punch Man 3",
+        "english": "One-Punch Man Season 3"
+       },
+       "startDate": {
+        "year": 2025,
+        "month": 10,
+        "day": 12
+       },
+       "endDate": {
+        "year": 2025,
+        "month": 12,
+        "day": 28
+       },
+       "episodes": 12,
+       "duration": 24,
+       "relations": {
+        "edges": [
+         {
+          "relationType": "ADAPTATION",
+          "node": {
+           "id": 74347,
+           "format": "MANGA",
+           "status": "RELEASING",
+           "title": {
+            "romaji": "One Punch-Man",
+            "english": "One-Punch Man"
+           },
+           "startDate": {
+            "year": 2012,
+            "month": 6,
+            "day": 14
+           },
+           "endDate": {
+            "year": null,
+            "month": null,
+            "day": null
+           },
+           "episodes": null,
+           "duration": null
+          }
+         },
+         {
+          "relationType": "PREQUEL",
+          "node": {
+           "id": 97668,
+           "format": "TV",
+           "status": "FINISHED",
+           "title": {
+            "romaji": "One Punch Man 2",
+            "english": "One-Punch Man Season 2"
+           },
+           "startDate": {
+            "year": 2019,
+            "month": 4,
+            "day": 10
+           },
+           "endDate": {
+            "year": 2019,
+            "month": 7,
+            "day": 3
+           },
+           "episodes": 12,
+           "duration": 24
+          }
+         },
+         {
+          "relationType": "SEQUEL",
+          "node": {
+           "id": 204747,
+           "format": "TV",
+           "status": "NOT_YET_RELEASED",
+           "title": {
+            "romaji": "One Punch Man 3 Part 2",
+            "english": "One Punch Man Season 3 Part 2"
+           },
+           "startDate": {
+            "year": 2027,
+            "month": 1,
+            "day": 9
+           },
+           "endDate": {
+            "year": null,
+            "month": null,
+            "day": null
+           },
+           "episodes": null,
+           "duration": null
+          }
+         }
+        ]
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ "arm": {
+  "21087": {
+   "anidb": 11123,
+   "anilist": 21087,
+   "animecountdown": 478386,
+   "animenewsnetwork": 16840,
+   "anime-planet": "one-punch-man",
+   "anisearch": 10317,
+   "imdb": "tt4508902",
+   "kitsu": 10740,
+   "livechart": 1431,
+   "myanimelist": 30276,
+   "media": "TV",
+   "simkl": 478386,
+   "themoviedb": 63926,
+   "themoviedb-season": 1,
+   "thetvdb": 293088,
+   "thetvdb-season": 1
+  },
+  "97668": {
+   "anidb": 12430,
+   "anilist": 97668,
+   "animecountdown": 620039,
+   "animenewsnetwork": 21282,
+   "anime-planet": "one-punch-man-2",
+   "anisearch": 11805,
+   "imdb": "tt4508902",
+   "kitsu": 12566,
+   "livechart": 2350,
+   "myanimelist": 34134,
+   "media": "TV",
+   "simkl": 620039,
+   "themoviedb": 63926,
+   "themoviedb-season": 2,
+   "thetvdb": 293088,
+   "thetvdb-season": 2
+  },
+  "153800": {
+   "anidb": 17576,
+   "anilist": 153800,
+   "animecountdown": 1977094,
+   "animenewsnetwork": 26230,
+   "anime-planet": "one-punch-man-3",
+   "anisearch": 17618,
+   "imdb": "tt4508902",
+   "kitsu": 46360,
+   "livechart": 11382,
+   "myanimelist": 52807,
+   "media": "TV",
+   "simkl": 1977094,
+   "themoviedb": 63926,
+   "themoviedb-season": 3,
+   "thetvdb": 293088,
+   "thetvdb-season": 3
+  },
+  "204747": {
+   "anidb": 19799,
+   "anilist": 204747,
+   "animecountdown": 2978034,
+   "animenewsnetwork": 38200,
+   "anime-planet": "one-punch-man-3-part-ii",
+   "anisearch": 21144,
+   "imdb": null,
+   "kitsu": 50419,
+   "livechart": 13463,
+   "myanimelist": 63193,
+   "media": "TV",
+   "simkl": 2978034,
+   "themoviedb": null,
+   "themoviedb-season": null,
+   "thetvdb": null,
+   "thetvdb-season": null
+  }
+ },
+ "tmdb": {
+  "tv/63926": {
+   "id": 63926,
+   "name": "One-Punch Man",
+   "status": "Returning Series",
+   "seasons": [
+    {
+     "season_number": 0,
+     "name": "Specials",
+     "episode_count": 15,
+     "air_date": "2015-12-04"
+    },
+    {
+     "season_number": 1,
+     "name": "Season 1",
+     "episode_count": 12,
+     "air_date": "2015-10-05"
+    },
+    {
+     "season_number": 2,
+     "name": "Season 2",
+     "episode_count": 12,
+     "air_date": "2019-04-10"
+    },
+    {
+     "season_number": 3,
+     "name": "Season 3",
+     "episode_count": 13,
+     "air_date": "2025-10-12"
+    }
+   ]
+  },
+  "tv/63926/episode_groups": {
+   "results": [
+    {
+     "description": "Anime uses continuous episode numbers.",
+     "episode_count": 36,
+     "group_count": 1,
+     "id": "6acd8565f3697bf29baab54e",
+     "name": "Absolute",
+     "network": null,
+     "type": 2
+    },
+    {
+     "description": "",
+     "episode_count": 24,
+     "group_count": 3,
+     "id": "6346ae5b9bcd0f007d321cac",
+     "name": "Sagas",
+     "network": null,
+     "type": 5
+    },
+    {
+     "description": "The One Punch Man anime adapts some manga chapters between its two seasons. To see it correctly you must consider the chronological order of episodes, the battles that debuted, episode titles, seasons and arcs of the manga.",
+     "episode_count": 38,
+     "group_count": 2,
+     "id": "64469dca058224588f328dea",
+     "name": "Chronological Order",
+     "network": null,
+     "type": 5
+    }
+   ],
+   "id": 63926
+  },
+  "tv/episode_group/6346ae5b9bcd0f007d321cac": {
+   "id": "6346ae5b9bcd0f007d321cac",
+   "name": "Sagas",
+   "type": 5,
+   "network": null,
+   "groups": [
+    {
+     "id": "6346ae601b7c59007e6f0d6d",
+     "name": "Introduction",
+     "order": 1,
+     "episodes": [
+      {
+       "order": 0,
+       "air_date": "2015-10-05",
+       "season_number": 1,
+       "episode_number": 1,
+       "name": "The Strongest Man",
+       "runtime": 24
+      },
+      {
+       "order": 1,
+       "air_date": "2015-10-12",
+       "season_number": 1,
+       "episode_number": 2,
+       "name": "The Lone Cyborg",
+       "runtime": 24
+      },
+      {
+       "order": 2,
+       "air_date": "2015-10-19",
+       "season_number": 1,
+       "episode_number": 3,
+       "name": "The Obsessive Scientist",
+       "runtime": 24
+      },
+      {
+       "order": 3,
+       "air_date": "2015-10-26",
+       "season_number": 1,
+       "episode_number": 4,
+       "name": "The Modern Ninja",
+       "runtime": 24
+      }
+     ]
+    },
+    {
+     "id": "6346ae769bcd0f007d321cc1",
+     "name": "Hero Association",
+     "order": 2,
+     "episodes": [
+      {
+       "order": 0,
+       "air_date": "2015-11-02",
+       "season_number": 1,
+       "episode_number": 5,
+       "name": "The Ultimate Master",
+       "runtime": 24
+      },
+      {
+       "order": 1,
+       "air_date": "2015-11-09",
+       "season_number": 1,
+       "episode_number": 6,
+       "name": "The Terrifying City",
+       "runtime": 24
+      },
+      {
+       "order": 2,
+       "air_date": "2015-11-16",
+       "season_number": 1,
+       "episode_number": 7,
+       "name": "The Ultimate Disciple",
+       "runtime": 24
+      },
+      {
+       "order": 3,
+       "air_date": "2015-11-23",
+       "season_number": 1,
+       "episode_number": 8,
+       "name": "The Deep Sea King",
+       "runtime": 24
+      },
+      {
+       "order": 4,
+       "air_date": "2015-11-30",
+       "season_number": 1,
+       "episode_number": 9,
+       "name": "Unyielding Justice",
+       "runtime": 24
+      },
+      {
+       "order": 5,
+       "air_date": "2015-12-07",
+       "season_number": 1,
+       "episode_number": 10,
+       "name": "Unparalleled Peril",
+       "runtime": 24
+      },
+      {
+       "order": 6,
+       "air_date": "2015-12-14",
+       "season_number": 1,
+       "episode_number": 11,
+       "name": "The Dominator of the Universe",
+       "runtime": 24
+      },
+      {
+       "order": 7,
+       "air_date": "2015-12-21",
+       "season_number": 1,
+       "episode_number": 12,
+       "name": "The Strongest Hero",
+       "runtime": 24
+      },
+      {
+       "order": 8,
+       "air_date": "2019-04-10",
+       "season_number": 2,
+       "episode_number": 1,
+       "name": "Return of the Hero",
+       "runtime": 24
+      },
+      {
+       "order": 9,
+       "air_date": "2019-04-17",
+       "season_number": 2,
+       "episode_number": 2,
+       "name": "Human Monster",
+       "runtime": 24
+      },
+      {
+       "order": 10,
+       "air_date": "2019-04-24",
+       "season_number": 2,
+       "episode_number": 3,
+       "name": "The Hunt Begins",
+       "runtime": 24
+      },
+      {
+       "order": 11,
+       "air_date": "2019-05-01",
+       "season_number": 2,
+       "episode_number": 4,
+       "name": "Metal Bat",
+       "runtime": 24
+      },
+      {
+       "order": 12,
+       "air_date": "2019-05-08",
+       "season_number": 2,
+       "episode_number": 5,
+       "name": "Martial Arts Tournament",
+       "runtime": 24
+      },
+      {
+       "order": 13,
+       "air_date": "2019-05-15",
+       "season_number": 2,
+       "episode_number": 6,
+       "name": "The Uprising of the Monsters",
+       "runtime": 24
+      },
+      {
+       "order": 14,
+       "air_date": "2019-05-22",
+       "season_number": 2,
+       "episode_number": 7,
+       "name": "Class S Heroes",
+       "runtime": 24
+      },
+      {
+       "order": 15,
+       "air_date": "2019-05-29",
+       "season_number": 2,
+       "episode_number": 8,
+       "name": "The Strong Ones Fight Back",
+       "runtime": 24
+      },
+      {
+       "order": 16,
+       "air_date": "2019-06-12",
+       "season_number": 2,
+       "episode_number": 9,
+       "name": "The Ultimate Dilemma",
+       "runtime": 24
+      },
+      {
+       "order": 17,
+       "air_date": "2019-06-19",
+       "season_number": 2,
+       "episode_number": 10,
+       "name": "The Encircling Net of Justice",
+       "runtime": 24
+      },
+      {
+       "order": 18,
+       "air_date": "2019-06-26",
+       "season_number": 2,
+       "episode_number": 11,
+       "name": "Everyone's Dignity",
+       "runtime": 24
+      },
+      {
+       "order": 19,
+       "air_date": "2019-07-03",
+       "season_number": 2,
+       "episode_number": 12,
+       "name": "Cleaning Up the Disciple's Mess",
+       "runtime": 24
+      }
+     ]
+    },
+    {
+     "id": "6346aeea1b7c590081c11677",
+     "name": "Human Monster",
+     "order": 3,
+     "episodes": []
+    }
+   ]
+  },
+  "tv/episode_group/64469dca058224588f328dea": {
+   "id": "64469dca058224588f328dea",
+   "name": "Chronological Order",
+   "type": 5,
+   "network": null,
+   "groups": [
+    {
+     "id": "64469e24a06efe4064a50bf3",
+     "name": "Season 1",
+     "order": 1,
+     "episodes": [
+      {
+       "order": 0,
+       "air_date": "2015-10-05",
+       "season_number": 1,
+       "episode_number": 1,
+       "name": "The Strongest Man",
+       "runtime": 24
+      },
+      {
+       "order": 1,
+       "air_date": "2015-10-12",
+       "season_number": 1,
+       "episode_number": 2,
+       "name": "The Lone Cyborg",
+       "runtime": 24
+      },
+      {
+       "order": 2,
+       "air_date": "2015-12-24",
+       "season_number": 0,
+       "episode_number": 2,
+       "name": "The Shadow That Snuck Up Too Close",
+       "runtime": 12
+      },
+      {
+       "order": 3,
+       "air_date": "2015-10-19",
+       "season_number": 1,
+       "episode_number": 3,
+       "name": "The Obsessive Scientist",
+       "runtime": 24
+      },
+      {
+       "order": 4,
+       "air_date": "2016-01-29",
+       "season_number": 0,
+       "episode_number": 3,
+       "name": "The Student Who Sucks at Storytelling",
+       "runtime": 12
+      },
+      {
+       "order": 5,
+       "air_date": "2015-10-26",
+       "season_number": 1,
+       "episode_number": 4,
+       "name": "The Modern Ninja",
+       "runtime": 24
+      },
+      {
+       "order": 6,
+       "air_date": "2015-11-02",
+       "season_number": 1,
+       "episode_number": 5,
+       "name": "The Ultimate Master",
+       "runtime": 24
+      },
+      {
+       "order": 7,
+       "air_date": "2016-02-24",
+       "season_number": 0,
+       "episode_number": 4,
+       "name": "The Ninja Who Is Too Complicated",
+       "runtime": 12
+      },
+      {
+       "order": 8,
+       "air_date": "2015-11-09",
+       "season_number": 1,
+       "episode_number": 6,
+       "name": "The Terrifying City",
+       "runtime": 24
+      },
+      {
+       "order": 9,
+       "air_date": "2015-11-16",
+       "season_number": 1,
+       "episode_number": 7,
+       "name": "The Ultimate Disciple",
+       "runtime": 24
+      },
+      {
+       "order": 10,
+       "air_date": "2016-03-25",
+       "season_number": 0,
+       "episode_number": 5,
+       "name": "Bang, Who Is Too Overbearing",
+       "runtime": 12
+      },
+      {
+       "order": 11,
+       "air_date": "2015-11-23",
+       "season_number": 1,
+       "episode_number": 8,
+       "name": "The Deep Sea King",
+       "runtime": 24
+      },
+      {
+       "order": 12,
+       "air_date": "2015-11-30",
+       "season_number": 1,
+       "episode_number": 9,
+       "name": "Unyielding Justice",
+       "runtime": 24
+      },
+      {
+       "order": 13,
+       "air_date": "2016-04-22",
+       "season_number": 0,
+       "episode_number": 6,
+       "name": "The Sisters Who Have Too Many Things Happening",
+       "runtime": 12
+      },
+      {
+       "order": 14,
+       "air_date": "2015-12-07",
+       "season_number": 1,
+       "episode_number": 10,
+       "name": "Unparalleled Peril",
+       "runtime": 24
+      },
+      {
+       "order": 15,
+       "air_date": "2015-12-14",
+       "season_number": 1,
+       "episode_number": 11,
+       "name": "The Dominator of the Universe",
+       "runtime": 24
+      },
+      {
+       "order": 16,
+       "air_date": "2015-12-21",
+       "season_number": 1,
+       "episode_number": 12,
+       "name": "The Strongest Hero",
+       "runtime": 24
+      },
+      {
+       "order": 17,
+       "air_date": "2016-05-27",
+       "season_number": 0,
+       "episode_number": 7,
+       "name": "The Murder Case That Is Too Impossible",
+       "runtime": 12
+      },
+      {
+       "order": 18,
+       "air_date": "2015-12-04",
+       "season_number": 0,
+       "episode_number": 1,
+       "name": "Road to Hero",
+       "runtime": 24
+      }
+     ]
+    },
+    {
+     "id": "64469e29b54002050c2744b1",
+     "name": "Season 2",
+     "order": 2,
+     "episodes": [
+      {
+       "order": 0,
+       "air_date": "2019-04-03",
+       "season_number": 0,
+       "episode_number": 8,
+       "name": "A Super Serious Look Back!",
+       "runtime": 24
+      },
+      {
+       "order": 1,
+       "air_date": "2019-10-25",
+       "season_number": 0,
+       "episode_number": 9,
+       "name": "Saitama and Those with Reasonable Abilities",
+       "runtime": 12
+      },
+      {
+       "order": 2,
+       "air_date": "2019-11-26",
+       "season_number": 0,
+       "episode_number": 10,
+       "name": "Old Dudes and Fishing",
+       "runtime": 12
+      },
+      {
+       "order": 3,
+       "air_date": "2019-04-10",
+       "season_number": 2,
+       "episode_number": 1,
+       "name": "Return of the Hero",
+       "runtime": 24
+      },
+      {
+       "order": 4,
+       "air_date": "2019-04-17",
+       "season_number": 2,
+       "episode_number": 2,
+       "name": "Human Monster",
+       "runtime": 24
+      },
+      {
+       "order": 5,
+       "air_date": "2019-11-29",
+       "season_number": 0,
+       "episode_number": 11,
+       "name": "Genos and Memory Loss",
+       "runtime": 12
+      },
+      {
+       "order": 6,
+       "air_date": "2020-01-28",
+       "season_number": 0,
+       "episode_number": 12,
+       "name": "Games and Rivals",
+       "runtime": 12
+      },
+      {
+       "order": 7,
+       "air_date": "2019-04-24",
+       "season_number": 2,
+       "episode_number": 3,
+       "name": "The Hunt Begins",
+       "runtime": 24
+      },
+      {
+       "order": 8,
+       "air_date": "2020-01-29",
+       "season_number": 0,
+       "episode_number": 13,
+       "name": "Puri Puri Prisoner and the Escaped Prisoners",
+       "runtime": 12
+      },
+      {
+       "order": 9,
+       "air_date": "2019-05-01",
+       "season_number": 2,
+       "episode_number": 4,
+       "name": "Metal Bat",
+       "runtime": 24
+      },
+      {
+       "order": 10,
+       "air_date": "2019-05-08",
+       "season_number": 2,
+       "episode_number": 5,
+       "name": "Martial Arts Tournament",
+       "runtime": 24
+      },
+      {
+       "order": 11,
+       "air_date": "2019-05-15",
+       "season_number": 2,
+       "episode_number": 6,
+       "name": "The Uprising of the Monsters",
+       "runtime": 24
+      },
+      {
+       "order": 12,
+       "air_date": "2019-05-22",
+       "season_number": 2,
+       "episode_number": 7,
+       "name": "Class S Heroes",
+       "runtime": 24
+      },
+      {
+       "order": 13,
+       "air_date": "2019-05-29",
+       "season_number": 2,
+       "episode_number": 8,
+       "name": "The Strong Ones Fight Back",
+       "runtime": 24
+      },
+      {
+       "order": 14,
+       "air_date": "2019-06-12",
+       "season_number": 2,
+       "episode_number": 9,
+       "name": "The Ultimate Dilemma",
+       "runtime": 24
+      },
+      {
+       "order": 15,
+       "air_date": "2019-06-19",
+       "season_number": 2,
+       "episode_number": 10,
+       "name": "The Encircling Net of Justice",
+       "runtime": 24
+      },
+      {
+       "order": 16,
+       "air_date": "2019-06-26",
+       "season_number": 2,
+       "episode_number": 11,
+       "name": "Everyone's Dignity",
+       "runtime": 24
+      },
+      {
+       "order": 17,
+       "air_date": "2019-07-03",
+       "season_number": 2,
+       "episode_number": 12,
+       "name": "Cleaning Up the Disciple's Mess",
+       "runtime": 24
+      },
+      {
+       "order": 18,
+       "air_date": "2020-01-31",
+       "season_number": 0,
+       "episode_number": 14,
+       "name": "The Zombieman Murder Case 2: A Chalet Amid the Blizzard, and the Ones Bothered by the Cold",
+       "runtime": 12
+      }
+     ]
+    }
+   ]
+  }
+ }
+}
