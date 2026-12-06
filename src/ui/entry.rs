@@ -181,20 +181,27 @@ pub fn entry_list_row<'a, Message: Clone + 'a>(
     let content = row![
         cover,
         column![
-            title_line(&look, 15.0, tokens),
-            text(look.creator)
-                .size(13)
-                .color(tokens.sub)
-                .wrapping(text::Wrapping::None),
+            title_line(&look, 15.0, tokens, Length::Fixed(20.0)),
+            cut_cell(
+                look.creator,
+                String::new(),
+                13.0,
+                tokens.sub,
+                false,
+                Fill,
+                Length::Fixed(17.0),
+            ),
         ]
         .spacing(3)
         .width(Fill),
-        cell(
-            text(look.tags)
-                .size(13)
-                .color(tokens.sub)
-                .wrapping(text::Wrapping::None),
-            200.0
+        cut_cell(
+            look.tags,
+            String::new(),
+            13.0,
+            tokens.sub,
+            true,
+            Length::Fixed(200.0),
+            Length::Fixed(17.0),
         ),
         cell(text(look.status_label).size(13).color(tokens.sub), 90.0),
         cell(figure(look.rating, 13.0, tokens.text), 56.0),
@@ -257,7 +264,7 @@ pub fn entry_table_row<'a, Message: Clone + 'a>(
     let content = row![
         row![
             super::dot(look.type_color, 8.0, 3.0),
-            title_line(&look, 14.0, tokens)
+            title_line(&look, 14.0, tokens, Fill)
         ]
         .spacing(10)
         .align_y(Center)
@@ -272,6 +279,7 @@ pub fn entry_table_row<'a, Message: Clone + 'a>(
             tokens.sub,
             false,
             width(COLUMNS[1]),
+            Fill,
         ),
         figure(look.released, 12.5, tokens.sub).width(width(COLUMNS[2])),
         text(look.status_label).size(14).width(width(COLUMNS[3])),
@@ -282,7 +290,8 @@ pub fn entry_table_row<'a, Message: Clone + 'a>(
             13.0,
             tokens.sub,
             true,
-            width(COLUMNS[5])
+            width(COLUMNS[5]),
+            Fill,
         ),
     ]
     .spacing(16)
@@ -301,7 +310,7 @@ pub fn entry_table_row<'a, Message: Clone + 'a>(
 /// A table cell of one line of text, cut with an ellipsis at the width the
 /// column turns out to have, so it never runs over the next one: `words`
 /// are cut (with `whole_words`, the tags, never in a word) and `tail`
-/// after them is kept whole.
+/// after them is kept whole. `height` is the row's (`Fill`) or the line's.
 fn cut_cell<'a, Message: 'a>(
     words: String,
     tail: String,
@@ -309,6 +318,7 @@ fn cut_cell<'a, Message: 'a>(
     color: Color,
     whole_words: bool,
     width: Length,
+    height: Length,
 ) -> Element<'a, Message> {
     responsive(move |cell| {
         let line = super::one_line(&words, &tail, size, font::REGULAR, cell.width, whole_words);
@@ -323,30 +333,60 @@ fn cut_cell<'a, Message: 'a>(
         .into()
     })
     .width(width)
+    .height(height)
     .into()
 }
 
 /// The title of a list or table row, with a series' stack icon in front
-/// and a "New season" badge after it.
+/// and a "New season" badge after it. The title is cut with an ellipsis at
+/// the room the row leaves it, so it never runs over the next column;
+/// `height` is the row's (`Fill`) or the line's.
 fn title_line<'a, Message: 'a>(
     look: &EntryLook,
     size: f32,
     tokens: &Tokens,
+    height: Length,
 ) -> Element<'a, Message> {
-    let mut line = row![].spacing(8).align_y(Center);
-    if look.stack.is_some() {
-        line = line.push(icon(Icon::Stack, 13.0, tokens.sub));
-    }
-    line = line.push(
-        text(look.title.clone())
+    const GAP: f32 = 8.0;
+    const STACK: f32 = 13.0;
+    let tokens = *tokens;
+    let title = look.title.clone();
+    let stack = look.stack.is_some();
+    let new_season = look.new_season;
+    responsive(move |cell| {
+        let mut room = cell.width;
+        if stack {
+            room -= STACK + GAP;
+        }
+        if new_season {
+            // The badge: its label and 8 px either side.
+            room -= super::text_width("New season", 11.0, font::SEMIBOLD) + 16.0 + GAP;
+        }
+        let mut line = row![].spacing(GAP).align_y(Center);
+        if stack {
+            line = line.push(icon(Icon::Stack, STACK, tokens.sub));
+        }
+        line = line.push(
+            text(super::one_line(
+                &title,
+                "",
+                size,
+                font::SEMIBOLD,
+                room.max(0.0),
+                false,
+            ))
             .size(size)
             .font(font::SEMIBOLD)
             .wrapping(text::Wrapping::None),
-    );
-    if look.new_season {
-        line = line.push(new_season_badge(tokens));
-    }
-    line.into()
+        );
+        if new_season {
+            line = line.push(new_season_badge(&tokens));
+        }
+        container(line).center_y(Fill).clip(true).into()
+    })
+    .width(Fill)
+    .height(height)
+    .into()
 }
 
 /// "New season", a small pill in the ink.
@@ -375,4 +415,55 @@ pub fn rule<'a, Message: 'a>(color: Color) -> Element<'a, Message> {
             ..container::Style::default()
         })
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::Theme;
+
+    const BORAT: &str =
+        "Borat: Cultural Learnings of America for Make Benefit Glorious Nation of Kazakhstan";
+
+    fn look(title: &str) -> EntryLook {
+        EntryLook {
+            title: title.into(),
+            creator: "Larry Charles".into(),
+            creator_note: String::new(),
+            year: "2006".into(),
+            released: "2006-11-01".into(),
+            type_color: theme::BADGE,
+            cover: theme::BADGE,
+            image: None,
+            status: EntryStatus::Done,
+            status_label: "Done".into(),
+            rating: "9/10".into(),
+            tags: "#comedy  #sacha-baron-cohen".into(),
+            selected: false,
+            menu: false,
+            dimmed: false,
+            stack: None,
+            new_season: false,
+            square: false,
+        }
+    }
+
+    /// Whether a row in a window 900 px wide draws `title` whole.
+    fn drawn(row: fn(EntryLook, &Tokens, ()) -> Element<'static, ()>, title: &str) -> bool {
+        let tokens = Tokens::new(Theme::Graphite, theme::PEACH);
+        let mut ui = iced_test::Simulator::with_size(
+            crate::app::settings(),
+            iced::Size::new(900.0, 120.0),
+            row(look(title), &tokens, ()),
+        );
+        ui.find(title).is_ok()
+    }
+
+    #[test]
+    fn a_long_title_is_cut_in_a_list_row_and_a_table_row_and_a_short_one_kept() {
+        for row in [entry_list_row, entry_table_row] {
+            assert!(drawn(row, "Ray Gunn"));
+            assert!(!drawn(row, BORAT), "the title ran over the next column");
+        }
+    }
 }
