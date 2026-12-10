@@ -41,12 +41,10 @@ pub fn setting_switch<'a, Message: Clone + 'a>(
 
 /// The switch alone, `width` px wide (30 in dialogs, 38 in Settings),
 /// for a row that lays its own label out. On, the track is the accent
-/// on the dark themes and the accent's pale tint on Light, where the
-/// solid accent is kept for progress bars and focus outlines; the knob is
-/// dark on both.
+/// and the knob `accent/on`, on every theme.
 pub fn track<'a, Message: 'a>(on: bool, width: f32, tokens: &Tokens) -> Element<'a, Message> {
     let (track, knob) = if on {
-        (tokens.tint, tokens.on_accent)
+        (tokens.accent, tokens.on_accent)
     } else {
         (tokens.line, tokens.sub)
     };

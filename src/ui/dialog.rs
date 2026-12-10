@@ -128,13 +128,13 @@ pub fn pick_option<'a, Message: Clone + 'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{PEACH, Theme, Tokens};
+    use crate::theme::{Accent, Theme, Tokens};
 
     /// Opening a dialog must not change the root widget, or iced rebuilds
     /// the tree and the screen under the dialog loses its scroll position.
     #[test]
     fn the_tree_keeps_its_shape_with_a_dialog() {
-        let tokens = Tokens::new(Theme::Graphite, PEACH);
+        let tokens = Tokens::new(Theme::Graphite, Accent::DEFAULT);
         let without: Element<'_, ()> = modal(text("base"), None, (), &tokens);
         let with: Element<'_, ()> = modal(text("base"), Some(text("dialog").into()), (), &tokens);
         assert_eq!(without.as_widget().tag(), with.as_widget().tag());

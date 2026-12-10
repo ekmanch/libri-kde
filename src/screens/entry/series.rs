@@ -148,7 +148,7 @@ pub fn view<'a>(app: &'a App, open: &OpenSeries) -> Option<Element<'a, AppMessag
     } else {
         format!("{done} of {} done", parts.len())
     };
-    let (accent, line) = (theme::bar_fill(&tokens, tokens.accent), tokens.line);
+    let (accent, line) = (tokens.progress, tokens.line);
     let progress = column![
         row![
             ui::section_header("Progress", &tokens),

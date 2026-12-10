@@ -561,8 +561,8 @@ impl App {
     /// or the library, with the library and the preferences from this
     /// computer's files. `LIBRI_FIRST_RUN` starts with no repository,
     /// `LIBRI_SYNC` fakes the sync state ("expired", "expires-in-6"),
-    /// `LIBRI_PLASMA=light` a light Plasma, `LIBRI_THEME` and `LIBRI_FLAT`
-    /// the theme and style (a faked look is never saved as the
+    /// `LIBRI_PLASMA=light` a light Plasma, `LIBRI_THEME`, `LIBRI_FLAT` and
+    /// `LIBRI_ACCENT` the theme, style and accent (a faked look is never saved as the
     /// preference), and `LIBRI_SETUP` picks the setup step (welcome,
     /// connect, branch, file, create, existing, done).
     fn boot() -> (App, Task<Message>) {
@@ -678,8 +678,11 @@ impl App {
             app.settings.theme = theme;
         }
         app.settings.flat |= var("LIBRI_FLAT").is_some();
+        if let Some(accent) = var("LIBRI_ACCENT").and_then(|key| Accent::from_key(&key)) {
+            app.settings.accent = accent;
+        }
         // A faked look is for looking at; it never becomes the preference.
-        if ["LIBRI_THEME", "LIBRI_FLAT", "LIBRI_PLASMA"]
+        if ["LIBRI_THEME", "LIBRI_FLAT", "LIBRI_PLASMA", "LIBRI_ACCENT"]
             .iter()
             .any(|name| var(name).is_some())
         {
@@ -4107,7 +4110,7 @@ mod tests {
         assert_eq!(app.screen, Screen::Library);
         assert_eq!(app.settings.theme, ThemeChoice::System);
         assert_eq!(app.theme(), Theme::Graphite);
-        assert_eq!(app.settings.accent, theme::PEACH);
+        assert_eq!(app.settings.accent, theme::Accent::DEFAULT);
         assert_eq!(app.sync, SyncState::Synced);
         assert!(app.source.is_some());
         assert!(!app.repo.library().entries.is_empty());
@@ -4265,16 +4268,16 @@ mod tests {
     #[test]
     fn theme_and_accent_change_the_tokens() {
         let mut app = App::new(Screen::Library);
-        let violet = theme::VIVID[1];
+        let violet = Accent::Color(theme::Strength::Vivid, theme::Hue::Mauve);
         let _ = app.update(Message::SetTheme(ThemeChoice::Fixed(Theme::Light)));
         let _ = app.update(Message::SetAccent(violet));
         let tokens = app.tokens();
         assert!(tokens.light);
         // Light draws its own shade of the accent; the setting is the same.
-        assert_eq!(tokens.accent, violet.light);
+        assert_eq!(tokens.accent, violet.shade(true).accent);
         assert_eq!(app.settings.accent, violet);
         let _ = app.update(Message::SetTheme(ThemeChoice::Fixed(Theme::Graphite)));
-        assert_eq!(app.tokens().accent, violet.fill);
+        assert_eq!(app.tokens().accent, violet.shade(false).accent);
     }
 
     #[test]
@@ -4320,9 +4323,12 @@ mod tests {
             !dir.path("preferences.json").exists(),
             "a screen change is no preference"
         );
-        let _ = app.update(Message::SetAccent(theme::VIVID[1]));
+        let _ = app.update(Message::SetAccent(Accent::Color(
+            theme::Strength::Vivid,
+            theme::Hue::Peach,
+        )));
         let text = std::fs::read_to_string(dir.path("preferences.json")).unwrap();
-        assert!(text.contains(&format!("\"accent\": \"vivid:{}\"", theme::VIVID[1].name)));
+        assert!(text.contains("\"accent\": \"vivid:peach\""));
         let _ = app.update(Message::Library(library::Message::TogglePin(
             "horror".into(),
         )));

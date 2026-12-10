@@ -90,7 +90,7 @@ Items in section 11 ("Open") are not decided yet; decide them in the phase the T
     Picking a named theme is an explicit override and ignores Plasma. Plasma's light or dark preference is read from the desktop portal (`org.freedesktop.appearance` `color-scheme`), including changes while Libri runs (through iced, section 10, "System theme"). With no portal answer, System means Graphite.
   - **Background style:** two-tone (the default) or flat, a separate setting that applies to every theme.
   - **Sidebar tags:** pinned or most used.
-  - **Accent color:** a Vivid group with Peach as the default, and a Catppuccin group. On the phone the second group is called "Pastel", since most Android users won't know Catppuccin; on a KDE desktop the name says what it is.
+  - **Accent color** (reworked 2026-12-10, Figcraft "Accent picker"): three rows, Soft, Pastel and Vivid, of seven colors each (Mauve, Rose, Peach, Beige, Green, Teal, Blue; the Vivid row calls the first four Violet, Pink, Amber and Gold), then a divider and Mono on its own. One pick: a row and a color, or Mono; Pastel Mauve by default. The swatches show Light's values on every theme, the name as a tooltip. Section 8 has the values.
 - **Library source:** repository, branch, library file, access token (Replace), Sync now, Disconnect repository.
 - **Plans:** timeline by default, seasonal touches. Kept in `settings.json` beside the library, like Games and Discover, so the phone has them too.
 - **Games:** default platform.
@@ -168,10 +168,10 @@ Flat style uses one shade for chrome and content (Graphite flat: #151515 everywh
 
 - **Surfaces:** content #FFFFFF, field #FFFFFF, text #17181B, secondary text #5B616B; chrome #F4F5F7 when two-tone, #FFFFFF when flat. The grays are one step lighter than before: line #E1E4E8, raised #EEF0F2, selection #ECEEF0, hover #F4F5F7.
 - **Type colors** are bright and only ever a dot, a bar or a mark (table below). Text that names a type is in the normal text color: the page heading ("Movies"), the type above a title ("Movie"), a group's heading; the group keeps its colored bar and the sidebar its dots (`Tokens::type_text` for the text, `type_color` for the fills).
-- **The accent** has a light value of its own (table below); the stored setting is the same, and the accent picker shows the values of the theme in use. The accent itself is only a thin line: focus outlines (the focus ring, a focused field's line). Progress bars were solid too until 2026-11-29; they take a tint now (`mixWhite(color, 0.45)`, `theme::bar_fill`, the busy ring's; canvas 2026-11-29), a seasonal plan's color included, since the solid accent was far deeper than the tints around it and the buttons' tint nearly disappears against the gray track. By type's bars keep the type colors. Until 2026-11-21 a switch that is on was solid too; it takes the tint now, below.
+- **The accent** (2026-12-10) is one color at one strength on every accent element, in Light as on the dark themes: main buttons, picked chips, the picked rating, the rail's current label, ticked boxes, switches that are on, picked dots, progress bars and focus outlines, with `accent/on` for the text and icons on it. No paler tint of it anywhere; the tints of 2026-11-18 to 2026-11-29 (22 %, 18 %, 45 %, the bars' `mixWhite(…, 0.45)`) are gone. Progress bars have their own token, `accent/progress` (`Tokens::progress`), the accent for now.
 - **Links and icons** that take the accent on the dark themes ("See all", "Clear all", "Another", a lone check mark) are dark gray #2F343B (`ink`). The "#" marks in the sidebar are #9AA0A8 (`mark`).
-- **A pale tint of the accent** with the normal dark text, mixed toward white as the canvas does: 22 % of the accent (`tint`) for main buttons (Add, Save and the like), the Filter button's count, the index rail's current label, the picked number in the rating picker and the track of a switch that is on, with the dark knob (2026-11-21, every switch, in `ui::switch::track`; off stays a gray track); 18 % (`selection_tint`) for the selected status chip, active filter chips and the selected sidebar row (every row of it, and the Settings gear while Settings is open). Other selections (segmented controls, selected rows, the view switch) stay gray. Inside a seasonal plan the tints are mixed from the season's color.
-- **Ticked check boxes** (2026-11-21) match the Done button: the 22 % tint as the fill, the dark check, and a stronger tint (45 % of the accent) as the 1.5 px edge, so the box still has an edge on white.
+- **What is picked among its like** (the selected sidebar row, every row of it; the Following window's kind; an active filter chip) is filled with the accent on Light (`Tokens::selected`), its label, count and marks in `accent/on` (`Tokens::on_selected`), the count at 72 %. The open plan's bar in the sidebar is drawn in that text color there, since a bar in the accent would not show on the row. Other selections (segmented controls, selected rows, the view switch, the Settings gear) stay gray. Inside a seasonal plan the season's color is the accent, with the dark text on it.
+- **Ticked check boxes** are the accent with the `accent/on` check, edge and all.
 - **Covers** get a hairline edge, rgba(20,22,28,0.10), drawn over the cover just inside it, so a white cover does not dissolve into the page. Under it they cast a soft shadow (2026-11-19), rgba(20,22,28,0.13): blur 14 px at 0 / 6 px for covers and artist photos (the grid, Home's shelves, Coming soon, the details panel, the edit sheet), blur 6 px at 0 / 2 px for the thumbnails in list and table rows, up to 56 px wide. The dark themes draw none.
 
 **Selection gray:** the content color mixed 14% toward white in dark themes; #ECEEF0 in light.
@@ -180,15 +180,15 @@ Flat style uses one shade for chrome and content (Graphite flat: #151515 everywh
 
 | | Light | Dark themes |
 |---|---|---|
-| Selected sidebar row (Home, a type, Coming soon, a plan, a tag, All plans, All tags) | the 18 % accent tint | the selection gray: the sidebar should not be loud, and a bright bar around a type dot of another color looks odd on dark |
+| Selected sidebar row (Home, a type, Coming soon, a plan, a tag, All plans, All tags) | the accent, `accent/on` text | the selection gray: the sidebar should not be loud, and a bright bar around a type dot of another color looks odd on dark |
 | The selected kind in the Following window | as the sidebar's row | as the sidebar's row |
 | The Settings gear while Settings is open (canvas revision of 2026-11-22) | the selection gray, the icon in the text color: an icon is not a row, and a tinted square in the corner read as a button of its own (`ui::sidebar_gear_style`) | the selection gray, the icon in the text color |
-| Picked status chip (All, Want, Done and so on) | the 18 % accent tint, normal text | the solid accent with the dark text, the Add button's colors. Never a low-opacity tint: it turns an orange accent brown on dark |
-| Active filter chip | the 18 % accent tint | the selection gray |
-| Ticked check box (the Following window, Add to plan, the tag picker) | the 22 % tint, dark check, the 45 % tint as its edge | the solid accent, dark check |
+| Picked status chip (All, Want, Done and so on) | the accent, `accent/on` text | the accent, `accent/on` text. Never a low-opacity tint: it turns an orange accent brown on dark |
+| Active filter chip | the accent, `accent/on` text | the selection gray |
+| Ticked check box (the Following window, Add to plan, the tag picker) | the accent, `accent/on` check | the accent, `accent/on` check |
 | Settings › Library source, "Connected" | pale green fill (#40A02B at 8 %), green dot | no fill; a 1.5 px frame in #A6E3A1 at 70 %, the green dot, "Connected" in #A6E3A1. The line under it and Sync now are unchanged |
 
-The other states of the Connected row (conflict, not found, offline and so on) keep their fills on every theme. In `theme`: `selection_tint` (rows, filter chips), `Tokens::status_fill` and `on_status` (the status chip), `tint` and `Tokens::tick_line` (a ticked box, drawn by `ui::tick_box`), `Tokens::connected_frame`; the Following window's kinds use `ui::nav_row_style`.
+The other states of the Connected row (conflict, not found, offline and so on) keep their fills on every theme. In `theme`: `selected` and `on_selected` (rows, filter chips), `accent` and `on_accent` (everything else that is picked or ticked), `Tokens::connected_frame`.
 
 **Type colors** (order Movies, Shows, Books, Games, Anime, Music as listed in the mockup). There is no separate type-color setting: the Libri set is used with Graphite, Charcoal and Glass, the Catppuccin set with Catppuccin Mocha, and the light set with Light.
 
@@ -198,31 +198,22 @@ The other states of the Connected row (conflict, not found, offline and so on) k
 | Catppuccin, dark | #F9E2AF | #89B4FA | #A6E3A1 | #FAB387 | #F5C2E7 | #CBA6F7 |
 | Light (fills only) | #FFC400 | #0A84FF | #34C759 | #FF5A4F | #F74F9E | #AF52DE |
 
-**Accent:** chosen in Settings. The dark themes draw the first value everywhere the accent shows; Light draws the second, as above.
+**Accent** (2026-12-10): chosen in Settings, a row and a color, or Mono. Light draws the row as picked. The dark themes have two strengths: a Soft or a Pastel pick draws the dark Pastel, a Vivid pick the dark Vivid. The table is `Accent::shade` in `theme`, the one place a pick and a theme become `accent`, `accent/on` and `accent/progress`; the phone has the same values.
 
-| Vivid | Dark themes | Light |
-|---|---|---|
-| Peach (default) | #F8B289 | #FF8A4C |
-| Violet | #A78BFA | #8B5CF6 |
-| Hot pink | #FF7AB6 | #F74F9E |
-| Amber | #F2B544 | #FFB300 |
-| Green | #5EE08A | #34C759 |
-| Blue | #5AA9FF | #0A84FF |
+| Color | Light Soft | Light Pastel | Light Vivid | Dark Pastel | Dark Vivid |
+|---|---|---|---|---|---|
+| Mauve / Violet | #ECE3FC | #DBCAF9 | #9970F7 | #CBA6F7 | #AE8DF9 |
+| Rose / Pink | #FBE3EC | #F7CADB | #E85E8D | #F2A7C3 | #ED7FA4 |
+| Peach / Amber | #FCE7DA | #F9D1B9 | #F49829 | #FBC19D | #F6AD55 |
+| Beige / Gold | #FAF0D5 | #F6E2B0 | #EBAE33 | #F9E2AF | #EFBF5D |
+| Green | #DBF5E2 | #BCECC8 | #48B264 | #A6E3A1 | #6DC284 |
+| Teal | #DBF3F1 | #BCE8E4 | #30AEA6 | #94E2D5 | #5BBFB8 |
+| Blue | #DCE8FC | #BED4F9 | #4C88F7 | #89B4FA | #71A0F9 |
+| Mono | #C6C6C6 | | | #8E8E8E | |
 
-| Catppuccin | Dark themes | Light (Latte) |
-|---|---|---|
-| Beige | #F9E2AF | #DF8E1D |
-| Rosewater | #F5E0DC | #DC8A78 |
-| Flamingo | #F2CDCD | #DD7878 |
-| Pink | #F5C2E7 | #EA76CB |
-| Red | #F38BA8 | #D20F39 |
-| Mauve | #CBA6F7 | #8839EF |
-| Lavender | #B4BEFE | #7287FD |
-| Blue | #89B4FA | #1E66F5 |
-| Sky | #89DCEB | #04A5E5 |
-| Green | #A6E3A1 | #40A02B |
+`accent/on`: #1F2328 on Light's Soft, Pastel and Mono, #FFFFFF on Light's Vivid, #131416 on the dark themes. White on Light's Vivid reaches 2.0 (Gold) to 3.5 (Violet), under AA; the design's call.
 
-With the Catppuccin Mocha theme, the default Peach becomes Catppuccin's own peach, #FAB387; other accents are unchanged.
+The pick is saved in `preferences.json` as `accent`: "pastel:mauve", "vivid:peach" (the row and the column, so Vivid Amber is the Vivid row's peach), "mono"; the file's `version` is 2. A version 1 file holds the old picker's group and name ("vivid:Peach", "catppuccin:Sky"), read as the Pastel of the same color: Mauve and Violet to Mauve; Pink, Hot pink, Red, Rosewater and Flamingo to Rose; Peach to Peach; Amber and Beige to Beige; Green; Blue, Sky and Lavender to Blue; anything else to Mauve. Catppuccin Mocha no longer changes the accent.
 
 **Seasonal accents:** Halloween orange and Christmas green, only inside a themed plan.
 

@@ -53,7 +53,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
 /// The 180 × 4 track with a 72 px accent segment sweeping across it and
 /// back, eased at both ends.
 fn bar<'a>(phase: f32, tokens: &Tokens) -> Element<'a, Message> {
-    let (track, accent) = (tokens.track, crate::theme::bar_fill(tokens, tokens.accent));
+    let (track, accent) = (tokens.track, tokens.progress);
     let sweep = 1.0 - (2.0 * phase - 1.0).abs();
     let eased = sweep * sweep * (3.0 - 2.0 * sweep);
     let x = (180.0 - 72.0) * eased;

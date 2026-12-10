@@ -2526,6 +2526,50 @@ fn capture_every_screen() {
     }
 }
 
+/// The accent picker's picks: Home and Settings › Appearance in Light and
+/// Graphite with Pastel Mauve, Vivid Amber and Mono, to
+/// `screenshots/accents/`.
+#[test]
+#[ignore = "writes PNGs; run with --ignored"]
+fn capture_the_accents() {
+    use libri::theme::{Accent, Hue, Strength};
+
+    on_the_gpu();
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("screenshots/accents");
+    std::fs::create_dir_all(&folder).unwrap();
+    let accents = [
+        Accent::DEFAULT,
+        Accent::Color(Strength::Vivid, Hue::Peach),
+        Accent::Mono,
+    ];
+    for (screen, what) in [(Screen::Library, "home"), (Screen::Settings, "appearance")] {
+        for (theme, look) in [(Theme::Light, "light"), (Theme::Graphite, "dark")] {
+            for accent in accents {
+                let mut app = App::new(screen);
+                app.settings.theme = ThemeChoice::Fixed(theme);
+                app.settings.accent = accent;
+                app.today = Date::parse("2026-10-19").unwrap();
+                // A little taller for Settings, so the picker is whole.
+                let size = if screen == Screen::Settings {
+                    iced::Size::new(app::WINDOW_SIZE.width, 1000.0)
+                } else {
+                    app::WINDOW_SIZE
+                };
+                let mut ui = iced_test::Simulator::with_size(app::settings(), size, app.view());
+                let iced_theme = app.tokens().iced_theme();
+                let snapshot = ui.snapshot(&iced_theme).unwrap();
+                let pick = accent.name().to_lowercase().replace(' ', "-");
+                let name = format!("{what}-{look}-{pick}");
+                let path = folder.join(format!("{name}.png"));
+                let written = folder.join(format!("{name}-wgpu.png"));
+                let _ = std::fs::remove_file(&written);
+                snapshot.matches_image(&path).unwrap();
+                assert!(written.exists() || path.exists(), "no capture for {name}");
+            }
+        }
+    }
+}
+
 /// The window sizes of phase 1g: the minimum, the common screens, and
 /// 1080p and 1440p at KDE's 125 % and 150 % scaling (their logical sizes).
 /// Captures the library with the details pane, the overview in its three

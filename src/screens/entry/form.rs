@@ -853,7 +853,7 @@ fn back_to_results<'a>(query: &str, tokens: &Tokens) -> Element<'a, AppMessage> 
 /// The ring of a search in progress: a gray track with a quarter arc in
 /// the accent going round.
 fn busy_ring<'a>(app: &App, size: f32, tokens: &Tokens) -> Element<'a, AppMessage> {
-    ui::ring(size, tokens.line, theme::ring_arc(tokens), app.ring_phase)
+    ui::ring(size, tokens.line, tokens.progress, app.ring_phase)
 }
 
 /// Why the extended search could not be asked, when it could not.
@@ -1973,7 +1973,7 @@ fn hinted_button<'a>(
 ) -> Element<'a, AppMessage> {
     let tokens = *tokens;
     let (fill, fg, border) = match kind {
-        ButtonKind::Primary => (Some(tokens.tint), tokens.on_accent, None),
+        ButtonKind::Primary => (Some(tokens.accent), tokens.on_accent, None),
         _ => (None, tokens.text, Some(tokens.line)),
     };
     let disabled = on_press.is_none();

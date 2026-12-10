@@ -216,7 +216,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::theme::PEACH;
+    use crate::theme::Accent;
 
     /// A scheme entry: the color, and the alpha where there is one.
     type Entry = ((u8, u8, u8), Option<u8>);
@@ -254,7 +254,7 @@ mod tests {
     fn every_scheme_paints_the_bar_in_the_chrome_and_the_title_in_the_secondary_text() {
         for theme in Theme::ALL {
             for flat in [false, true] {
-                let tokens = Tokens::styled(theme, PEACH, flat);
+                let tokens = Tokens::styled(theme, Accent::DEFAULT, flat);
                 let entries = entries(scheme_path(theme, flat));
                 // Glass carries the chrome's strength as the bar's alpha.
                 let alpha = theme.is_glass().then_some(140);

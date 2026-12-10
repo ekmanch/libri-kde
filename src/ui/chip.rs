@@ -37,8 +37,7 @@ pub fn filter_chip<'a, Message: Clone + 'a>(
 }
 
 /// A status filter under the title: "Want 12". Gray text until picked,
-/// then accent-colored: the solid accent with dark text on the dark
-/// themes, a pale tint of it on Light (`Tokens::status_fill`).
+/// then the accent with `accent/on` text, on every theme.
 pub fn status_chip<'a, Message: Clone + 'a>(
     label: &'a str,
     count: usize,
@@ -46,7 +45,7 @@ pub fn status_chip<'a, Message: Clone + 'a>(
     tokens: &Tokens,
     on_press: Message,
 ) -> Element<'a, Message> {
-    let fg = if on { tokens.on_status() } else { tokens.sub };
+    let fg = if on { tokens.on_accent } else { tokens.sub };
     let content = row![
         text(label).size(13).font(font::MEDIUM),
         figure(count.to_string(), 11.5, fg.scale_alpha(0.75)),
@@ -58,7 +57,7 @@ pub fn status_chip<'a, Message: Clone + 'a>(
         28.0,
         Padding::from([0, 12]),
         fg,
-        on.then_some(tokens.status_fill()),
+        on.then_some(tokens.accent),
         tokens,
         on_press,
     )
@@ -93,8 +92,8 @@ pub fn suggested_chip<'a, Message: Clone + 'a>(
 /// An active filter in the chips row, removed by a click: "#horror ×",
 /// with a type's dot in front for a picked type, and a tag's role after
 /// it in the secondary color ("#clint-eastwood · Director"). Filled as
-/// the sidebar's selected row is: gray on the dark themes, the accent's
-/// tint on Light.
+/// the sidebar's selected row is: gray on the dark themes, the accent
+/// on Light.
 pub fn removable_chip<'a, Message: Clone + 'a>(
     label: String,
     detail: Option<String>,
@@ -102,21 +101,22 @@ pub fn removable_chip<'a, Message: Clone + 'a>(
     tokens: &Tokens,
     on_remove: Message,
 ) -> Element<'a, Message> {
+    let on_fill = tokens.on_selected();
     let mut content = Row::new().spacing(6).align_y(Center);
     if let Some(color) = dot {
         content = content.push(super::dot(color, 8.0, 3.0));
     }
     content = content.push(text(label).size(13).font(font::SEMIBOLD));
     if let Some(detail) = detail {
-        content = content.push(text(format!("· {detail}")).size(12.5).color(tokens.sub));
+        content = content.push(text(format!("· {detail}")).size(12.5).color(on_fill.sub));
     }
-    let content = content.push(icon(Icon::Close, 12.0, tokens.text));
+    let content = content.push(icon(Icon::Close, 12.0, on_fill.text));
     chip(
         content,
         28.0,
         Padding::new(0.0).left(12).right(8),
-        tokens.text,
-        Some(tokens.selection_tint),
+        on_fill.text,
+        Some(tokens.selected),
         tokens,
         on_remove,
     )

@@ -445,7 +445,7 @@ fn view_options<'a>(
 fn progress_with_marker<'a>(app: &App, plan: &Plan, tokens: &Tokens) -> Element<'a, AppMessage> {
     // The bar and the marker share one height and both center in it.
     const HEIGHT: f32 = 22.0;
-    let bar = container(progress(plan, tokens.accent, 8.0, tokens)).center_y(HEIGHT);
+    let bar = container(progress(plan, tokens.progress, 8.0, tokens)).center_y(HEIGHT);
     let marker = match super::shown_season(app, plan) {
         Some(Season::Halloween) => Icon::MarkerGhost,
         Some(Season::Christmas) => Icon::MarkerStar,

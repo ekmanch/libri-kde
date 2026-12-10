@@ -107,6 +107,15 @@ pub fn plan_accent(app: &App, plan: &Plan, tokens: &Tokens) -> Color {
     }
 }
 
+/// The color of a plan's progress bar: the season's, or `accent/progress`.
+pub fn plan_progress(app: &App, plan: &Plan, tokens: &Tokens) -> Color {
+    match super::shown_season(app, plan) {
+        Some(Season::Halloween) => theme::HALLOWEEN,
+        Some(Season::Christmas) => theme::CHRISTMAS,
+        None => tokens.progress,
+    }
+}
+
 /// "Oct 1–31", or what the plan holds when it has no dates.
 pub fn dates_or_subtitle(plan: &Plan) -> String {
     match rules::date_span(plan) {
@@ -192,7 +201,7 @@ fn card<'a>(app: &'a App, plan: &'a Plan, tokens: &Tokens) -> Element<'a, AppMes
         .align_y(Center),
         text(meta).size(13).color(tokens.sub),
         row![
-            progress(plan, plan_accent(app, plan, tokens), 6.0, tokens),
+            progress(plan, plan_progress(app, plan, tokens), 6.0, tokens),
             text(rules::progress_label(plan))
                 .size(13)
                 .font(font::SEMIBOLD),
@@ -225,14 +234,15 @@ pub fn pill<'a>(label: &'a str, tokens: &Tokens) -> Element<'a, AppMessage> {
         .into()
 }
 
-/// The plan's progress bar in its accent.
+/// The plan's progress bar in `accent`, its bar color (`plan_progress`,
+/// or `Tokens::progress` inside the plan).
 pub fn progress<'a>(
     plan: &Plan,
     accent: Color,
     height: f32,
     tokens: &Tokens,
 ) -> Element<'a, AppMessage> {
-    let (track, accent) = (tokens.track, theme::bar_fill(tokens, accent));
+    let track = tokens.track;
     progress_bar(
         0.0..=plan.items.len().max(1) as f32,
         rules::done_count(plan) as f32,

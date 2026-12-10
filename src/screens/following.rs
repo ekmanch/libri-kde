@@ -164,15 +164,20 @@ fn view<'a>(app: &'a App, state: &'a State, tokens: &Tokens) -> Element<'a, AppM
 
     let kinds = Column::with_children(Kind::ALL.into_iter().map(|kind| {
         let on = kind == state.kind;
+        // The picked kind stands on the accent on Light.
+        let on_fill = if on { t.on_selected() } else { t };
         let count = ui::figure(
             app.follows.count_label(kind),
             12.0,
-            if on { t.text } else { t.sub },
+            if on { on_fill.text } else { t.sub },
         )
         .wrapping(Wrapping::None);
         let words = column![
-            text(kind.label()).size(14).font(font::SEMIBOLD),
-            text(kind.what()).size(12).color(t.sub),
+            text(kind.label())
+                .size(14)
+                .font(font::SEMIBOLD)
+                .color(on_fill.text),
+            text(kind.what()).size(12).color(on_fill.sub),
         ]
         .spacing(1)
         .width(Fill);

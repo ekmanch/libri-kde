@@ -234,7 +234,8 @@ pub fn row_style(
 }
 
 /// A row of the sidebar: the picked fill when `selected` (the selection
-/// gray on the dark themes, a pale tint of the accent on Light). Light's
+/// gray on the dark themes, the accent on Light, where the row's content
+/// is drawn in `Tokens::on_selected`). Light's
 /// two-tone chrome is the hover gray itself, so the hover there is the
 /// selection gray.
 pub fn sidebar_row_style(
@@ -247,17 +248,12 @@ pub fn sidebar_row_style(
     } else {
         tokens.hover
     };
-    row_fills(
-        tokens,
-        selected.then_some(tokens.selection_tint),
-        hover,
-        radius,
-    )
+    row_fills(tokens, selected.then_some(tokens.selected), hover, radius)
 }
 
 /// The sidebar's Settings gear: marked with the selection gray in every
-/// theme while Settings is open, never Light's tint of the accent, which
-/// is for a picked row.
+/// theme while Settings is open, never Light's accent fill, which is for
+/// a picked row.
 pub fn sidebar_gear_style(
     tokens: &Tokens,
     selected: bool,
@@ -281,7 +277,7 @@ pub fn nav_row_style(
 ) -> impl Fn(&iced::Theme, button::Status) -> button::Style + use<> {
     row_fills(
         tokens,
-        selected.then_some(tokens.selection_tint),
+        selected.then_some(tokens.selected),
         tokens.hover,
         radius,
     )
@@ -289,9 +285,7 @@ pub fn nav_row_style(
 
 /// A check box that shows whether its row is ticked; the row takes the
 /// click. `size` square with `radius` corners and a `mark` px check.
-/// Ticked, it is a main button's fill with the dark check: the accent on
-/// the dark themes, and on Light the pale tint with a stronger tint as
-/// its edge.
+/// Ticked, it is the accent with the `accent/on` check, edge and all.
 pub fn tick_box<'a, Message: 'a>(
     on: bool,
     size: f32,
@@ -300,7 +294,7 @@ pub fn tick_box<'a, Message: 'a>(
     tokens: &Tokens,
 ) -> Element<'a, Message> {
     let (fill, line) = if on {
-        (Some(tokens.tint), tokens.tick_line())
+        (Some(tokens.accent), tokens.accent)
     } else {
         (None, tokens.sub)
     };
@@ -351,7 +345,11 @@ pub fn type_checkbox<'a, Message: Clone + 'a>(
 ) -> Element<'a, Message> {
     // The check reads on the type color: dark on the dark themes, white on
     // Light's darker inks. Solid even on Glass, where the chrome is not.
-    let mark = if tokens.light {
+    // A box in the accent (Delete's "Also delete its cover file") takes
+    // `accent/on`.
+    let mark = if color == tokens.accent {
+        tokens.on_accent
+    } else if tokens.light {
         Color::WHITE
     } else {
         Color {
@@ -492,7 +490,7 @@ pub fn wide_button_keys<'a, Message: Clone + 'a>(
 /// The fill, text and border of a `ButtonKind`, for buttons built by hand.
 pub fn button_style(kind: ButtonKind, tokens: &Tokens, status: button::Status) -> button::Style {
     let (fill, text_color, border) = match kind {
-        ButtonKind::Primary => (Some(tokens.tint), tokens.on_accent, None),
+        ButtonKind::Primary => (Some(tokens.accent), tokens.on_accent, None),
         ButtonKind::Outline => (None, tokens.text, Some(tokens.line)),
         ButtonKind::Neutral => (Some(tokens.raised), tokens.text, None),
         ButtonKind::Destructive => (None, tokens.danger, Some(tokens.line)),
@@ -502,7 +500,7 @@ pub fn button_style(kind: ButtonKind, tokens: &Tokens, status: button::Status) -
     };
     let fill = match status {
         button::Status::Hovered | button::Status::Pressed => Some(match fill {
-            Some(_) if kind == ButtonKind::Primary => tokens.tint_hover(),
+            Some(_) if kind == ButtonKind::Primary => tokens.accent_hover(),
             Some(color) => color.scale_alpha(0.85),
             None => tokens.hover,
         }),
@@ -533,7 +531,7 @@ pub fn button_style(kind: ButtonKind, tokens: &Tokens, status: button::Status) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{PEACH, Theme, Tokens};
+    use crate::theme::{Accent, Theme, Tokens};
 
     /// Dialogs and popovers have no outline (decided 2026-11-04). iced's
     /// quad shader puts the border color in place of the fill inside the
@@ -544,7 +542,7 @@ mod tests {
     fn panels_have_no_outline_on_any_theme() {
         for theme in Theme::ALL {
             for flat in [false, true] {
-                let tokens = Tokens::styled(theme, PEACH, flat);
+                let tokens = Tokens::styled(theme, Accent::DEFAULT, flat);
                 let style = panel_style(&tokens, 12.0);
                 assert_eq!(style.border.width, 0.0, "{} (flat: {flat})", theme.label());
                 assert_eq!(style.background, Some(Background::Color(tokens.popover)));

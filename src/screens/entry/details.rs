@@ -1095,7 +1095,7 @@ fn in_plan<'a>(
                 plans::shown_month(app),
                 item.when,
                 app.today,
-                tokens.tint,
+                tokens.accent,
                 tokens.on_accent,
                 |day| AppMessage::Plans(plans::Message::PickDay(day)),
                 |by| AppMessage::Plans(plans::Message::Month(by)),

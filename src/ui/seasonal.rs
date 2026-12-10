@@ -139,12 +139,12 @@ pub fn art<'a, Message: 'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{PEACH, Theme};
+    use crate::theme::{Accent, Theme};
 
     #[test]
     fn every_hole_is_filled() {
         for theme in [Theme::Graphite, Theme::Light] {
-            let tokens = Tokens::new(theme, PEACH);
+            let tokens = Tokens::new(theme, Accent::DEFAULT);
             for season in [Season::Halloween, Season::Christmas] {
                 for which in [Art::Banner, Art::Card, Art::Collection, Art::Icon, Art::Web] {
                     let mut text = source(season, which).to_owned();

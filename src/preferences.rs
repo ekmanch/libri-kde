@@ -23,7 +23,11 @@ use crate::screens::library::{MusicSorts, MusicTab, SidebarTags, View, ViewKey};
 use crate::screens::plans::Style;
 use crate::settings::{Settings, ThemeChoice};
 use crate::storage;
-use crate::theme::{Accent, CATPPUCCIN, VIVID};
+use crate::theme::Accent;
+
+/// The file's version: 2 since the accent became a row and a color
+/// (2026-12-10).
+const VERSION: u32 = 2;
 
 /// The preferences as the file holds them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,8 +37,10 @@ pub struct Preferences {
     /// "system", "graphite", "charcoal", "mocha", "glass" or "light".
     pub theme: String,
     pub flat: bool,
-    /// "vivid:Peach" or "catppuccin:Mauve": the group and the name, since
-    /// both groups have a Blue and a Green.
+    /// The accent's row and color, or Mono: "pastel:mauve", "vivid:peach",
+    /// "mono" (`Accent::key`). A file of version 1 holds the old picker's
+    /// group and name ("vivid:Peach", "catppuccin:Sky"), which is read
+    /// as the Pastel of the same color (`Accent::from_old_key`).
     pub accent: String,
     /// The timeline default, the seasonal touches and the default
     /// platform as a file from before 2026-11-21 held them. They live in
@@ -85,7 +91,7 @@ impl Default for Preferences {
     fn default() -> Self {
         let settings = Settings::default();
         Preferences {
-            version: 1,
+            version: VERSION,
             theme: theme_key(settings.theme).to_owned(),
             flat: settings.flat,
             accent: accent_key(settings.accent),
@@ -111,7 +117,7 @@ impl Preferences {
     pub fn of(app: &App) -> Preferences {
         let settings = &app.settings;
         Preferences {
-            version: 1,
+            version: VERSION,
             theme: theme_key(settings.theme).to_owned(),
             flat: settings.flat,
             accent: accent_key(settings.accent),
@@ -159,6 +165,16 @@ impl Preferences {
         }
     }
 
+    /// The accent the file holds: the pick itself since version 2, and
+    /// before it the old picker's color, moved to its Pastel. A value
+    /// that is neither becomes Pastel Mauve.
+    pub fn accent(&self) -> Accent {
+        (self.version >= VERSION)
+            .then_some(&self.accent)
+            .and_then(|key| Accent::from_key(key))
+            .unwrap_or_else(|| Accent::from_old_key(&self.accent))
+    }
+
     /// Puts the preferences on the app. A value Libri does not know
     /// leaves that preference as it is.
     pub fn apply_to(&self, app: &mut App) {
@@ -167,9 +183,7 @@ impl Preferences {
             settings.theme = theme;
         }
         settings.flat = self.flat;
-        if let Some(accent) = accent_from_key(&self.accent) {
-            settings.accent = accent;
-        }
+        settings.accent = self.accent();
         if let Some(timeline) = self.timeline {
             settings.timeline = timeline;
         }
@@ -246,22 +260,7 @@ fn theme_key(theme: ThemeChoice) -> &'static str {
 }
 
 fn accent_key(accent: Accent) -> String {
-    let group = if VIVID.contains(&accent) {
-        "vivid"
-    } else {
-        "catppuccin"
-    };
-    format!("{group}:{}", accent.name)
-}
-
-fn accent_from_key(key: &str) -> Option<Accent> {
-    let (group, name) = key.split_once(':')?;
-    let group: &[Accent] = match group {
-        "vivid" => &VIVID,
-        "catppuccin" => &CATPPUCCIN,
-        _ => return None,
-    };
-    group.iter().copied().find(|accent| accent.name == name)
+    accent.key()
 }
 
 fn sidebar_key(mode: SidebarTags) -> &'static str {
@@ -409,14 +408,14 @@ mod tests {
     use super::*;
     use crate::screens::Screen;
     use crate::storage::TempDir;
-    use crate::theme::Theme;
+    use crate::theme::{Hue, Strength, Theme};
 
     #[test]
     fn the_preferences_round_trip_through_json() {
         let mut app = App::new(Screen::Library);
         app.settings.theme = ThemeChoice::Fixed(Theme::Mocha);
         app.settings.flat = true;
-        app.settings.accent = CATPPUCCIN[7];
+        app.settings.accent = Accent::Color(Strength::Soft, Hue::Teal);
         app.library.sidebar_tags = SidebarTags::MostUsed;
         app.library.pins = vec!["horror".into(), "classic".into()];
         app.library.type_boxes = true;
@@ -447,7 +446,8 @@ mod tests {
             },
         );
         let preferences = Preferences::of(&app);
-        assert_eq!(preferences.accent, "catppuccin:Blue");
+        assert_eq!(preferences.accent, "soft:teal");
+        assert_eq!(preferences.version, 2);
         assert_eq!(preferences.theme, "mocha");
         let text = preferences.to_json();
         assert!(text.ends_with("}\n"));
@@ -476,6 +476,44 @@ mod tests {
         assert_eq!(again.plans.styles, app.plans.styles);
     }
 
+    /// The accent of a file from before the picker's rows (version 1):
+    /// the old color's Pastel, never the Vivid row its group name looks
+    /// like; a file of this version holds the pick itself.
+    #[test]
+    fn an_old_files_accent_becomes_the_pastel_of_its_color() {
+        let accent = |text: &str| Preferences::from_json(text).unwrap().accent();
+        let pastel = |hue| Accent::Color(Strength::Pastel, hue);
+        for (old, hue) in [
+            ("vivid:Green", Hue::Green),
+            ("vivid:Peach", Hue::Peach),
+            ("vivid:Hot pink", Hue::Rose),
+            ("catppuccin:Sky", Hue::Blue),
+            ("catppuccin:Mauve", Hue::Mauve),
+            ("catppuccin:Nope", Hue::Mauve),
+        ] {
+            let text = format!(r#"{{"version": 1, "accent": "{old}"}}"#);
+            assert_eq!(accent(&text), pastel(hue), "{old}");
+        }
+        assert_eq!(accent(r#"{"version": 1}"#), Accent::DEFAULT);
+        assert_eq!(accent("{}"), Accent::DEFAULT);
+        assert_eq!(
+            accent(r#"{"version": 2, "accent": "vivid:green"}"#),
+            Accent::Color(Strength::Vivid, Hue::Green)
+        );
+        assert_eq!(accent(r#"{"version": 2, "accent": "mono"}"#), Accent::Mono);
+        assert_eq!(accent(r#"{"version": 2, "accent": "x"}"#), Accent::DEFAULT);
+        // Read and written again, the file holds the new value.
+        let mut app = App::new(Screen::Library);
+        Preferences::from_json(r#"{"version": 1, "accent": "catppuccin:Red"}"#)
+            .unwrap()
+            .apply_to(&mut app);
+        let written = Preferences::of(&app);
+        assert_eq!(
+            (written.version, written.accent.as_str()),
+            (2, "pastel:rose")
+        );
+    }
+
     #[test]
     fn a_partial_or_odd_file_falls_back_to_the_defaults() {
         let text = r#"{ "theme": "neon", "accent": "vivid:Blue", "views": { "movies": "text", "comics": "grid", "all": "cube" }, "pins": ["x"] }"#;
@@ -483,10 +521,10 @@ mod tests {
         let mut app = App::new(Screen::Library);
         read.apply_to(&mut app);
         assert_eq!(app.settings.theme, ThemeChoice::System, "unknown theme");
-        assert_eq!(app.settings.accent.name, "Blue");
+        // No version, and the old picker's value: its Pastel.
         assert_eq!(
             app.settings.accent,
-            VIVID.iter().copied().find(|a| a.name == "Blue").unwrap()
+            Accent::Color(Strength::Pastel, Hue::Blue)
         );
         assert_eq!(app.library.pins, vec!["x".to_owned()]);
         assert_eq!(

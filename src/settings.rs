@@ -2,7 +2,7 @@
 //! the sync state. App state until phase 2 saves the preferences under
 //! `~/.config/libri/` and phase 3 connects to GitHub for real.
 
-use crate::theme::{Accent, PEACH, Theme};
+use crate::theme::{Accent, Theme};
 
 /// The Theme setting: System follows Plasma's color scheme, the rest are
 /// explicit overrides (docs/DESIGN.md 4.5).
@@ -132,7 +132,7 @@ impl Default for Settings {
         Settings {
             theme: ThemeChoice::System,
             flat: false,
-            accent: PEACH,
+            accent: Accent::DEFAULT,
             timeline: false,
             seasonal: true,
             platform: Some(PLATFORMS[0].to_owned()),

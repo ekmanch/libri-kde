@@ -739,12 +739,12 @@ mod tests {
     /// either.
     #[test]
     fn only_light_draws_the_shadow() {
-        use crate::theme::{PEACH, Theme, Tokens};
-        let light = Tokens::new(Theme::Light, PEACH).iced_theme();
+        use crate::theme::{Accent, Theme, Tokens};
+        let light = Tokens::new(Theme::Light, Accent::DEFAULT).iced_theme();
         assert_eq!(lifted(Some(SHADOW), 8.0)(&light).shadow, SHADOW);
         assert_eq!(lifted(None, 8.0)(&light).shadow, Shadow::default());
         for theme in [Theme::Graphite, Theme::Charcoal, Theme::Mocha, Theme::Glass] {
-            let dark = Tokens::new(theme, PEACH).iced_theme();
+            let dark = Tokens::new(theme, Accent::DEFAULT).iced_theme();
             assert_eq!(lifted(Some(SHADOW), 8.0)(&dark).shadow, Shadow::default());
         }
     }

@@ -7,7 +7,7 @@ mod glance;
 mod overview;
 mod plan;
 
-pub use overview::plan_accent;
+pub use overview::{plan_accent, plan_progress};
 
 use std::collections::HashMap;
 use std::time::Instant;

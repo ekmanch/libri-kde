@@ -450,7 +450,7 @@ mod tests {
 
     /// Whether a row in a window 900 px wide draws `title` whole.
     fn drawn(row: fn(EntryLook, &Tokens, ()) -> Element<'static, ()>, title: &str) -> bool {
-        let tokens = Tokens::new(Theme::Graphite, theme::PEACH);
+        let tokens = Tokens::new(Theme::Graphite, theme::Accent::DEFAULT);
         let mut ui = iced_test::Simulator::with_size(
             crate::app::settings(),
             iced::Size::new(900.0, 120.0),

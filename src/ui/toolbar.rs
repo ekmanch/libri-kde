@@ -36,7 +36,7 @@ pub fn menu_button<'a, Message: Clone + 'a>(
             .padding([0, 5])
             .center_y(18)
             .style(move |_| {
-                container::background(tokens.tint).border(Border::default().rounded(9))
+                container::background(tokens.accent).border(Border::default().rounded(9))
             }),
         );
     }
@@ -122,9 +122,9 @@ pub fn add_button<'a, Message: Clone + 'a>(
         .style(move |_, status| button::Style {
             background: Some(Background::Color(
                 if matches!(status, button::Status::Hovered) {
-                    tokens.tint_hover()
+                    tokens.accent_hover()
                 } else {
-                    tokens.tint
+                    tokens.accent
                 },
             )),
             text_color: tokens.on_accent,

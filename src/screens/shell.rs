@@ -131,10 +131,6 @@ fn sidebar<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, Message> {
     items = items.push(header("Library", 8.0, tokens));
     let kinds = std::iter::once(None).chain(MediaType::ALL.map(Some));
     for media in kinds {
-        let (label, color) = match media {
-            Some(media) => (media.label(), tokens.type_color(media)),
-            None => ("Home", tokens.sub),
-        };
         let state = &app.library;
         let selected = on_library
             && !state.soon
@@ -142,6 +138,11 @@ fn sidebar<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, Message> {
                 Some(media) => state.types.contains(&media),
                 None => state.types.is_empty(),
             };
+        let row_tokens = row_tokens(tokens, selected);
+        let (label, color) = match media {
+            Some(media) => (media.label(), tokens.type_color(media)),
+            None => ("Home", row_tokens.sub),
+        };
         // With type checkboxes on, a box adds or removes the type and the
         // name shows only it.
         let lead = match media {
@@ -155,8 +156,8 @@ fn sidebar<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, Message> {
         };
         let row = row![
             lead,
-            item_label(label, selected, tokens),
-            ui::figure(library.count(media).to_string(), 12.0, tokens.sub),
+            item_label(label, selected, &row_tokens),
+            ui::figure(library.count(media).to_string(), 12.0, row_tokens.sub),
         ];
         items = items.push(item(
             row,
@@ -177,10 +178,11 @@ fn sidebar<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, Message> {
     )
     .len();
     let on_soon = on_library && app.library.soon;
+    let soon_tokens = row_tokens(tokens, on_soon);
     let soon_row = row![
-        container(ui::icon(Icon::Clock, 14.0, tokens.sub)).width(9),
-        item_label("Coming soon", on_soon, tokens),
-        ui::figure(upcoming.to_string(), 12.0, tokens.sub),
+        container(ui::icon(Icon::Clock, 14.0, soon_tokens.sub)).width(9),
+        item_label("Coming soon", on_soon, &soon_tokens),
+        ui::figure(upcoming.to_string(), 12.0, soon_tokens.sub),
     ];
     items = items.push(
         container(item(
@@ -213,21 +215,28 @@ fn sidebar<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, Message> {
         } else {
             font::MEDIUM
         };
+        let row_tokens = row_tokens(tokens, selected);
         let title = row![
-            text(&plan.name).size(14).font(weight),
-            text(year).size(13).font(font::MEDIUM).color(tokens.sub),
+            text(&plan.name)
+                .size(14)
+                .font(weight)
+                .color(row_tokens.text),
+            text(year).size(13).font(font::MEDIUM).color(row_tokens.sub),
             space::horizontal(),
-            ui::figure(format!("{done}/{total}"), 11.5, tokens.sub),
+            ui::figure(format!("{done}/{total}"), 11.5, row_tokens.sub),
         ]
         .spacing(6)
         .align_y(iced::alignment::Vertical::Bottom);
-        // On Plans the bars take each plan's own accent.
-        let (track, fill) = if on_plans {
-            (tokens.track, plans::plan_accent(app, plan, tokens))
+        // On Plans the bars take each plan's own color. On Light the
+        // open plan's row is filled with the accent, where a bar in the
+        // accent would not show: it is drawn in the row's text color.
+        let (track, fill) = if selected && tokens.light {
+            (tokens.on_selected.scale_alpha(0.18), tokens.on_selected)
+        } else if on_plans {
+            (tokens.track, plans::plan_progress(app, plan, tokens))
         } else {
-            (tokens.line, tokens.accent)
+            (tokens.line, tokens.progress)
         };
-        let fill = theme::bar_fill(tokens, fill);
         let bar = progress_bar(0.0..=total.max(1) as f32, done as f32)
             .girth(4)
             .style(move |_| progress_bar::Style {
@@ -290,10 +299,11 @@ fn tags<'a>(app: &'a App, mut items: Column<'a, Message>, tokens: &Tokens) -> Co
     }
     for (tag, count) in sidebar_tags {
         let selected = on_library && state.filter.tags.iter().any(|t| t == tag);
+        let row_tokens = row_tokens(tokens, selected);
         let row = row![
-            container(text("#").size(13).font(font::MEDIUM).color(tokens.mark)).width(9),
-            item_label(tag, selected, tokens),
-            ui::figure(count.to_string(), 12.0, tokens.sub),
+            container(text("#").size(13).font(font::MEDIUM).color(row_tokens.mark)).width(9),
+            item_label(tag, selected, &row_tokens),
+            ui::figure(count.to_string(), 12.0, row_tokens.sub),
         ];
         let message = Message::Library(library::Message::PickTag(tag.to_owned()));
         items = items.push(item(row, 32.0, selected, tokens, message));
@@ -343,6 +353,16 @@ fn header<'a>(label: &str, top: f32, tokens: &Tokens) -> Element<'a, Message> {
         .into()
 }
 
+/// The tokens a sidebar row's content is drawn in: on its selected fill,
+/// the colors that read on it (`Tokens::on_selected`).
+fn row_tokens(tokens: &Tokens, selected: bool) -> Tokens {
+    if selected {
+        tokens.on_selected()
+    } else {
+        *tokens
+    }
+}
+
 fn item_label<'a>(label: &'a str, selected: bool, tokens: &Tokens) -> Element<'a, Message> {
     let (color, weight) = if selected {
         (tokens.text, font::SEMIBOLD)
@@ -382,10 +402,11 @@ fn more_row<'a>(
     tokens: &Tokens,
     on_press: Option<Message>,
 ) -> Element<'a, Message> {
+    let row_tokens = row_tokens(tokens, selected);
     let content = row![
-        ui::icon(Icon::More, 12.0, tokens.sub),
-        item_label(label, selected, tokens),
-        ui::figure(count.to_string(), 12.0, tokens.sub),
+        ui::icon(Icon::More, 12.0, row_tokens.sub),
+        item_label(label, selected, &row_tokens),
+        ui::figure(count.to_string(), 12.0, row_tokens.sub),
     ]
     .spacing(10)
     .align_y(Center)

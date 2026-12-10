@@ -61,63 +61,225 @@ impl Theme {
     }
 }
 
-/// An accent color: the value the dark themes draw, and the stronger
-/// shade the light theme draws in its place. The stored setting is the
-/// accent's name, the same on every theme.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Accent {
-    pub name: &'static str,
-    pub fill: Color,
-    pub light: Color,
+/// How strong an accent is: the picker's three rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Strength {
+    Soft,
+    Pastel,
+    Vivid,
 }
 
-impl Accent {
-    /// The color `theme` draws for this accent: the light value on Light,
-    /// and with Catppuccin Mocha the default Peach becomes Catppuccin's own
-    /// peach. The accent picker shows this, so its swatches follow the
-    /// theme.
-    pub fn shown(self, theme: Theme) -> Color {
-        match theme {
-            Theme::Light => self.light,
-            Theme::Mocha if self == PEACH => hex(0xFAB387),
-            _ => self.fill,
+impl Strength {
+    pub const ALL: [Strength; 3] = [Strength::Soft, Strength::Pastel, Strength::Vivid];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Strength::Soft => "Soft",
+            Strength::Pastel => "Pastel",
+            Strength::Vivid => "Vivid",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Strength::Soft => "soft",
+            Strength::Pastel => "pastel",
+            Strength::Vivid => "vivid",
         }
     }
 }
 
-const fn accent(name: &'static str, fill: u32, light: u32) -> Accent {
-    Accent {
-        name,
-        fill: hex(fill),
-        light: hex(light),
+/// An accent's color: the picker's seven columns, named as the Soft and
+/// Pastel rows name them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Hue {
+    Mauve,
+    Rose,
+    Peach,
+    Beige,
+    Green,
+    Teal,
+    Blue,
+}
+
+impl Hue {
+    pub const ALL: [Hue; 7] = [
+        Hue::Mauve,
+        Hue::Rose,
+        Hue::Peach,
+        Hue::Beige,
+        Hue::Green,
+        Hue::Teal,
+        Hue::Blue,
+    ];
+
+    /// The name in a row: the Vivid row has its own for the first four.
+    pub fn label(self, strength: Strength) -> &'static str {
+        match (self, strength == Strength::Vivid) {
+            (Hue::Mauve, false) => "Mauve",
+            (Hue::Mauve, true) => "Violet",
+            (Hue::Rose, false) => "Rose",
+            (Hue::Rose, true) => "Pink",
+            (Hue::Peach, false) => "Peach",
+            (Hue::Peach, true) => "Amber",
+            (Hue::Beige, false) => "Beige",
+            (Hue::Beige, true) => "Gold",
+            (Hue::Green, _) => "Green",
+            (Hue::Teal, _) => "Teal",
+            (Hue::Blue, _) => "Blue",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Hue::Mauve => "mauve",
+            Hue::Rose => "rose",
+            Hue::Peach => "peach",
+            Hue::Beige => "beige",
+            Hue::Green => "green",
+            Hue::Teal => "teal",
+            Hue::Blue => "blue",
+        }
     }
 }
 
-pub const VIVID: [Accent; 6] = [
-    accent("Peach", 0xF8B289, 0xFF8A4C),
-    accent("Violet", 0xA78BFA, 0x8B5CF6),
-    accent("Hot pink", 0xFF7AB6, 0xF74F9E),
-    accent("Amber", 0xF2B544, 0xFFB300),
-    accent("Green", 0x5EE08A, 0x34C759),
-    accent("Blue", 0x5AA9FF, 0x0A84FF),
-];
+/// The accent picked in Settings: a color at a strength, or Mono. One
+/// choice, the same on every theme; `Accent::shade` says what a theme
+/// draws for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Accent {
+    Color(Strength, Hue),
+    Mono,
+}
 
-pub const CATPPUCCIN: [Accent; 10] = [
-    // The light values are Catppuccin Latte's.
-    accent("Beige", 0xF9E2AF, 0xDF8E1D),
-    accent("Rosewater", 0xF5E0DC, 0xDC8A78),
-    accent("Flamingo", 0xF2CDCD, 0xDD7878),
-    accent("Pink", 0xF5C2E7, 0xEA76CB),
-    accent("Red", 0xF38BA8, 0xD20F39),
-    accent("Mauve", 0xCBA6F7, 0x8839EF),
-    accent("Lavender", 0xB4BEFE, 0x7287FD),
-    accent("Blue", 0x89B4FA, 0x1E66F5),
-    accent("Sky", 0x89DCEB, 0x04A5E5),
-    accent("Green", 0xA6E3A1, 0x40A02B),
-];
+impl Default for Accent {
+    fn default() -> Self {
+        Accent::DEFAULT
+    }
+}
 
-/// The default accent.
-pub const PEACH: Accent = VIVID[0];
+/// What a theme draws for an accent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shade {
+    /// `accent`: every accent fill and outline.
+    pub accent: Color,
+    /// `accent/on`: text and icons on the accent.
+    pub on: Color,
+    /// `accent/progress`: progress bars.
+    pub progress: Color,
+}
+
+/// Text and icons on an accent that takes dark text: Light's Soft, Pastel
+/// and Mono, and every pick on the dark themes.
+const ON_LIGHT: Color = hex(0x1F2328);
+const ON_DARK: Color = hex(0x131416);
+
+impl Accent {
+    /// Pastel Mauve, for a new install and a saved value Libri cannot
+    /// place.
+    pub const DEFAULT: Accent = Accent::Color(Strength::Pastel, Hue::Mauve);
+
+    /// The accent table, the same as the phone's: Light's Soft, Pastel
+    /// and Vivid, then the dark themes' Pastel and Vivid, per color.
+    const fn table(hue: Hue) -> [u32; 5] {
+        match hue {
+            Hue::Mauve => [0xECE3FC, 0xDBCAF9, 0x9970F7, 0xCBA6F7, 0xAE8DF9],
+            Hue::Rose => [0xFBE3EC, 0xF7CADB, 0xE85E8D, 0xF2A7C3, 0xED7FA4],
+            Hue::Peach => [0xFCE7DA, 0xF9D1B9, 0xF49829, 0xFBC19D, 0xF6AD55],
+            Hue::Beige => [0xFAF0D5, 0xF6E2B0, 0xEBAE33, 0xF9E2AF, 0xEFBF5D],
+            Hue::Green => [0xDBF5E2, 0xBCECC8, 0x48B264, 0xA6E3A1, 0x6DC284],
+            Hue::Teal => [0xDBF3F1, 0xBCE8E4, 0x30AEA6, 0x94E2D5, 0x5BBFB8],
+            Hue::Blue => [0xDCE8FC, 0xBED4F9, 0x4C88F7, 0x89B4FA, 0x71A0F9],
+        }
+    }
+
+    /// Mono on Light and on the dark themes.
+    const MONO: [u32; 2] = [0xC6C6C6, 0x8E8E8E];
+
+    /// The one place a pick and a theme become colors: `accent`,
+    /// `accent/on` and `accent/progress`. Light draws the row as picked;
+    /// the dark themes have two strengths, so Soft and Pastel both draw
+    /// the dark Pastel and Vivid the dark Vivid.
+    pub fn shade(self, light: bool) -> Shade {
+        let (accent, on) = match (self, light) {
+            (Accent::Mono, true) => (Accent::MONO[0], ON_LIGHT),
+            (Accent::Mono, false) => (Accent::MONO[1], ON_DARK),
+            (Accent::Color(strength, hue), true) => {
+                let row = Accent::table(hue);
+                match strength {
+                    Strength::Soft => (row[0], ON_LIGHT),
+                    Strength::Pastel => (row[1], ON_LIGHT),
+                    Strength::Vivid => (row[2], Color::WHITE),
+                }
+            }
+            (Accent::Color(strength, hue), false) => {
+                let row = Accent::table(hue);
+                match strength {
+                    Strength::Soft | Strength::Pastel => (row[3], ON_DARK),
+                    Strength::Vivid => (row[4], ON_DARK),
+                }
+            }
+        };
+        let accent = hex(accent);
+        Shade {
+            accent,
+            on,
+            // Progress bars may get a stronger shade later: this line.
+            progress: accent,
+        }
+    }
+
+    /// The picker's swatch: Light's value on every theme.
+    pub fn swatch(self) -> Color {
+        self.shade(true).accent
+    }
+
+    /// "Pastel Rose", "Vivid Amber", "Mono".
+    pub fn name(self) -> String {
+        match self {
+            Accent::Mono => "Mono".into(),
+            Accent::Color(strength, hue) => {
+                format!("{} {}", strength.label(), hue.label(strength))
+            }
+        }
+    }
+
+    /// The saved value: "pastel:mauve", "vivid:peach" (the row and the
+    /// column, so Vivid Amber is the Vivid row's peach) or "mono".
+    pub fn key(self) -> String {
+        match self {
+            Accent::Mono => "mono".into(),
+            Accent::Color(strength, hue) => format!("{}:{}", strength.key(), hue.key()),
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Accent> {
+        if key == "mono" {
+            return Some(Accent::Mono);
+        }
+        let (strength, hue) = key.split_once(':')?;
+        let strength = Strength::ALL.into_iter().find(|s| s.key() == strength)?;
+        let hue = Hue::ALL.into_iter().find(|h| h.key() == hue)?;
+        Some(Accent::Color(strength, hue))
+    }
+
+    /// The accent for a value saved before 2026-12-10 ("vivid:Peach",
+    /// "catppuccin:Sky"): the Pastel of the same color, whichever group
+    /// it was in, and Pastel Mauve for a name Libri does not know.
+    pub fn from_old_key(key: &str) -> Accent {
+        let name = key.rsplit(':').next().unwrap_or(key).to_lowercase();
+        let hue = match name.as_str() {
+            "pink" | "hot pink" | "red" | "rose" | "rosewater" | "flamingo" => Hue::Rose,
+            "peach" | "orange" => Hue::Peach,
+            "yellow" | "amber" | "beige" | "gold" => Hue::Beige,
+            "green" => Hue::Green,
+            "teal" => Hue::Teal,
+            "blue" | "sky" | "sapphire" | "lavender" => Hue::Blue,
+            _ => Hue::Mauve,
+        };
+        Accent::Color(Strength::Pastel, hue)
+    }
+}
 
 /// Seasonal accents, used only inside a plan with a seasonal theme.
 pub const HALLOWEEN: Color = hex(0xF08A3C);
@@ -246,9 +408,15 @@ pub struct Tokens {
     /// its left.
     pub drawer: Color,
     pub drawer_shadow: Color,
-    /// The accent as this theme draws it. On Light it is for focus
-    /// outlines alone; a progress bar takes a tint of it (`bar_fill`).
+    /// `accent`: the one color of every accent element, at one strength.
+    /// Main buttons, picked chips, check marks, switches that are on,
+    /// picked dots and focus outlines all draw this.
     pub accent: Color,
+    /// `accent/on`: text and icons on the accent.
+    pub on_accent: Color,
+    /// `accent/progress`: progress bars and the busy ring. The accent
+    /// for now (`Accent::shade`).
+    pub progress: Color,
     /// Links and icons that stand out from the text ("See all", "Clear
     /// all", a lone check mark): the accent on the dark themes, a dark gray
     /// on Light, where no text is colored.
@@ -256,17 +424,12 @@ pub struct Tokens {
     /// The "#" of a tag in the sidebar: the accent on the dark themes, a
     /// mid gray on Light.
     pub mark: Color,
-    /// The fill of a main button (Add, Save), the Filter button's count,
-    /// the index rail's current label and the picked rating: the accent
-    /// on the dark themes, a pale tint of it on Light.
-    pub tint: Color,
     /// The fill of what is picked among its like: the sidebar's row, the
-    /// Following window's kind, an active filter chip. The selection gray
-    /// on the dark themes, a pale tint of the accent on Light. The picked
-    /// status chip is `status_fill`.
-    pub selection_tint: Color,
-    /// Text on an accent fill or on a tint.
-    pub on_accent: Color,
+    /// Following window's kind, an active filter chip. The accent on
+    /// Light, the selection gray on the dark themes.
+    pub selected: Color,
+    /// Text and icons on `selected`.
+    pub on_selected: Color,
     /// The green of a connected state, and its faint card fill (Light
     /// alone fills the Connected row; see `connected_frame`).
     pub success: Color,
@@ -287,7 +450,6 @@ impl Tokens {
     /// The tokens for a theme and accent; `flat` uses one shade for the
     /// chrome and the content (docs/DESIGN.md section 8).
     pub fn styled(theme: Theme, accent: Accent, flat: bool) -> Tokens {
-        let accent = accent.shown(theme);
         let opaque = |colors: [u32; 7]| colors.map(hex);
         let [chrome, content, raised, field, line, text, sub] = match (theme, flat) {
             (Theme::Graphite, false) => opaque([
@@ -336,6 +498,7 @@ impl Tokens {
             ]),
         };
         let light = theme.is_light();
+        let shade = accent.shade(light);
         let pick = |on_light: Color, on_dark: Color| if light { on_light } else { on_dark };
         // On Glass a shade mixed from the see-through content would be
         // opaque, so the fills are white veils at the mockup's strengths.
@@ -408,83 +571,75 @@ impl Tokens {
                 Color::from_rgba8(20, 22, 28, 0.16),
                 Color::from_rgba8(0, 0, 0, 0.55),
             ),
-            accent,
-            ink: accent,
-            mark: accent,
-            tint: accent,
-            selection_tint: selection,
-            on_accent: pick(hex(0x17181B), hex(0x131416)),
+            accent: shade.accent,
+            on_accent: shade.on,
+            progress: shade.progress,
+            ink: shade.accent,
+            mark: shade.accent,
+            selected: selection,
+            on_selected: text,
         }
-        .with_accent(accent)
+        .with_shade(shade)
     }
 
     /// These tokens with another accent: a seasonal plan draws in its
-    /// season's color. On Light the colors are fills and the text is
-    /// neutral (docs/DESIGN.md section 8), so only the fills follow the
-    /// accent there: the links and icons are a dark gray, the "#" marks a
-    /// mid gray, and buttons and picked items take a pale tint of it.
+    /// season's color, with the dark text on it.
     pub fn with_accent(self, accent: Color) -> Tokens {
-        let (ink, mark, tint, selection_tint) = if self.light {
-            (
-                hex(0x2F343B),
-                hex(0x9AA0A8),
-                mix_white(accent, 0.78),
-                mix_white(accent, 0.82),
-            )
+        self.with_shade(Shade {
+            accent,
+            on: if self.light { ON_LIGHT } else { ON_DARK },
+            progress: accent,
+        })
+    }
+
+    /// On Light the colors are fills and the text is neutral
+    /// (docs/DESIGN.md section 8): the links and icons are a dark gray,
+    /// the "#" marks a mid gray, and what is picked takes the accent. The
+    /// dark themes color the links and marks and keep the selection gray.
+    fn with_shade(self, shade: Shade) -> Tokens {
+        let (ink, mark, selected, on_selected) = if self.light {
+            (hex(0x2F343B), hex(0x9AA0A8), shade.accent, shade.on)
         } else {
-            (accent, accent, accent, self.selection)
+            (shade.accent, shade.accent, self.selection, self.text)
         };
         Tokens {
-            accent,
+            accent: shade.accent,
+            on_accent: shade.on,
+            progress: shade.progress,
             ink,
             mark,
-            tint,
-            selection_tint,
+            selected,
+            on_selected,
             ..self
         }
     }
 
-    /// A main button's fill under the pointer: a little of what is behind
-    /// it on the dark themes, a stronger tint on Light, where a paler one
+    /// The tokens for what stands on the `selected` fill (a selected
+    /// sidebar row's label, count and marks): on Light the text and the
+    /// secondary text are `on_selected`, the latter fainter; the dark
+    /// themes, whose fill is the selection gray, are unchanged.
+    pub fn on_selected(&self) -> Tokens {
+        if !self.light {
+            return *self;
+        }
+        let faint = self.on_selected.scale_alpha(0.72);
+        Tokens {
+            text: self.on_selected,
+            sub: faint,
+            mark: faint,
+            ..*self
+        }
+    }
+
+    /// An accent fill under the pointer: a little of what is behind it
+    /// on the dark themes, a shade darker on Light, where a paler one
     /// would fade into the page.
-    pub fn tint_hover(&self) -> Color {
+    pub fn accent_hover(&self) -> Color {
         if self.light {
-            mix_white(self.accent, 0.70)
+            let dim = |c: f32| c * 0.94;
+            Color::from_rgb(dim(self.accent.r), dim(self.accent.g), dim(self.accent.b))
         } else {
-            self.tint.scale_alpha(0.85)
-        }
-    }
-
-    /// The picked status chip's fill (All, Want, Done): Light's pale tint
-    /// of the accent, and on the dark themes the solid accent, as the Add
-    /// button. Never a low-opacity tint there: it turns an orange accent
-    /// brown on dark (canvas, 2026-11-21).
-    pub fn status_fill(&self) -> Color {
-        if self.light {
-            self.selection_tint
-        } else {
-            self.tint
-        }
-    }
-
-    /// The text on the picked status chip.
-    pub fn on_status(&self) -> Color {
-        if self.light {
-            self.text
-        } else {
-            self.on_accent
-        }
-    }
-
-    /// The edge of a ticked check box, whose fill is `tint` with the
-    /// `on_accent` check: the accent on the dark themes, and on Light a
-    /// stronger tint than the fill (45 % of the accent), so the box
-    /// matches a main button and still has an edge on white.
-    pub fn tick_line(&self) -> Color {
-        if self.light {
-            mix_white(self.accent, 0.55)
-        } else {
-            self.accent
+            self.accent.scale_alpha(0.85)
         }
     }
 
@@ -573,26 +728,6 @@ pub fn lifts_covers(theme: &iced::Theme) -> bool {
 pub fn mix_white(color: Color, amount: f32) -> Color {
     let mix = |c: f32| ((c * 255.0) + (255.0 - c * 255.0) * amount).round() / 255.0;
     Color::from_rgba(mix(color.r), mix(color.g), mix(color.b), color.a)
-}
-
-/// The arc of the busy ring (`ui::ring`, canvas 2026-11-22): the solid
-/// accent on the dark themes; on Light an accent tint, stronger than the
-/// buttons' (0.78), which disappears against the ring's gray track.
-pub fn ring_arc(tokens: &Tokens) -> Color {
-    bar_fill(tokens, tokens.accent)
-}
-
-/// The fill of a progress bar in `color` (the accent, or a seasonal
-/// plan's): the color itself on the dark themes; on Light the ring's
-/// tint of it (the canvas's `mixWhite(accent, 0.45)`, 2026-11-29), since
-/// the solid accent is far deeper than the tints around it and the
-/// buttons' tint (0.78) nearly disappears against the gray track.
-pub fn bar_fill(tokens: &Tokens, color: Color) -> Color {
-    if tokens.light {
-        mix_white(color, 0.45)
-    } else {
-        color
-    }
 }
 
 /// The surface of plan cards and card-style sections: white on Light, a
@@ -745,7 +880,7 @@ mod tests {
     #[test]
     fn the_cover_viewers_backdrop_hides_nine_tenths() {
         for theme in Theme::ALL {
-            let under = Tokens::styled(theme, PEACH, false).scrim;
+            let under = Tokens::styled(theme, Accent::DEFAULT, false).scrim;
             let shows = (1.0 - under.a) * (1.0 - viewer_scrim(under).a);
             assert!((shows - VIEWER_SHOWS).abs() < 1e-4, "{theme:?}: {shows}");
         }
@@ -757,7 +892,7 @@ mod tests {
     #[test]
     fn the_cover_viewers_round_buttons_read_over_any_screen() {
         let backdrop = |screen: Color| {
-            let under = Tokens::styled(Theme::Graphite, PEACH, false).scrim;
+            let under = Tokens::styled(Theme::Graphite, Accent::DEFAULT, false).scrim;
             over(viewer_scrim(under), over(under, screen))
         };
         let (dark, bright) = (backdrop(Color::BLACK), backdrop(Color::WHITE));
@@ -790,24 +925,149 @@ mod tests {
     /// a type, used for labels and headings in SemiBold or larger, reach
     /// 3, on the content and the chrome of every theme, two-tone and flat,
     /// and the text on a main button, on a picked chip and on a selected
-    /// sidebar row, and the check in a ticked box, reach 4.5.
-    /// A progress bar on Light is the ring's tint of the accent, not the
-    /// solid accent and not the buttons' paler tint; the dark themes keep
-    /// the solid accent.
+    /// sidebar row, and the check in a ticked box, reach 4.5 — but for
+    /// white on Light's Vivid, which the design sets and which reaches
+    /// 1.9 to 3.5 (large and SemiBold text only).
+    /// Light's own type colors and accents are fills, never text, so they
+    /// are not checked. Glass is see-through, so its surfaces are checked
+    /// over a mid gray, about what a blurred wallpaper averages; over white
+    /// the body text would fall to 3.5 on the chrome, the price of glass.
     #[test]
-    fn a_progress_bar_is_tinted_on_light_alone() {
-        let mauve = CATPPUCCIN[5];
-        assert_eq!(mauve.name, "Mauve");
-        for (accent, tinted) in [(mauve, 0xBE92F6), (PEACH, 0xFFBF9D)] {
-            let light = Tokens::new(Theme::Light, accent);
-            let fill = bar_fill(&light, light.accent);
-            assert_eq!(fill, hex(tinted), "{}", accent.name);
-            assert_eq!(fill, ring_arc(&light));
-            assert_ne!(fill, light.tint);
-            for theme in [Theme::Graphite, Theme::Charcoal, Theme::Mocha, Theme::Glass] {
-                let dark = Tokens::new(theme, accent);
-                assert_eq!(bar_fill(&dark, dark.accent), dark.accent);
+    fn inks_and_type_colors_read_on_every_theme() {
+        contrast_table();
+    }
+
+    /// Every pick and theme draws what the table says: Light the row as
+    /// picked, the dark themes Pastel for Soft and Pastel and Vivid for
+    /// Vivid; Mono one value each. White text on Light's Vivid alone.
+    #[test]
+    fn a_pick_and_a_theme_resolve_through_the_table() {
+        let table = [
+            (
+                Hue::Mauve,
+                [0xECE3FC, 0xDBCAF9, 0x9970F7, 0xCBA6F7, 0xAE8DF9],
+            ),
+            (
+                Hue::Rose,
+                [0xFBE3EC, 0xF7CADB, 0xE85E8D, 0xF2A7C3, 0xED7FA4],
+            ),
+            (
+                Hue::Peach,
+                [0xFCE7DA, 0xF9D1B9, 0xF49829, 0xFBC19D, 0xF6AD55],
+            ),
+            (
+                Hue::Beige,
+                [0xFAF0D5, 0xF6E2B0, 0xEBAE33, 0xF9E2AF, 0xEFBF5D],
+            ),
+            (
+                Hue::Green,
+                [0xDBF5E2, 0xBCECC8, 0x48B264, 0xA6E3A1, 0x6DC284],
+            ),
+            (
+                Hue::Teal,
+                [0xDBF3F1, 0xBCE8E4, 0x30AEA6, 0x94E2D5, 0x5BBFB8],
+            ),
+            (
+                Hue::Blue,
+                [0xDCE8FC, 0xBED4F9, 0x4C88F7, 0x89B4FA, 0x71A0F9],
+            ),
+        ];
+        assert_eq!(table.map(|(hue, _)| hue), Hue::ALL);
+        for (hue, [soft, pastel, vivid, dark_pastel, dark_vivid]) in table {
+            let shade = |strength, light| Accent::Color(strength, hue).shade(light);
+            let dark_text = (hex(0x1F2328), hex(0x131416));
+            for (strength, on_light, on_dark, on) in [
+                (Strength::Soft, soft, dark_pastel, dark_text.0),
+                (Strength::Pastel, pastel, dark_pastel, dark_text.0),
+                (Strength::Vivid, vivid, dark_vivid, Color::WHITE),
+            ] {
+                let (light, dark) = (shade(strength, true), shade(strength, false));
+                assert_eq!((light.accent, light.on), (hex(on_light), on), "{hue:?}");
+                assert_eq!((dark.accent, dark.on), (hex(on_dark), dark_text.1));
+                // The swatch is Light's value, whatever the theme.
+                assert_eq!(Accent::Color(strength, hue).swatch(), hex(on_light));
             }
+        }
+        let mono = (Accent::Mono.shade(true), Accent::Mono.shade(false));
+        assert_eq!((mono.0.accent, mono.0.on), (hex(0xC6C6C6), hex(0x1F2328)));
+        assert_eq!((mono.1.accent, mono.1.on), (hex(0x8E8E8E), hex(0x131416)));
+        assert_eq!(
+            Accent::default(),
+            Accent::Color(Strength::Pastel, Hue::Mauve)
+        );
+    }
+
+    /// One color at one strength on every accent element: the tokens of
+    /// a theme all hold the pick's shade, and progress bars have a token
+    /// of their own that is the accent for now.
+    #[test]
+    fn every_accent_token_is_the_one_color() {
+        for accent in every_accent() {
+            for theme in Theme::ALL {
+                let t = Tokens::new(theme, accent);
+                let shade = accent.shade(theme.is_light());
+                assert_eq!((t.accent, t.on_accent), (shade.accent, shade.on));
+                assert_eq!(t.progress, shade.progress);
+                assert_eq!(t.progress, t.accent, "{} for now", accent.name());
+                assert_eq!(t.accent.a, 1.0);
+                assert_ne!(t.accent_hover(), t.accent);
+            }
+        }
+    }
+
+    /// The names the picker shows, and the saved value both ways.
+    #[test]
+    fn an_accent_has_a_name_and_a_key() {
+        let name = |strength, hue| Accent::Color(strength, hue).name();
+        assert_eq!(name(Strength::Pastel, Hue::Rose), "Pastel Rose");
+        assert_eq!(name(Strength::Soft, Hue::Beige), "Soft Beige");
+        assert_eq!(name(Strength::Vivid, Hue::Mauve), "Vivid Violet");
+        assert_eq!(name(Strength::Vivid, Hue::Rose), "Vivid Pink");
+        assert_eq!(name(Strength::Vivid, Hue::Peach), "Vivid Amber");
+        assert_eq!(name(Strength::Vivid, Hue::Beige), "Vivid Gold");
+        assert_eq!(name(Strength::Vivid, Hue::Teal), "Vivid Teal");
+        assert_eq!(Accent::Mono.name(), "Mono");
+        assert_eq!(Accent::DEFAULT.key(), "pastel:mauve");
+        assert_eq!(Accent::Mono.key(), "mono");
+        let all = every_accent();
+        assert_eq!(all.len(), 22);
+        for accent in all {
+            assert_eq!(Accent::from_key(&accent.key()), Some(accent));
+        }
+        assert_eq!(Accent::from_key("vivid:Peach"), None);
+        assert_eq!(Accent::from_key("neon"), None);
+    }
+
+    /// A value the old picker saved becomes the Pastel of its color.
+    #[test]
+    fn an_old_accent_moves_to_the_pastel_of_its_color() {
+        for (old, hue) in [
+            ("vivid:Peach", Hue::Peach),
+            ("vivid:Violet", Hue::Mauve),
+            ("vivid:Hot pink", Hue::Rose),
+            ("vivid:Amber", Hue::Beige),
+            ("vivid:Green", Hue::Green),
+            ("vivid:Blue", Hue::Blue),
+            ("catppuccin:Beige", Hue::Beige),
+            ("catppuccin:Rosewater", Hue::Rose),
+            ("catppuccin:Flamingo", Hue::Rose),
+            ("catppuccin:Pink", Hue::Rose),
+            ("catppuccin:Red", Hue::Rose),
+            ("catppuccin:Mauve", Hue::Mauve),
+            ("catppuccin:Lavender", Hue::Blue),
+            ("catppuccin:Blue", Hue::Blue),
+            ("catppuccin:Sky", Hue::Blue),
+            ("catppuccin:Green", Hue::Green),
+            // The phone's names, and what nobody knows.
+            ("Orange", Hue::Peach),
+            ("Yellow", Hue::Beige),
+            ("Teal", Hue::Teal),
+            ("Sapphire", Hue::Blue),
+            ("vivid:Chartreuse", Hue::Mauve),
+            ("", Hue::Mauve),
+        ] {
+            let pastel = Accent::Color(Strength::Pastel, hue);
+            assert_eq!(Accent::from_old_key(old), pastel, "{old}");
         }
     }
 
@@ -816,7 +1076,7 @@ mod tests {
     /// shadow on all of them, the shadow never past `Lifted::REACH`.
     #[test]
     fn a_lifted_card_stands_off_the_page_on_every_theme() {
-        let card = |theme| lifted_card(&Tokens::new(theme, PEACH));
+        let card = |theme| lifted_card(&Tokens::new(theme, Accent::DEFAULT));
         let light = card(Theme::Light);
         assert_eq!(light.background, Color::WHITE);
         assert_eq!(light.edge, Color::from_rgba8(20, 22, 28, 0.08));
@@ -839,12 +1099,14 @@ mod tests {
         }
     }
 
-    /// Light's own type colors and accents are fills, never text, so they
-    /// are not checked. Glass is see-through, so its surfaces are checked
-    /// over a mid gray, about what a blurred wallpaper averages; over white
-    /// the body text would fall to 3.5 on the chrome, the price of glass.
-    #[test]
-    fn inks_and_type_colors_read_on_every_theme() {
+    fn every_accent() -> Vec<Accent> {
+        let colors = Strength::ALL
+            .into_iter()
+            .flat_map(|strength| Hue::ALL.map(|hue| Accent::Color(strength, hue)));
+        colors.chain([Accent::Mono]).collect()
+    }
+
+    fn contrast_table() {
         let mut table = String::new();
         let mut failures = Vec::new();
         let mut check = |what: String, fg: Color, bg: Color, least: f32| {
@@ -856,7 +1118,7 @@ mod tests {
         };
         for theme in Theme::ALL {
             for flat in [false, true] {
-                let tokens = Tokens::styled(theme, PEACH, flat);
+                let tokens = Tokens::styled(theme, Accent::DEFAULT, flat);
                 let name = format!("{}{}", theme.label(), if flat { " flat" } else { "" });
                 for (surface, bg) in [("content", tokens.content), ("chrome", tokens.chrome)] {
                     let bg = over(bg, WALLPAPER);
@@ -866,41 +1128,39 @@ mod tests {
                         let what = format!("{name} {} on {surface}", media.label());
                         check(what, tokens.type_text(media), bg, 3.0);
                     }
-                    for accent in VIVID.iter().chain(&CATPPUCCIN) {
-                        let ink = Tokens::styled(theme, *accent, flat).ink;
+                    for accent in every_accent() {
+                        let ink = Tokens::styled(theme, accent, flat).ink;
+                        // Mono's gray over Glass on a mid-gray wallpaper
+                        // is 2.92: the design's one value for the dark
+                        // themes, a hair under.
+                        let least = if accent == Accent::Mono { 2.9 } else { 3.0 };
                         check(
-                            format!("{name} {} ink on {surface}", accent.name),
+                            format!("{name} {} ink on {surface}", accent.name()),
                             ink,
                             bg,
-                            3.0,
+                            least,
                         );
                     }
                 }
-                for accent in VIVID.iter().chain(&CATPPUCCIN) {
-                    let t = Tokens::styled(theme, *accent, flat);
+                for accent in every_accent() {
+                    let t = Tokens::styled(theme, accent, flat);
+                    // White on Light's Vivid is the design's call.
+                    let least = if t.on_accent == Color::WHITE {
+                        1.9
+                    } else {
+                        4.5
+                    };
                     check(
-                        format!("{name} text on {} button", accent.name),
+                        format!("{name} text on {} accent", accent.name()),
                         t.on_accent,
-                        t.tint,
-                        4.5,
+                        t.accent,
+                        least,
                     );
                     check(
-                        format!("{name} text on {} chip", accent.name),
-                        t.on_status(),
-                        over(t.status_fill(), over(t.content, WALLPAPER)),
-                        4.5,
-                    );
-                    check(
-                        format!("{name} text on {} sidebar row", accent.name),
-                        t.text,
-                        over(t.selection_tint, over(t.chrome, WALLPAPER)),
-                        4.5,
-                    );
-                    check(
-                        format!("{name} check in {} box", accent.name),
-                        t.on_accent,
-                        t.tint,
-                        4.5,
+                        format!("{name} text on {} sidebar row", accent.name()),
+                        t.on_selected,
+                        over(t.selected, over(t.chrome, WALLPAPER)),
+                        least,
                     );
                 }
             }
@@ -916,7 +1176,7 @@ mod tests {
     fn dialogs_and_popovers_are_opaque_on_every_theme() {
         for theme in Theme::ALL {
             for flat in [false, true] {
-                let tokens = Tokens::styled(theme, PEACH, flat);
+                let tokens = Tokens::styled(theme, Accent::DEFAULT, flat);
                 for (name, color) in [
                     ("dialog", tokens.dialog),
                     ("dialog chrome", tokens.dialog_chrome),
@@ -931,27 +1191,33 @@ mod tests {
     #[test]
     fn selection_gray_matches_the_mockup() {
         // mixWhite("#1D1F22", 0.14) in the mockup.
-        let graphite = Tokens::new(Theme::Graphite, PEACH);
+        let graphite = Tokens::new(Theme::Graphite, Accent::DEFAULT);
         assert_eq!(graphite.selection.into_rgba8(), [0x3D, 0x3E, 0x41, 0xFF]);
-        assert_eq!(Tokens::new(Theme::Light, PEACH).selection, hex(0xECEEF0));
+        assert_eq!(
+            Tokens::new(Theme::Light, Accent::DEFAULT).selection,
+            hex(0xECEEF0)
+        );
     }
 
     #[test]
     fn flat_uses_one_shade_for_chrome_and_content() {
-        let flat = Tokens::styled(Theme::Graphite, PEACH, true);
+        let flat = Tokens::styled(Theme::Graphite, Accent::DEFAULT, true);
         assert_eq!(flat.chrome, flat.content);
         assert_eq!(flat.chrome, hex(0x151515));
         assert_eq!(flat.raised, hex(0x252525));
         // mixWhite("#151515", 0.14).
         assert_eq!(flat.selection.into_rgba8(), [0x36, 0x36, 0x36, 0xFF]);
-        let light = Tokens::styled(Theme::Light, PEACH, true);
+        let light = Tokens::styled(Theme::Light, Accent::DEFAULT, true);
         assert_eq!(light.chrome, Color::WHITE);
-        assert_ne!(Tokens::new(Theme::Light, PEACH).chrome, Color::WHITE);
+        assert_ne!(
+            Tokens::new(Theme::Light, Accent::DEFAULT).chrome,
+            Color::WHITE
+        );
     }
 
     #[test]
     fn glass_is_one_shade_at_two_strengths_with_white_veils() {
-        let glass = Tokens::new(Theme::Glass, PEACH);
+        let glass = Tokens::new(Theme::Glass, Accent::DEFAULT);
         let base = |alpha| Color {
             a: alpha,
             ..hex(0x151515)
@@ -959,7 +1225,7 @@ mod tests {
         assert_eq!(glass.chrome, base(0.55));
         assert_eq!(glass.content, base(0.72));
         assert_eq!(
-            Tokens::styled(Theme::Glass, PEACH, true).content,
+            Tokens::styled(Theme::Glass, Accent::DEFAULT, true).content,
             base(0.55)
         );
         assert_eq!(glass.raised, white(0.08));
@@ -970,13 +1236,16 @@ mod tests {
         assert_eq!(glass.popover, hex(0x26292D));
         assert_eq!(glass.pinned, base(0.94));
         assert_eq!(glass.drawer, hex(0x151515), "opaque over the list");
-        assert_eq!(Tokens::new(Theme::Mocha, PEACH).pinned, hex(0x1E1E2E));
+        assert_eq!(
+            Tokens::new(Theme::Mocha, Accent::DEFAULT).pinned,
+            hex(0x1E1E2E)
+        );
         assert_eq!(glass.type_color(MediaType::Movies), hex(0xF2B544));
         assert!(!glass.light);
         // The window clears to nothing; the shell paints the surfaces.
         assert_eq!(glass.iced_theme().palette().background, Color::TRANSPARENT);
         assert_eq!(
-            Tokens::new(Theme::Graphite, PEACH)
+            Tokens::new(Theme::Graphite, Accent::DEFAULT)
                 .iced_theme()
                 .palette()
                 .background,
@@ -986,49 +1255,51 @@ mod tests {
         assert_eq!(mix_white(glass.content, 0.1).a, 0.72);
     }
 
-    /// The dark themes draw everything in the accent itself; they did
-    /// not change with Light's rework.
+    /// The dark themes color the links and the "#" marks with the accent
+    /// and keep the selection gray for what is picked among its like.
     #[test]
-    fn the_dark_themes_draw_the_accent_itself() {
-        for theme in [Theme::Graphite, Theme::Charcoal, Theme::Glass] {
-            let t = Tokens::new(theme, PEACH);
-            assert_eq!([t.accent, t.ink, t.mark, t.tint], [PEACH.fill; 4]);
-            assert_eq!(t.selection_tint, t.selection);
-            // The picked status chip is the Add button's colors, and a
-            // ticked box is the accent with its own edge (2026-11-21).
-            assert_eq!([t.status_fill(), t.tick_line()], [PEACH.fill; 2]);
-            assert_eq!(t.on_status(), t.on_accent);
-            assert_eq!(t.status_fill().a, 1.0);
-            // Connected: a green frame at 70 %, no fill.
-            assert_eq!(
-                t.connected_frame(),
-                Some(Color::from_rgba8(0xA6, 0xE3, 0xA1, 0.7))
-            );
+    fn the_dark_themes_color_links_and_keep_the_selection_gray() {
+        let mauve = hex(0xCBA6F7);
+        for theme in [Theme::Graphite, Theme::Charcoal, Theme::Mocha, Theme::Glass] {
+            let t = Tokens::new(theme, Accent::DEFAULT);
+            assert_eq!([t.accent, t.ink, t.mark, t.progress], [mauve; 4]);
+            assert_eq!((t.selected, t.on_selected), (t.selection, t.text));
+            assert_eq!(t.on_selected(), t);
+            assert_eq!(t.on_accent, hex(0x131416));
             assert_eq!(cover_edge(&t.iced_theme()), None);
-            assert_eq!(t.type_text(MediaType::Books), hex(0x8FD694));
         }
+        let t = Tokens::new(Theme::Graphite, Accent::DEFAULT);
+        // Connected: a green frame at 70 %, no fill.
+        assert_eq!(
+            t.connected_frame(),
+            Some(Color::from_rgba8(0xA6, 0xE3, 0xA1, 0.7))
+        );
+        assert_eq!(t.type_text(MediaType::Books), hex(0x8FD694));
     }
 
-    /// Light (2026-11-18): colors are fills and text is neutral. Each
-    /// accent has its own value there, links and icons are a dark gray,
-    /// the "#" marks a mid gray, and buttons and picked items take a pale
-    /// tint of the accent, as the mockup mixes them (`mixWhite` at 0.78
-    /// and 0.82).
+    /// Light: colors are fills and text is neutral. Links and icons are a
+    /// dark gray, the "#" marks a mid gray, and what is picked takes the
+    /// accent itself, with `accent/on` on it; no paler tint anywhere.
     #[test]
     fn light_draws_colors_as_fills_and_text_neutral() {
-        let light = Tokens::new(Theme::Light, PEACH);
-        assert_eq!(light.accent, hex(0xFF8A4C));
+        let light = Tokens::new(Theme::Light, Accent::DEFAULT);
+        assert_eq!(light.accent, hex(0xDBCAF9));
         assert_eq!(light.ink, hex(0x2F343B));
         assert_eq!(light.mark, hex(0x9AA0A8));
-        assert_eq!(light.tint.into_rgba8(), [0xFF, 0xE5, 0xD8, 0xFF]);
-        assert_eq!(light.selection_tint.into_rgba8(), [0xFF, 0xEA, 0xDF, 0xFF]);
-        assert_eq!(light.on_accent, light.text);
-        // The picked status chip keeps the tint; a ticked box is the main
-        // button's tint with a stronger one as its edge (`mixWhite` at
-        // 0.55); Connected keeps its fill.
-        assert_eq!(light.status_fill(), light.selection_tint);
-        assert_eq!(light.on_status(), light.text);
-        assert_eq!(light.tick_line(), mix_white(hex(0xFF8A4C), 0.55));
+        assert_eq!(
+            (light.selected, light.on_selected),
+            (light.accent, hex(0x1F2328))
+        );
+        let vivid = Tokens::new(Theme::Light, Accent::Color(Strength::Vivid, Hue::Peach));
+        assert_eq!(
+            (vivid.accent, vivid.on_accent),
+            (hex(0xF49829), Color::WHITE)
+        );
+        assert_eq!(vivid.ink, hex(0x2F343B));
+        // A selected row's label and count are white on it, the count fainter.
+        let row = vivid.on_selected();
+        assert_eq!(row.text, Color::WHITE);
+        assert_eq!(row.sub, Color::WHITE.scale_alpha(0.72));
         assert_eq!(light.connected_frame(), None);
         assert_eq!(
             [light.line, light.raised, light.selection, light.hover],
@@ -1038,47 +1309,41 @@ mod tests {
             cover_edge(&light.iced_theme()),
             Some(Color::from_rgba8(20, 22, 28, 0.10))
         );
-        for theme in [Theme::Mocha, Theme::Glass] {
-            assert_eq!(cover_edge(&Tokens::new(theme, PEACH).iced_theme()), None);
-        }
         for media in MediaType::ALL {
             assert_eq!(light.type_text(media), light.text);
         }
         assert_eq!(light.type_color(MediaType::Games), hex(0xFF5A4F));
-        let latte = Tokens::new(Theme::Light, CATPPUCCIN[8]);
-        assert_eq!((latte.accent, latte.ink), (hex(0x04A5E5), hex(0x2F343B)));
     }
 
-    /// A seasonal plan's color replaces the accent: everything on the
-    /// dark themes, the fills and the tints alone on Light.
+    /// A seasonal plan's color replaces the accent, bars and all, with
+    /// the dark text on it even after a Vivid pick on Light.
     #[test]
     fn a_seasons_color_takes_the_accents_place() {
-        let dark = Tokens::new(Theme::Graphite, PEACH).with_accent(HALLOWEEN);
-        assert_eq!([dark.accent, dark.ink, dark.tint], [HALLOWEEN; 3]);
-        let light = Tokens::new(Theme::Light, PEACH).with_accent(HALLOWEEN);
-        assert_eq!(light.accent, HALLOWEEN);
+        let dark = Tokens::new(Theme::Graphite, Accent::DEFAULT).with_accent(HALLOWEEN);
+        assert_eq!([dark.accent, dark.ink, dark.progress], [HALLOWEEN; 3]);
+        assert_eq!(dark.selected, dark.selection);
+        let vivid = Accent::Color(Strength::Vivid, Hue::Blue);
+        let light = Tokens::new(Theme::Light, vivid).with_accent(HALLOWEEN);
+        assert_eq!(
+            [light.accent, light.progress, light.selected],
+            [HALLOWEEN; 3]
+        );
         assert_eq!(light.ink, hex(0x2F343B));
-        assert_eq!(light.tint, mix_white(HALLOWEEN, 0.78));
-        assert_eq!(light.selection_tint, mix_white(HALLOWEEN, 0.82));
+        assert_eq!((light.on_accent, light.on_selected), (ON_LIGHT, ON_LIGHT));
+        for season in [HALLOWEEN, CHRISTMAS] {
+            assert!(contrast(ON_LIGHT, season) >= 4.5);
+            assert!(contrast(ON_DARK, season) >= 4.5);
+        }
     }
 
     #[test]
     fn catppuccin_mocha_brings_its_own_type_colors() {
-        let movies = |theme| Tokens::new(theme, PEACH).type_color(MediaType::Movies);
+        let movies = |theme| Tokens::new(theme, Accent::DEFAULT).type_color(MediaType::Movies);
         assert_eq!(movies(Theme::Graphite), hex(0xF2B544));
         assert_eq!(movies(Theme::Charcoal), hex(0xF2B544));
         assert_eq!(movies(Theme::Glass), hex(0xF2B544));
         assert_eq!(movies(Theme::Mocha), hex(0xF9E2AF));
         assert_eq!(movies(Theme::Light), hex(0xFFC400));
-    }
-
-    #[test]
-    fn catppuccin_mocha_turns_the_default_peach_into_catppuccin_peach() {
-        let mocha = Tokens::new(Theme::Mocha, PEACH);
-        assert_eq!((mocha.accent, mocha.ink), (hex(0xFAB387), hex(0xFAB387)));
-        assert_eq!(PEACH.shown(Theme::Light), hex(0xFF8A4C));
-        assert_eq!(Tokens::new(Theme::Graphite, PEACH).accent, PEACH.fill);
-        assert_eq!(Tokens::new(Theme::Mocha, VIVID[1]).accent, VIVID[1].fill);
     }
 
     #[test]

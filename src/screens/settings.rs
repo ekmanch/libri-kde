@@ -535,12 +535,7 @@ fn appearance<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, AppMessage> {
     } else {
         "Click a type to show only it; Ctrl+click adds or removes more. Picked types also show as chips, and Filter has a Type section."
     };
-    let accents = column![
-        accent_group("Vivid", &theme::VIVID, app, tokens),
-        container(accent_group("Catppuccin", &theme::CATPPUCCIN, app, tokens))
-            .padding(Padding::new(0.0).top(4)),
-    ]
-    .spacing(14);
+    let accents = accent_picker(app, tokens);
     section(
         "Appearance",
         vec![
@@ -560,7 +555,7 @@ fn appearance<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, AppMessage> {
             setting("Type checkboxes", box_help.into(), type_boxes, tokens),
             setting(
                 "Accent color",
-                "Buttons, progress, selection and the pinned-tag marks. The light theme uses a stronger shade of each color, and a soft tint of it on buttons and selected items.".into(),
+                "One color for buttons, progress, selection, checks and toggles. The row sets how strong it is. The dark theme has no Soft and shows Pastel instead.".into(),
                 accents,
                 tokens,
             ),
@@ -638,10 +633,10 @@ enum Part {
 /// left and Light on the right.
 fn theme_preview<'a>(choice: ThemeChoice) -> Element<'a, AppMessage> {
     let inner: Element<'a, AppMessage> = match choice {
-        ThemeChoice::Fixed(theme) => miniature(Tokens::new(theme, theme::PEACH), Part::Whole),
+        ThemeChoice::Fixed(theme) => miniature(Tokens::new(theme, Accent::DEFAULT), Part::Whole),
         ThemeChoice::System => row![
-            miniature(Tokens::new(Theme::Graphite, theme::PEACH), Part::Left),
-            miniature(Tokens::new(Theme::Light, theme::PEACH), Part::Right),
+            miniature(Tokens::new(Theme::Graphite, Accent::DEFAULT), Part::Left),
+            miniature(Tokens::new(Theme::Light, Accent::DEFAULT), Part::Right),
         ]
         .into(),
     };
@@ -733,64 +728,72 @@ fn miniature<'a>(t: Tokens, part: Part) -> Element<'a, AppMessage> {
         .into()
 }
 
-/// A named group of accent swatches, wrapping as needed.
-fn accent_group<'a>(
-    name: &'a str,
-    accents: &'static [Accent],
-    app: &App,
-    tokens: &Tokens,
-) -> Element<'a, AppMessage> {
-    let theme = app.theme();
+/// The accent picker: the Soft, Pastel and Vivid rows of seven colors,
+/// then a divider and Mono on its own. Swatches are 28 px, 40 px apart,
+/// the rows 44 px apart; each sits in a 38 px cell that draws the ring
+/// of the picked one, 5 px outside the swatch.
+fn accent_picker<'a>(app: &App, tokens: &Tokens) -> Element<'a, AppMessage> {
+    const CELL: f32 = 38.0;
     let current = app.settings.accent;
-    let swatches = accents.iter().map(|&accent| {
-        let tokens = *tokens;
-        let on = accent == current;
-        let color = accent.shown(theme);
-        let disc = container(space()).width(30).height(30).style(move |_| {
-            let mut style = container::background(color).border(Border::default().rounded(15));
-            if tokens.light {
-                style.border = style
-                    .border
-                    .width(1)
-                    .color(Color::from_rgba8(0, 0, 0, 0.08));
-            }
-            style
-        });
-        let (fg, weight) = if on {
-            (tokens.text, font::SEMIBOLD)
-        } else {
-            (tokens.sub, font::MEDIUM)
-        };
-        button(
-            column![disc, text(accent.name).size(12).font(weight).color(fg)]
-                .spacing(6)
-                .width(Fill)
-                .align_x(Center),
-        )
-        .width(74)
-        .padding(Padding::new(0.0).top(8).bottom(6))
+    let rows = Column::with_children(theme::Strength::ALL.map(|strength| {
+        let label = text(strength.label())
+            .size(theme::size::SECTION)
+            .font(font::SEMIBOLD)
+            .color(tokens.text)
+            .width(59);
+        let swatches =
+            theme::Hue::ALL.map(|hue| accent_swatch(Accent::Color(strength, hue), current, tokens));
+        row![label, Row::with_children(swatches).spacing(2)]
+            .align_y(Center)
+            .into()
+    }))
+    .spacing(6);
+    let line = tokens.line;
+    let divider = container(space())
+        .width(1)
+        .height(108)
+        .style(move |_| container::background(line));
+    let mono = column![
+        space().height(CELL + 6.0),
+        accent_swatch(Accent::Mono, current, tokens),
+        space().height(3),
+        text("Mono").size(11).color(tokens.sub),
+    ]
+    .align_x(Center);
+    row![rows, space().width(19), divider, space().width(10), mono]
+        .align_y(Center)
+        .into()
+}
+
+/// One swatch of the picker, in Light's value on every theme, with its
+/// name as the tooltip ("Pastel Rose"). Soft swatches have an outline, so
+/// they show on white; the picked one has a 2 px ring in the text color.
+fn accent_swatch<'a>(accent: Accent, current: Accent, tokens: &Tokens) -> Element<'a, AppMessage> {
+    let tokens = *tokens;
+    let on = accent == current;
+    let color = accent.swatch();
+    let outlined = matches!(accent, Accent::Color(theme::Strength::Soft, _));
+    let disc = container(space()).width(28).height(28).style(move |_| {
+        let mut border = Border::default().rounded(14);
+        if outlined {
+            border = border.width(1).color(tokens.line);
+        }
+        container::background(color).border(border)
+    });
+    let swatch = button(container(disc).center(Fill))
+        .width(38)
+        .height(38)
+        .padding(0)
         .on_press(msg(Message::Accent(accent)))
-        .style(move |_, status| button::Style {
-            background: match status {
-                _ if on => Some(Background::Color(tokens.selection)),
-                button::Status::Hovered => Some(Background::Color(tokens.hover)),
-                _ => None,
-            },
-            text_color: fg,
-            border: Border::default().rounded(10),
+        .style(move |_, _| button::Style {
+            border: Border::default()
+                .rounded(19)
+                .width(if on { 2 } else { 0 })
+                .color(tokens.text),
             ..button::Style::default()
         })
-        .focusable(10.0, &tokens)
-    });
-    column![
-        text(name.to_uppercase())
-            .size(11)
-            .font(font::SEMIBOLD)
-            .color(tokens.sub),
-        Row::with_children(swatches).spacing(6).wrap(),
-    ]
-    .spacing(10)
-    .into()
+        .focusable(19.0, &tokens);
+    ui::tooltip(swatch, accent.name(), &tokens)
 }
 
 /// Library source: the connection's state, its fields, the token and
@@ -1298,7 +1301,7 @@ fn discover<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, AppMessage> {
     )];
     if on {
         let check = &app.discover;
-        let (track, accent) = (tokens.track, theme::bar_fill(tokens, tokens.accent));
+        let (track, accent) = (tokens.track, tokens.progress);
         let run = if check.running {
             AppMessage::Discover(crate::discover::Message::Stop)
         } else {
@@ -1608,13 +1611,13 @@ fn pill<'a>(
     .on_press(msg(Message::Platform(platform.map(str::to_owned))))
     .style(move |_, status| button::Style {
         background: match status {
-            _ if on => Some(Background::Color(tokens.tint)),
+            _ if on => Some(Background::Color(tokens.accent)),
             button::Status::Hovered => Some(Background::Color(tokens.hover)),
             _ => None,
         },
         text_color: if on { tokens.on_accent } else { tokens.sub },
         border: Border::default().rounded(16).width(1).color(if on {
-            tokens.tint
+            tokens.accent
         } else {
             tokens.line
         }),
