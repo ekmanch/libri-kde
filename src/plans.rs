@@ -26,7 +26,8 @@ impl PlanState {
 /// never finished), and the plan's last date, if it has one, has passed,
 /// so a plan with days left stays active for more entries. Active:
 /// Started is on, or the plan's first date has come. Otherwise not
-/// started.
+/// started. The dates are the plan's own when it has them, else its
+/// items' (`Plan::span`).
 pub fn plan_state(plan: &Plan, today: Date) -> PlanState {
     let all_done = !plan.items.is_empty() && plan.items.iter().all(|i| i.done);
     if all_done && plan.last_date().is_none_or(|d| d < today) {
@@ -115,7 +116,8 @@ pub fn plan_id<'a>(
 }
 
 /// A new plan from `source`: its tags and switches, and the items not
-/// finished there, without their dates or checkmarks.
+/// finished there, without their dates or checkmarks. The plan's own
+/// dates are not copied either.
 pub fn copy_plan(source: &Plan, id: String, name: String, year: Option<i32>) -> Plan {
     Plan {
         id,
@@ -125,6 +127,7 @@ pub fn copy_plan(source: &Plan, id: String, name: String, year: Option<i32>) -> 
         timeline: source.timeline,
         seasonal_theme: source.seasonal_theme,
         started: false,
+        when: None,
         items: source
             .items
             .iter()
@@ -212,19 +215,9 @@ pub fn subtitle(plan: &Plan) -> String {
     }
 }
 
-/// The span of the items' dates, from the first day to the last.
+/// The dates a plan shows: its own, else the span of its items' dates.
 pub fn date_span(plan: &Plan) -> Option<PlanWhen> {
-    let from = plan
-        .items
-        .iter()
-        .filter_map(|i| i.when.map(|w| w.from))
-        .min()?;
-    let to = plan
-        .items
-        .iter()
-        .filter_map(|i| i.when.map(|w| w.to))
-        .max()?;
-    Some(PlanWhen { from, to })
+    plan.span()
 }
 
 const MONTHS: [&str; 12] = [
@@ -541,6 +534,46 @@ mod tests {
         });
         assert_eq!(plan_state(&plan, date("2026-11-30")), PlanState::NotStarted);
         assert_eq!(plan_state(&plan, date("2026-12-01")), PlanState::Active);
+    }
+
+    /// The plan's own dates come before its items': it starts on its
+    /// first day and is finished after its last, whatever the items say.
+    #[test]
+    fn a_plan_with_dates_starts_and_finishes_by_them() {
+        let when = |from, to| PlanWhen {
+            from: date(from),
+            to: date(to),
+        };
+        // Christmas 2026 has not started and its items start on Dec 9.
+        let mut plan = library().plan("christmas-2026").unwrap().clone();
+        assert!(!plan.started);
+        plan.when = Some(when("2026-12-01", "2026-12-26"));
+        assert_eq!(date_span(&plan), plan.when);
+        assert_eq!(plan_state(&plan, date("2026-11-30")), PlanState::NotStarted);
+        assert_eq!(plan_state(&plan, date("2026-12-01")), PlanState::Active);
+        // Everything done: active to the plan's last day, though the
+        // items' last date passed long before.
+        for item in &mut plan.items {
+            item.done = true;
+        }
+        assert_eq!(plan_state(&plan, date("2026-12-26")), PlanState::Active);
+        assert_eq!(plan_state(&plan, date("2026-12-27")), PlanState::Finished);
+        // A checklist with no dated item goes by the plan's dates too.
+        for item in &mut plan.items {
+            item.when = None;
+        }
+        assert_eq!(plan_state(&plan, date("2026-12-26")), PlanState::Active);
+        assert_eq!(plan_state(&plan, date("2026-12-27")), PlanState::Finished);
+        // Without them, the items' dates as before; with neither, none.
+        plan.when = None;
+        assert_eq!(date_span(&plan), None);
+        assert_eq!(plan_state(&plan, date("2026-12-01")), PlanState::Finished);
+        // A copy for another year starts without the dates.
+        let source = Plan {
+            when: Some(when("2026-12-01", "2026-12-26")),
+            ..plan
+        };
+        assert_eq!(copy_plan(&source, "c".into(), "C".into(), None).when, None);
     }
 
     #[test]

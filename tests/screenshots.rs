@@ -2191,6 +2191,45 @@ fn capture_every_screen() {
             }),
         ),
         (Screen::Plans, ("plans", nothing)),
+        // The plan dialog's Dates field (2026-12-12): empty, set on Edit
+        // plan (the header's range follows it after Save), and with its
+        // calendar open on New plan.
+        (
+            Screen::Plans,
+            ("plan-new", |app| {
+                let _ = app.update(Message::Plans(plans::Message::NewPlan));
+            }),
+        ),
+        (
+            Screen::Plans,
+            ("plan-edit-dates", |app| {
+                let day = |text| libri::model::Date::parse(text).unwrap();
+                let plans = |app: &mut App, message| {
+                    let _ = app.update(Message::Plans(message));
+                };
+                plans(app, plans::Message::ShowPlan("christmas-2026".into()));
+                plans(app, plans::Message::EditPlan);
+                plans(app, plans::Message::PickDate(day("2026-12-01")));
+                plans(app, plans::Message::PickDate(day("2026-12-26")));
+                plans(app, plans::Message::Save);
+                plans(app, plans::Message::EditPlan);
+            }),
+        ),
+        (
+            Screen::Plans,
+            ("plan-new-dates", |app| {
+                let day = |text| libri::model::Date::parse(text).unwrap();
+                let plans = |app: &mut App, message| {
+                    let _ = app.update(Message::Plans(message));
+                };
+                plans(app, plans::Message::NewPlan);
+                plans(app, plans::Message::Name("Summer reading".into()));
+                plans(app, plans::Message::Year("2027".into()));
+                plans(app, plans::Message::PickDate(day("2027-06-21")));
+                plans(app, plans::Message::PickDate(day("2027-06-30")));
+                plans(app, plans::Message::ToggleDates);
+            }),
+        ),
         // Halloween 2026 is the fixture's timeline plan.
         (
             Screen::Plans,
@@ -2528,7 +2567,7 @@ fn capture_every_screen() {
 
 /// The accent picker's picks: Home and Settings › Appearance in Light and
 /// Graphite with Pastel Mauve, Vivid Amber and Mono, to
-/// `screenshots/accents/`.
+/// `screenshots/accents/`; with `LIBRI_SHOT_ACCENTS=all` every accent, on Home only.
 #[test]
 #[ignore = "writes PNGs; run with --ignored"]
 fn capture_the_accents() {
@@ -2537,14 +2576,27 @@ fn capture_the_accents() {
     on_the_gpu();
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("screenshots/accents");
     std::fs::create_dir_all(&folder).unwrap();
-    let accents = [
-        Accent::DEFAULT,
-        Accent::Color(Strength::Vivid, Hue::Peach),
-        Accent::Mono,
-    ];
+    let all = std::env::var("LIBRI_SHOT_ACCENTS").as_deref() == Ok("all");
+    let accents: Vec<Accent> = if all {
+        Strength::ALL
+            .into_iter()
+            .flat_map(|strength| Hue::ALL.map(|hue| Accent::Color(strength, hue)))
+            .chain([Accent::Mono])
+            .collect()
+    } else {
+        vec![
+            Accent::DEFAULT,
+            Accent::Color(Strength::Vivid, Hue::Peach),
+            Accent::Mono,
+        ]
+    };
     for (screen, what) in [(Screen::Library, "home"), (Screen::Settings, "appearance")] {
+        // Every accent is for judging the colors, which Home shows.
+        if all && screen == Screen::Settings {
+            continue;
+        }
         for (theme, look) in [(Theme::Light, "light"), (Theme::Graphite, "dark")] {
-            for accent in accents {
+            for accent in accents.iter().copied() {
                 let mut app = App::new(screen);
                 app.settings.theme = ThemeChoice::Fixed(theme);
                 app.settings.accent = accent;

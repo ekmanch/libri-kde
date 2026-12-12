@@ -2406,6 +2406,9 @@ fn plan_pages(steps: &mut Steps, picks: &Picks) {
             c.plans(plans::Message::TogglePopup(popup));
         });
     }
+    fn date(text: &str) -> crate::model::Date {
+        crate::model::Date::parse(text).expect("a full date")
+    }
     steps.add("plans", "new-plan", "New plan: the dialog", |c| {
         c.show(Screen::Plans);
         c.plans(plans::Message::ShowOverview);
@@ -2421,7 +2424,24 @@ fn plan_pages(steps: &mut Steps, picks: &Picks) {
             c.plans(plans::Message::NewPlan);
             c.plans(plans::Message::Name("Summer reading".into()));
             c.plans(plans::Message::Year("2027".into()));
+            c.plans(plans::Message::PickDate(date("2027-06-21")));
+            c.plans(plans::Message::PickDate(date("2027-08-31")));
             c.plans(plans::Message::Timeline(true));
+        },
+    );
+    steps.add(
+        "plans",
+        "new-plan-dates",
+        "New plan: the Dates field's calendar, a period picked",
+        |c| {
+            c.show(Screen::Plans);
+            c.plans(plans::Message::ShowOverview);
+            c.plans(plans::Message::NewPlan);
+            c.plans(plans::Message::Name("Summer reading".into()));
+            c.plans(plans::Message::Year("2027".into()));
+            c.plans(plans::Message::PickDate(date("2027-06-21")));
+            c.plans(plans::Message::PickDate(date("2027-06-30")));
+            c.plans(plans::Message::ToggleDates);
         },
     );
     steps.add("plans", "new-plan-tags", "New plan: its tag picker", |c| {

@@ -22,7 +22,7 @@ use crate::animation::{Easing, Slide, Spring};
 use crate::app::{App, KeyPress, Message as AppMessage};
 use crate::artwork::Wants;
 use crate::history::Direction;
-use crate::model::{Date, EntryStatus, MediaType, Plan, PlanItem, Season, TagCategory};
+use crate::model::{Date, EntryStatus, MediaType, Plan, PlanItem, PlanWhen, Season, TagCategory};
 use crate::plans::{self as rules, PlanState};
 use crate::repo::Operation;
 use crate::tags::{self, PickerMessage, PickerState};
@@ -299,7 +299,7 @@ pub fn wanted(app: &App, wants: &mut Wants) {
 /// A plan dialog open over the window.
 #[derive(Debug, Clone)]
 pub enum Dialog {
-    Form(PlanForm),
+    Form(Box<PlanForm>),
     /// D5: delete a plan; its entries stay.
     Delete {
         id: String,
@@ -318,6 +318,12 @@ pub struct PlanForm {
     pub name: String,
     pub year: String,
     pub started: bool,
+    /// The plan's own dates, with the field's calendar: whether it is
+    /// open, the month the arrows picked and the first click of a period.
+    pub when: Option<PlanWhen>,
+    pub when_open: bool,
+    pub month: Option<Date>,
+    pub anchor: Option<Date>,
     pub tags: Vec<String>,
     pub seasonal: bool,
     pub timeline: bool,
@@ -345,6 +351,7 @@ impl PlanForm {
             name: plan.name.clone(),
             year: plan.year.map(|y| y.to_string()).unwrap_or_default(),
             started: plan.started,
+            when: plan.when,
             tags: plan.tags.clone(),
             seasonal: plan.seasonal_theme,
             timeline: plan.timeline,
@@ -373,6 +380,13 @@ impl PlanForm {
             .parse::<i32>()
             .ok()
             .filter(|y| (1000..=9999).contains(y))
+    }
+
+    /// The month the Dates calendar shows: the one picked with the
+    /// arrows, else the plan's first day, else today's.
+    pub fn shown_month(&self, today: Date) -> Date {
+        self.month
+            .unwrap_or_else(|| ui::calendar::month_start(self.when.map_or(today, |when| when.from)))
     }
 
     /// No year is fine; anything else must be a four-digit year.
@@ -436,6 +450,12 @@ pub enum Message {
     Name(String),
     Year(String),
     Started(bool),
+    /// The Dates field: its calendar opened or closed, the month arrows, a
+    /// day clicked, and the field's ✕ or the calendar's Clear.
+    ToggleDates,
+    DatesMonth(i32),
+    PickDate(Date),
+    ClearDates,
     Seasonal(bool),
     Timeline(bool),
     StartWith {
@@ -497,18 +517,20 @@ pub fn update(app: &mut App, message: Message) -> Task<AppMessage> {
         Message::SetCovers(covers) => set_style(app, |style| style.covers = covers),
         Message::NewPlan => {
             state.close_popovers();
-            app.plan_dialog = Some(Dialog::Form(PlanForm::new_plan(app.settings.timeline)));
+            app.plan_dialog = Some(Dialog::Form(Box::new(PlanForm::new_plan(
+                app.settings.timeline,
+            ))));
         }
         Message::NewYear => {
             state.close_popovers();
             if let Some(plan) = current_plan(app) {
-                app.plan_dialog = Some(Dialog::Form(PlanForm::next_year(plan, today)));
+                app.plan_dialog = Some(Dialog::Form(Box::new(PlanForm::next_year(plan, today))));
             }
         }
         Message::EditPlan => {
             state.close_popovers();
             if let Some(plan) = current_plan(app) {
-                app.plan_dialog = Some(Dialog::Form(PlanForm::edit(plan)));
+                app.plan_dialog = Some(Dialog::Form(Box::new(PlanForm::edit(plan))));
             }
         }
         Message::ToggleDone(entry) => {
@@ -618,11 +640,10 @@ pub fn update(app: &mut App, message: Message) -> Task<AppMessage> {
             }
         }
         Message::DeletePlan => {
-            if let Some(Dialog::Form(PlanForm {
-                editing: Some(id), ..
-            })) = &app.plan_dialog
+            if let Some(Dialog::Form(form)) = &app.plan_dialog
+                && let Some(id) = form.editing.clone()
             {
-                app.plan_dialog = Some(Dialog::Delete { id: id.clone() });
+                app.plan_dialog = Some(Dialog::Delete { id });
             }
         }
         Message::ConfirmDeletePlan => {
@@ -637,16 +658,35 @@ pub fn update(app: &mut App, message: Message) -> Task<AppMessage> {
         Message::Close => app.plan_dialog = None,
         Message::Save => return save(app),
         message => {
+            let today = app.today;
             if let Some(Dialog::Form(form)) = &mut app.plan_dialog {
-                update_form(form, message);
+                update_form(form, message, today);
             }
         }
     }
     Task::none()
 }
 
-fn update_form(form: &mut PlanForm, message: Message) {
+fn update_form(form: &mut PlanForm, message: Message, today: Date) {
     match message {
+        Message::ToggleDates => {
+            form.when_open = !form.when_open;
+            form.anchor = None;
+            form.month = None;
+        }
+        Message::DatesMonth(by) => {
+            form.month = Some(ui::calendar::shift_month(form.shown_month(today), by));
+        }
+        Message::PickDate(day) => {
+            let when = ui::calendar::pick(form.anchor, day);
+            // The first click picks a day and waits for a possible end.
+            form.anchor = when.is_single_day().then_some(day);
+            form.when = Some(when);
+        }
+        Message::ClearDates => {
+            form.anchor = None;
+            form.when = None;
+        }
         Message::Name(name) => form.name = name,
         Message::Year(year) => form.year = year,
         Message::Started(on) => form.started = on,
@@ -661,7 +701,7 @@ fn update_form(form: &mut PlanForm, message: Message) {
                 view.update(&message);
             }
             if let PickerMessage::Toggle(tag, _) = message {
-                update_form(form, Message::TagToggle(tag));
+                update_form(form, Message::TagToggle(tag), today);
             }
         }
         Message::TagToggle(tag) => {
@@ -697,6 +737,7 @@ fn save(app: &mut App) -> Task<AppMessage> {
                 timeline: form.timeline,
                 seasonal_theme: form.seasonal,
                 started: form.started,
+                when: form.when,
                 ..existing.clone()
             };
             (Operation::UpdatePlan(plan), existing.id.clone())
@@ -717,12 +758,14 @@ fn save(app: &mut App) -> Task<AppMessage> {
                     timeline: false,
                     seasonal_theme: false,
                     started: false,
+                    when: None,
                     items: Vec::new(),
                 },
             };
             plan.tags = form.tags.clone();
             plan.timeline = form.timeline;
             plan.seasonal_theme = form.seasonal;
+            plan.when = form.when;
             (Operation::AddPlan(plan), id)
         }
     };
@@ -864,6 +907,7 @@ fn toggle_done(app: &mut App, plan: String, entry: String, done: bool) {
 /// Esc: the innermost layer first. False when nothing was open.
 pub fn dismiss_top(app: &mut App) -> bool {
     match &mut app.plan_dialog {
+        Some(Dialog::Form(form)) if form.when_open => form.when_open = false,
         Some(Dialog::Form(form)) if form.tag_view.is_some() => {
             if !form
                 .tag_view
@@ -1167,6 +1211,65 @@ mod tests {
         assert_eq!((when.from, when.to), (day("2026-12-20"), day("2026-12-24")));
         send(&mut app, Message::ClearWhen);
         assert_eq!(selected_item(&app).unwrap().when, None);
+    }
+
+    /// The dialog's Dates field: a day, then a later one for a period;
+    /// Save writes them on the plan, and the ✕ takes them off again.
+    #[test]
+    fn the_plan_dialog_sets_and_clears_the_plans_dates() {
+        let mut app = app();
+        let day = |t| Date::parse(t).unwrap();
+        let saved = |app: &App| app.repo.library().plan("christmas-2026").unwrap().when;
+        let form = |app: &App| match &app.plan_dialog {
+            Some(Dialog::Form(form)) => form.clone(),
+            _ => panic!("the plan dialog is open"),
+        };
+        send(&mut app, Message::ShowPlan("christmas-2026".into()));
+        send(&mut app, Message::EditPlan);
+        assert_eq!(form(&app).when, None);
+        send(&mut app, Message::ToggleDates);
+        // With no dates the calendar opens on today's month.
+        assert_eq!(form(&app).shown_month(app.today), day("2026-10-01"));
+        send(&mut app, Message::DatesMonth(2));
+        send(&mut app, Message::PickDate(day("2026-12-05")));
+        assert_eq!(form(&app).when.map(|w| w.to), Some(day("2026-12-05")));
+        send(&mut app, Message::PickDate(day("2026-12-26")));
+        // Esc closes the calendar first, and the dialog stays.
+        assert!(dismiss_top(&mut app));
+        assert!(!form(&app).when_open);
+        assert_eq!(saved(&app), None, "nothing is written before Save");
+        send(&mut app, Message::Save);
+        let when = saved(&app).unwrap();
+        assert_eq!((when.from, when.to), (day("2026-12-05"), day("2026-12-26")));
+        let text = crate::model::codec::encode(app.repo.library());
+        assert!(
+            text.contains(
+                "\"started\": false,\n      \"when\": {\n        \"from\": \"2026-12-05\""
+            )
+        );
+
+        // Opened again the field has them, on their month; ✕ clears them.
+        send(&mut app, Message::EditPlan);
+        assert_eq!(form(&app).when, Some(when));
+        assert_eq!(form(&app).shown_month(app.today), day("2026-12-01"));
+        send(&mut app, Message::ClearDates);
+        send(&mut app, Message::Save);
+        assert_eq!(saved(&app), None);
+        let text = crate::model::codec::encode(app.repo.library());
+        assert_eq!(text, crate::fixtures::LIBRARY_JSON, "the key is gone");
+
+        // A new plan takes its dates too.
+        send(&mut app, Message::NewPlan);
+        send(&mut app, Message::Name("Summer reading".into()));
+        send(&mut app, Message::Year("2027".into()));
+        send(&mut app, Message::PickDate(day("2027-06-21")));
+        send(&mut app, Message::PickDate(day("2027-08-31")));
+        send(&mut app, Message::Save);
+        let plan = app.repo.library().plan("summer-reading-2027").unwrap();
+        assert_eq!(
+            rules::format_when(plan.when.unwrap(), plan.year),
+            "Jun 21 – Aug 31"
+        );
     }
 
     /// The plan note is typed in the details pane: Enter saves it as one

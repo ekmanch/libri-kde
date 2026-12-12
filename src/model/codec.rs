@@ -51,6 +51,41 @@ mod tests {
         );
     }
 
+    /// A plan's own dates are written right after `started` and only
+    /// while set, so a plan without them saves as it was.
+    #[test]
+    fn a_plans_dates_are_written_after_started_and_only_while_set() {
+        use crate::model::{Date, PlanWhen};
+        let mut library = decode(fixtures::LIBRARY_JSON).unwrap();
+        assert!(library.plans.iter().all(|plan| plan.when.is_none()));
+        assert!(!fixtures::LIBRARY_JSON.contains("\n      \"when\": {"));
+        let plan = library
+            .plans
+            .iter_mut()
+            .find(|plan| plan.id == "halloween-2026")
+            .unwrap();
+        plan.when = Some(PlanWhen {
+            from: Date::parse("2026-10-01").unwrap(),
+            to: Date::parse("2026-10-31").unwrap(),
+        });
+        let started = plan.started;
+        let encoded = encode(&library);
+        assert!(encoded.contains(&format!(
+            "      \"started\": {started},\n      \"when\": {{\n        \"from\": \"2026-10-01\",\n        \
+             \"to\": \"2026-10-31\"\n      }},\n      \"items\": ["
+        )));
+        // Read back as written, and the same bytes again.
+        let again = decode(&encoded).unwrap();
+        assert_eq!(again, library);
+        assert_eq!(encode(&again), encoded);
+        // Cleared, the key is gone and the file is what it was.
+        let mut cleared = again;
+        for plan in &mut cleared.plans {
+            plan.when = None;
+        }
+        assert_eq!(encode(&cleared), fixtures::LIBRARY_JSON);
+    }
+
     #[test]
     fn the_fixture_file_on_disk_round_trips_to_the_same_bytes() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/fixtures/library.json");

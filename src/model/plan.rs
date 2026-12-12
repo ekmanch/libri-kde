@@ -20,6 +20,10 @@ pub struct Plan {
     /// arrives. Never cleared on its own.
     #[serde(default)]
     pub started: bool,
+    /// The plan's own dates, from its first day to its last. Written only
+    /// while set (never `null`); without them the plan goes by its items'.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<PlanWhen>,
     #[serde(default)]
     pub items: Vec<PlanItem>,
 }
@@ -37,20 +41,27 @@ impl Plan {
         self.items.iter().find(|item| item.entry == entry_id)
     }
 
-    /// The earliest "When" among the items.
-    pub fn first_date(&self) -> Option<Date> {
-        self.items
-            .iter()
-            .filter_map(|item| item.when.map(|when| when.from))
-            .min()
+    /// The plan's dates when it has them, else the span of its items'
+    /// "When", from the first day to the last; none without either.
+    pub fn span(&self) -> Option<PlanWhen> {
+        self.when.or_else(|| {
+            let whens = || self.items.iter().filter_map(|item| item.when);
+            Some(PlanWhen {
+                from: whens().map(|when| when.from).min()?,
+                to: whens().map(|when| when.to).max()?,
+            })
+        })
     }
 
-    /// The last day of the latest "When" among the items.
+    /// The day the plan starts by itself: the first day of its span.
+    pub fn first_date(&self) -> Option<Date> {
+        self.span().map(|span| span.from)
+    }
+
+    /// The day after which a plan with everything done is finished: the
+    /// last day of its span.
     pub fn last_date(&self) -> Option<Date> {
-        self.items
-            .iter()
-            .filter_map(|item| item.when.map(|when| when.to))
-            .max()
+        self.span().map(|span| span.to)
     }
 }
 

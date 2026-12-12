@@ -998,7 +998,7 @@ impl<'a> ActivePlan<'a> {
             .filter_map(|i| library.entry(&i.entry))
             .take(2)
             .collect();
-        let last = plan.items.iter().filter_map(|i| i.when.map(|w| w.to)).max();
+        let last = plan.last_date();
         Some(ActivePlan {
             plan,
             done: plan.items.iter().filter(|i| i.done).count(),

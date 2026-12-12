@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use iced::widget::{Column, Row, button, column, container, row, space, text};
+use iced::widget::{Column, Row, button, column, container, row, space, stack, text};
 use iced::{Background, Border, Center, Element, Fill, Padding};
 
 use super::{Message, PlanForm};
@@ -12,7 +12,7 @@ use crate::model::Plan;
 use crate::plans::{self as rules};
 use crate::tags::PickerState;
 use crate::theme::{Tokens, font};
-use crate::ui::{self, ButtonKind, FocusExt, Picker};
+use crate::ui::{self, Align, ButtonKind, FocusExt, Icon, Picker, Popover};
 
 fn msg(message: Message) -> AppMessage {
     AppMessage::Plans(message)
@@ -57,6 +57,7 @@ pub fn view<'a>(app: &'a App, form: &'a PlanForm) -> Element<'a, AppMessage> {
         year = year.push(text("A four-digit year.").size(12.5).color(tokens.danger));
     }
     body = body.push(row![container(name).width(Fill), year].spacing(12));
+    body = body.push(dates(app, form, &tokens));
 
     if form.editing.is_some() {
         let help = if form.started {
@@ -170,6 +171,97 @@ pub fn view<'a>(app: &'a App, form: &'a PlanForm) -> Element<'a, AppMessage> {
         &tokens,
         msg(Message::Close),
     )
+}
+
+/// "Dates (optional)": the plan's own dates as the plan header writes
+/// them, or "Pick dates"; a click opens the range calendar under the
+/// field, and the ✕ at its right end clears them.
+fn dates<'a>(app: &'a App, form: &'a PlanForm, tokens: &Tokens) -> Element<'a, AppMessage> {
+    let t = *tokens;
+    let (value, color) = match form.when {
+        Some(when) => (rules::format_when(when, form.year()), tokens.text),
+        None => ("Pick dates".to_owned(), tokens.sub),
+    };
+    let field = button(
+        row![
+            ui::icon(Icon::Calendar, 15.0, tokens.sub),
+            text(value).size(15).color(color).width(Fill),
+        ]
+        .spacing(8)
+        .align_y(Center)
+        .height(Fill),
+    )
+    .width(Fill)
+    .height(38)
+    .padding(Padding::new(0.0).left(12).right(38))
+    .on_press(msg(Message::ToggleDates))
+    .style(move |_, _| button::Style {
+        background: Some(Background::Color(t.field)),
+        border: Border::default().rounded(8).width(1).color(t.line),
+        ..button::Style::default()
+    })
+    .focusable(8.0, tokens);
+    let calendar = form.when_open.then(|| {
+        let picked = ui::calendar::calendar(
+            form.shown_month(app.today),
+            form.when,
+            app.today,
+            tokens.accent,
+            tokens.on_accent,
+            |day| msg(Message::PickDate(day)),
+            |by| msg(Message::DatesMonth(by)),
+            tokens,
+        );
+        let hint = if form.anchor.is_some() {
+            "Click a later day for a period."
+        } else {
+            "Click a day, then a later one for a period."
+        };
+        let footer = row![
+            text(hint).size(12).color(t.sub).width(Fill),
+            ui::labeled_button(
+                "Clear",
+                ButtonKind::Text,
+                t,
+                form.when.is_some().then(|| msg(Message::ClearDates))
+            ),
+        ]
+        .spacing(8)
+        .align_y(Center);
+        container(column![picked, footer].spacing(6).width(252))
+            .padding(12)
+            .style(move |_| ui::panel_style(&t, 12.0))
+            .into()
+    });
+    let mut field = stack![field];
+    if form.when.is_some() {
+        // Over the field's right end, so the ✕ is a button of its own.
+        field = field.push(
+            container(ui::icon_button(
+                Icon::Close,
+                14.0,
+                tokens,
+                msg(Message::ClearDates),
+            ))
+            .align_right(Fill)
+            .center_y(Fill)
+            .padding(Padding::new(0.0).right(4)),
+        );
+    }
+    let field = Popover::new(field, calendar)
+        .align(Align::Start)
+        .on_dismiss(msg(Message::ToggleDates));
+    column![
+        label("Dates", true, tokens),
+        field,
+        help_text(
+            "When the plan runs. It starts by itself on the first day and counts as finished \
+             after the last one once everything is done. Leave empty to use the titles' dates.",
+            tokens
+        ),
+    ]
+    .spacing(6)
+    .into()
 }
 
 /// A field label, with "(optional)" in gray.
