@@ -50,6 +50,9 @@ iced_wgpu = { path = "vendor/iced_wgpu" }
 # and the text shaping are where a frame's time goes, and unoptimized they
 # drew a slide at a fraction of the display's rate (docs/DESIGN.md "Frame
 # pacing"). Libri's own code stays a quick debug build; the dependencies
-# build once and are kept.
+# build once and are kept. They carry no debug info, which was most of what
+# a build put in `target/` (docs/DESIGN.md "The build folder"); a backtrace
+# still names their functions, only without line numbers.
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
