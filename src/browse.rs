@@ -424,12 +424,17 @@ impl Sort {
 
     /// Sorts `entries`, which are in library order.
     pub fn apply(self, entries: &mut [&Entry]) {
-        let position: HashMap<&str, usize> = entries
-            .iter()
-            .enumerate()
-            .map(|(i, e)| (e.id.as_str(), i))
-            .collect();
-        let by_title = |a: &&Entry, b: &&Entry| a.title.to_lowercase().cmp(&b.title.to_lowercase());
+        // The titles as they are compared, lowercased once an entry and
+        // not at every comparison.
+        let key = |e: &Entry| std::ptr::from_ref(e);
+        let titles: HashMap<*const Entry, String> = if self == Sort::NewestAdded {
+            HashMap::new()
+        } else {
+            (entries.iter())
+                .map(|e| (key(e), e.title.to_lowercase()))
+                .collect()
+        };
+        let by_title = |a: &&Entry, b: &&Entry| titles[&key(a)].cmp(&titles[&key(b)]);
         // Missing values go last in every order.
         fn last<T: Ord>(a: Option<T>, b: Option<T>, newest: bool) -> Ordering {
             match (a, b) {
@@ -445,29 +450,38 @@ impl Sort {
         let released = |e: &Entry| e.first_released().map(Released::order);
         match self {
             // Entries added the same day: the later in the library first.
-            Sort::NewestAdded => entries.sort_by(|a, b| {
-                b.added
-                    .cmp(&a.added)
-                    .then(position[b.id.as_str()].cmp(&position[a.id.as_str()]))
-            }),
+            Sort::NewestAdded => {
+                let position: HashMap<*const Entry, usize> = (entries.iter().enumerate())
+                    .map(|(i, e)| (key(e), i))
+                    .collect();
+                entries.sort_by(|a, b| {
+                    b.added
+                        .cmp(&a.added)
+                        .then(position[&key(b)].cmp(&position[&key(a)]))
+                });
+            }
             // The counts order the artists (`music::artists`); what is
             // saved of one, on their page, goes by title.
             Sort::TitleAz | Sort::MostAlbums | Sort::MostSongs => entries.sort_by(by_title),
             // The artists in the Artists tab's order by name, each one's
             // titles A to Z.
-            Sort::ArtistAz => entries.sort_by(|a, b| {
-                let artist = |e: &Entry| crate::music::artist_key(crate::music::artist_of(e));
-                artist(a).cmp(&artist(b)).then(by_title(a, b))
-            }),
-            Sort::YearNewest => {
-                entries.sort_by(|a, b| last(released(a), released(b), true).then(by_title(a, b)))
+            Sort::ArtistAz => {
+                let artists: HashMap<*const Entry, (bool, String)> = (entries.iter())
+                    .map(|e| (key(e), crate::music::artist_key(crate::music::artist_of(e))))
+                    .collect();
+                entries.sort_by(|a, b| {
+                    artists[&key(a)]
+                        .cmp(&artists[&key(b)])
+                        .then_with(|| by_title(a, b))
+                });
             }
-            Sort::YearOldest => {
-                entries.sort_by(|a, b| last(released(a), released(b), false).then(by_title(a, b)))
-            }
+            Sort::YearNewest => entries
+                .sort_by(|a, b| last(released(a), released(b), true).then_with(|| by_title(a, b))),
+            Sort::YearOldest => entries
+                .sort_by(|a, b| last(released(a), released(b), false).then_with(|| by_title(a, b))),
             Sort::RatingHighest => entries.sort_by(|a, b| {
                 let rating = |e: &Entry| e.rating;
-                last(rating(a), rating(b), true).then(by_title(a, b))
+                last(rating(a), rating(b), true).then_with(|| by_title(a, b))
             }),
         }
     }
@@ -578,32 +592,34 @@ pub fn group_series<'a>(sorted: &[&'a Entry]) -> Vec<Row<'a>> {
             .filter(|_| entry.can_have_series())
             .map(|s| (entry.media, Series::display_name(&s.name).to_lowercase()))
     };
+    // Each entry's key once, and the parts of every series in one pass.
+    let keys: Vec<Option<(MediaType, String)>> = sorted.iter().map(|e| key_of(e)).collect();
+    let mut series: HashMap<&(MediaType, String), Vec<&'a Entry>> = HashMap::new();
+    for (&entry, key) in sorted.iter().zip(&keys) {
+        if let Some(key) = key {
+            series.entry(key).or_default().push(entry);
+        }
+    }
     let mut rows = Vec::new();
-    let mut done: Vec<(MediaType, String)> = Vec::new();
-    for &entry in sorted {
-        let Some(key) = key_of(entry) else {
+    for (&entry, key) in sorted.iter().zip(&keys) {
+        let Some(key) = key else {
             rows.push(Row::Entry(entry));
             continue;
         };
-        let parts: Vec<&Entry> = sorted
-            .iter()
-            .copied()
-            .filter(|e| key_of(e).as_ref() == Some(&key))
-            .collect();
-        if parts.len() < 2 {
-            rows.push(Row::Entry(entry));
-            continue;
+        match series.get(key).map(Vec::len) {
+            // A later part of a series already folded.
+            None => {}
+            Some(parts) if parts < 2 => rows.push(Row::Entry(entry)),
+            Some(_) => {
+                let parts = series.remove(key).expect("found");
+                rows.push(Row::Series(SeriesGroup {
+                    name: entry.series.as_ref().expect("keyed").name.clone(),
+                    media: entry.media,
+                    lead: entry,
+                    parts: in_series_order(parts),
+                }));
+            }
         }
-        if done.contains(&key) {
-            continue;
-        }
-        done.push(key);
-        rows.push(Row::Series(SeriesGroup {
-            name: entry.series.as_ref().expect("keyed").name.clone(),
-            media: entry.media,
-            lead: entry,
-            parts: in_series_order(parts),
-        }));
     }
     rows
 }

@@ -1740,6 +1740,24 @@ const LICENSES: [(&str, &str); 12] = [
     ("Libri", "MIT"),
 ];
 
+/// The handle of a logo file, made once a file: `Handle::from_bytes`
+/// gives every handle an id of its own, and one made anew in each view
+/// had the picture decoded and uploaded again at every rebuild.
+fn logo_handle(bytes: &'static [u8]) -> iced::widget::image::Handle {
+    use iced::widget::image::Handle;
+    static HANDLES: std::sync::Mutex<Vec<(usize, Handle)>> = std::sync::Mutex::new(Vec::new());
+    let mut handles = HANDLES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let file = bytes.as_ptr() as usize;
+    if let Some((_, handle)) = handles.iter().find(|(known, _)| *known == file) {
+        return handle.clone();
+    }
+    let handle = Handle::from_bytes(bytes);
+    handles.push((file, handle.clone()));
+    handle
+}
+
 /// A service's logo at the height its terms allow: TMDB's 13 px, Deezer's
 /// 22 px, the white wordmark on the dark themes.
 fn source_logo<'a>(logo: Logo, tokens: &Tokens) -> Element<'a, AppMessage> {
@@ -1764,10 +1782,7 @@ fn source_logo<'a>(logo: Logo, tokens: &Tokens) -> Element<'a, AppMessage> {
             22.0,
         ),
     };
-    image(image::Handle::from_bytes(bytes))
-        .width(width)
-        .height(height)
-        .into()
+    image(logo_handle(bytes)).width(width).height(height).into()
 }
 
 /// About: the icon, the name, the version and build, the licenses row and

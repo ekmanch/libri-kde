@@ -72,23 +72,19 @@ impl Artist<'_> {
 /// artist's entries keep their order.
 pub fn artists<'a>(entries: &[&'a Entry], sort: Sort) -> Vec<Artist<'a>> {
     let mut artists: Vec<Artist<'a>> = Vec::new();
+    // Where each artist is, by the name as it is compared.
+    let mut places: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for &entry in entries.iter().filter(|e| e.media == MediaType::Music) {
         let name = artist_of(entry);
-        let index = match artists
-            .iter()
-            .position(|a| a.name.eq_ignore_ascii_case(name))
-        {
-            Some(index) => index,
-            None => {
-                artists.push(Artist {
-                    name,
-                    lead: entry,
-                    albums: Vec::new(),
-                    songs: Vec::new(),
-                });
-                artists.len() - 1
-            }
-        };
+        let index = *places.entry(name.to_ascii_lowercase()).or_insert_with(|| {
+            artists.push(Artist {
+                name,
+                lead: entry,
+                albums: Vec::new(),
+                songs: Vec::new(),
+            });
+            artists.len() - 1
+        });
         let artist = &mut artists[index];
         if is_song(entry) {
             artist.songs.push(entry);
@@ -97,12 +93,12 @@ pub fn artists<'a>(entries: &[&'a Entry], sort: Sort) -> Vec<Artist<'a>> {
         }
     }
     match sort {
-        Sort::TitleAz | Sort::ArtistAz => artists.sort_by_key(|a| artist_key(a.name)),
+        Sort::TitleAz | Sort::ArtistAz => artists.sort_by_cached_key(|a| artist_key(a.name)),
         Sort::MostAlbums => {
-            artists.sort_by_key(|a| (Reverse(a.albums.len()), artist_key(a.name)));
+            artists.sort_by_cached_key(|a| (Reverse(a.albums.len()), artist_key(a.name)));
         }
         Sort::MostSongs => {
-            artists.sort_by_key(|a| (Reverse(a.songs.len()), artist_key(a.name)));
+            artists.sort_by_cached_key(|a| (Reverse(a.songs.len()), artist_key(a.name)));
         }
         _ => {}
     }

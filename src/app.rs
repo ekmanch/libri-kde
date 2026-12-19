@@ -198,6 +198,8 @@ pub struct App {
     /// Where the busy ring of a search in progress is in its turn, 0 to
     /// 1 (`ui::ring`).
     pub ring_phase: f32,
+    /// When the last `Tick` came, which the phases advance by.
+    pub ticked: Option<Instant>,
     /// Plasma's animation speed, read from `kdeglobals` at the start;
     /// instant in the tests and `App::new`.
     pub speed: animation::Speed,
@@ -851,6 +853,7 @@ impl App {
             settings_page: screens::settings::State::default(),
             splash_phase: 0.0,
             ring_phase: 0.0,
+            ticked: None,
             speed: animation::Speed::INSTANT,
             scale: 1.0,
             window: WINDOW_SIZE,
@@ -2575,9 +2578,16 @@ impl App {
         let plan_closes = plans::closes_drawer(&message);
         let plan_page = (self.screen == Screen::Plans).then(|| self.plans.page.clone());
         // A frame of a slide changes nothing the lookups or the kept
-        // pictures go by, and a list that only scrolls leaves the lists
-        // beside it as they were.
-        let frame = matches!(message, Message::Frame(_));
+        // pictures go by, nor does a tick of a clock (the spinner's, the
+        // save's debounce, the daily check's count), and a list that only
+        // scrolls leaves the lists beside it as they were.
+        let frame = matches!(
+            message,
+            Message::Frame(_)
+                | Message::Tick
+                | Message::Sync(SyncMessage::Tick)
+                | Message::Discover(discover::Message::Tick)
+        );
         let scrolls = matches!(
             message,
             Message::Library(
@@ -3064,9 +3074,18 @@ impl App {
             // One sweep of the splash's bar takes 1.4 s; the setup's ring
             // turns twice in that time.
             // The busy ring of a search in progress turns once in 0.8 s.
+            // By the time since the last tick, so the turn is even
+            // whatever the timer's beat; a first tick, or one after a
+            // pause, counts as one beat.
             Message::Tick => {
-                self.splash_phase = (self.splash_phase + 0.016 / 1.4) % 1.0;
-                self.ring_phase = (self.ring_phase + 0.016 / 0.8) % 1.0;
+                let beat = match self.ticked {
+                    Some(last) => (self.now.saturating_duration_since(last)).as_secs_f32(),
+                    None => 0.016,
+                };
+                let beat = if beat > 0.1 { 0.016 } else { beat };
+                self.ticked = Some(self.now);
+                self.splash_phase = (self.splash_phase + beat / 1.4) % 1.0;
+                self.ring_phase = (self.ring_phase + beat / 0.8) % 1.0;
             }
             // The slide is timed in `update_at`; the frame only redraws.
             Message::Frame(_) => {}

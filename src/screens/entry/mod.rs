@@ -2759,7 +2759,7 @@ fn handle(app: &mut App, message: Message) -> Task<AppMessage> {
 /// then the work it asked for as tasks. Saving an entry filled from a pick
 /// forgets its cover record, so the next look resolves through the source.
 fn form_update(app: &mut App, message: Message) -> Task<AppMessage> {
-    let library = app.repo.library().clone();
+    let library = app.repo.library();
     let platform = app.settings.platform.clone();
     let platforms = app
         .artwork
@@ -2777,7 +2777,7 @@ fn form_update(app: &mut App, message: Message) -> Task<AppMessage> {
         _ => None,
     };
     let ctx = Context {
-        library: &library,
+        library,
         today: app.today,
         platform: platform.as_deref(),
         service: &service,
