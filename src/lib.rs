@@ -35,6 +35,8 @@ pub mod storage;
 pub mod sync;
 pub mod tags;
 pub mod theme;
+#[cfg(test)]
+mod timings;
 #[cfg(debug_assertions)]
 pub mod tour;
 pub mod ui;

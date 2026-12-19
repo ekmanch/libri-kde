@@ -487,8 +487,28 @@ Artist photos from Apple Music, kept in the library repo (owner's decisions of 2
 - [x] Tags may hold an "&" between two letters or digits (#r&b, #drum&bass; owner's rule change of 2026-11-22, in `ekmanch/library` as "Allow & in tags"): `normalize_tag` keeps it, with no space or hyphen beside it, none at the ends and never two; the similar-tag check reads it as "and" and as nothing; a lookup's genre with one is that tag or the tags either side; the picker's search and the long groups' names follow. Nothing else checks a tag's letters (the codec, the filters, the search and its suggestions, Copy). Done 2026-11-22 (DESIGN.md "New tags")
 - [x] `settings.json` keeps the keys this build does not know, at the top level, inside its objects and in the list items, where they were (the desktop dropped them; found 2026-12-05). A conflict on the file never asks: GitHub's copy with this computer's queued changes on top. `last_opened` and `just_released` are read, merged per item and written as the phone does; every key name is in `shared::names`.
 
+### Speed and resources
+
+From the review of 2026-12-19 (DESIGN.md "Speed and resources"); the timings are `src/timings.rs`.
+
+- [x] Files written on a thread of their own, in order, the cache's without a flush to disk; the queue written out before a save is sent and before the app closes (`storage::write_later`, `settle`). Done 2026-12-19
+- [x] The sync check encodes and hashes nothing when the library did not change (`LibraryRepository::canonical_sha`). Done 2026-12-19
+- [x] The filtered and sorted lists kept by the library's revision and what they are made from (`screens::library::Listings`), sort keys made once, series folded in one pass, artists grouped through a map, `Library::entry` through an index. Done 2026-12-19
+- [x] A tick of a clock refreshes neither the lookups nor the kept pictures; the spinner turns by the time passed; a key in the Add or Edit dialog copies no library; the Settings logos keep their image handles. Done 2026-12-19
+- [x] An artist's disc draws from a copy of the photo at the disc's size in pixels (`covers::picture::disc`); the file stays whole for the viewer. Done 2026-12-19
+- [ ] Lay the lists out only where they show: at rest every row of a list is built and laid out (2 to 3 ms a message on the owner's library, 25 to 30 ms the first time a list is shown), which is what a message costs now. Music's grid is windowed during a tab slide already (`Sectioned::window`); the rest needs `reveal`, the rails and `covers_on_screen` to go by rows not built. With it, the text-cut cache of `ui::measure::one_line`, which is emptied whole at 4,096 answers (three a row, so about 1,365 rows; the library has 1,398 entries)
+- [ ] Fewer tokio threads: iced starts tokio with a worker per core (16 here) for what are timers and channels; two would do (`TOKIO_WORKER_THREADS` set in `app::run` before the runtime starts, or an executor of the app's own)
+- [ ] Fewer image codecs: iced's `image` feature compiles every codec of the `image` crate (EXR and TIFF are in the binary, the AVIF encoder is built and not linked). `image-without-codecs` with JPEG, PNG, WebP and GIF would shorten a full build; decide first what an uploaded cover may be
+- [ ] Fit your cover sends a message for every pointer move over the picture, dragging or not (`screens::entry::pick`, `on_move`). Attaching it only while dragging needs the point of the press, which iced's `mouse_area` does not give
+- [ ] The artist photos' to-do list is worked out again every five seconds (on the next message) though nobody is left, and four times a view of Settings' Artist photos row (`covers::backfill::todo`, `App::photos_row`; `Covers::get` looks through every file)
+- [ ] The daily check encodes all of `discover.json` after every follow it asks (the write itself is now made once while it waits), and Deezer's list of an artist's releases is kept for the session without a limit (`lookup::deezer`)
+- [ ] Home's covers are not kept decoded, so coming back to Home decodes them again with empty tiles meanwhile (`screens::kept` keeps the library's lists only); a cover not decoded yet could draw its tint
+- [ ] The details pane shapes its texts again at every view, a slide's frames included (`ui::measure::text_width`, `line_count` and `clamp` remember nothing; only `one_line` does)
+- [ ] `apple_artists.json` (1.3 MB) is read at the start, though only Pick a cover and the photos' work need it
+
 ### Build
 
+- [x] A release build stripped of its symbols (46 MB to 34 MB, as quick as before), and a `dist` profile for a build to keep: the whole program optimized as one unit (28 MB, three and a half minutes). Done 2026-12-19
 - [x] `target/` grew to 128 GB and filled the disk, so nothing compiled (found 2026-12-13): cargo keeps every old compiler's artifacts. The dependencies build without debug info (12 GB to 7 GB for a build with clippy and the tests), and a pacman hook on this computer empties `target/` when `rust` is upgraded (DESIGN.md "The build folder").
 
 ## Later

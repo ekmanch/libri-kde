@@ -1,0 +1,223 @@
+//! Timings, not checks: how long the app takes over a scroll, a tick, a
+//! keystroke, an edit and a sync check on a real library, to compare a
+//! change's before and after. The library file `LIBRI_LIBRARY` names is
+//! only read; the files an edit writes go to a folder of their own under
+//! `LIBRI_TIMINGS_DIR` (the temp dir without it, where a tmpfs makes the
+//! flush to disk free), removed at the end.
+//!
+//! ```fish
+//! LIBRI_LIBRARY=~/.local/share/libri/library.json LIBRI_TIMINGS_DIR=~/.cache cargo test --release --lib timings -- --ignored --nocapture
+//! ```
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use crate::app::{App, Message};
+use crate::connection::{Connection, Target};
+use crate::github;
+use crate::model::{Library, MediaType, codec};
+use crate::repo::{LibraryRepository, LocalLibraryRepository, Operation};
+use crate::screens::library::{self, MusicTab, Scroll, View};
+use crate::screens::{Screen, entry};
+use crate::sync::{Answer, Base, Engine, Kind};
+
+/// The median and the longest of `runs` calls, in milliseconds.
+fn timed(runs: usize, mut call: impl FnMut(usize)) -> (f64, f64) {
+    let mut times: Vec<Duration> = (0..runs)
+        .map(|run| {
+            let start = Instant::now();
+            call(run);
+            start.elapsed()
+        })
+        .collect();
+    times.sort();
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    (ms(times[times.len() / 2]), ms(times[times.len() - 1]))
+}
+
+fn report(what: &str, (median, longest): (f64, f64)) {
+    println!("{what:<44} {median:>8.3} ms   (longest {longest:>8.3})");
+}
+
+fn lib(message: library::Message) -> Message {
+    Message::Library(message)
+}
+
+fn app_with(library: &Library) -> App {
+    let mut app = App::new(Screen::Library);
+    app.repo.replace(library.clone());
+    app.artwork.library_changed();
+    app
+}
+
+/// A scroll step, the view and the view with its layout for the list
+/// `show` leaves on screen.
+fn list(name: &str, library: &Library, show: &[library::Message]) {
+    let mut app = app_with(library);
+    for message in show {
+        let _ = app.update(lib(message.clone()));
+    }
+    let scroll = |run: usize| {
+        lib(library::Message::Scrolled(Scroll {
+            offset: 40.0 * run as f32,
+            viewport: 800.0,
+            content: 40_000.0,
+        }))
+    };
+    println!("{name}");
+    report(
+        "  update, a scroll step",
+        timed(60, |run| drop(app.update(scroll(run)))),
+    );
+    report(
+        "  update, a spinner tick",
+        timed(60, |_| drop(app.update(Message::Tick))),
+    );
+    report("  view", timed(30, |_| drop(app.view())));
+    // As the app does after a message: the interface built again from
+    // the new view over the state the widgets kept, which lays it out.
+    use iced::advanced::renderer::Headless;
+    use iced_test::runtime::user_interface::{Cache, UserInterface};
+    let mut renderer =
+        iced_test::futures::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            crate::theme::font::REGULAR,
+            iced::Pixels(14.0),
+            Some("tiny-skia"),
+        ))
+        .expect("a renderer");
+    let mut cache = Some(Cache::default());
+    let mut build = |app: &App| {
+        let ui = UserInterface::build(
+            app.view(),
+            crate::app::WINDOW_SIZE,
+            cache.take().expect("the cache"),
+            &mut renderer,
+        );
+        cache = Some(ui.into_cache());
+    };
+    let start = Instant::now();
+    build(&app);
+    let first = start.elapsed().as_secs_f64() * 1000.0;
+    report("  view and layout, the first time", (first, first));
+    report("  view and layout, again", timed(30, |_| build(&app)));
+}
+
+fn target() -> Target {
+    Target {
+        repository: "ekmanch/libri-scratch".into(),
+        file: "library.json".into(),
+        branch: "main".into(),
+    }
+}
+
+#[test]
+#[ignore = "times the app on a library file; run with --ignored --nocapture"]
+fn timings() {
+    let Ok(path) = std::env::var("LIBRI_LIBRARY") else {
+        println!("LIBRI_LIBRARY is not set, skipped");
+        return;
+    };
+    let text = std::fs::read_to_string(&path).expect("the library file");
+    let library = codec::decode(&text).expect("a library");
+    println!("{} entries, {} bytes", library.entries.len(), text.len());
+
+    let show = |media| library::Message::ShowType(Some(media));
+    list("Movies, grid", &library, &[show(MediaType::Movies)]);
+    list(
+        "Movies, list",
+        &library,
+        &[
+            show(MediaType::Movies),
+            library::Message::SetView(View::List),
+        ],
+    );
+    list(
+        "Music, artists",
+        &library,
+        &[
+            show(MediaType::Music),
+            library::Message::MusicTab(MusicTab::Artists),
+        ],
+    );
+    list(
+        "Music, albums",
+        &library,
+        &[
+            show(MediaType::Music),
+            library::Message::MusicTab(MusicTab::Albums),
+        ],
+    );
+    list(
+        "Home",
+        &library,
+        &[
+            library::Message::ShowType(None),
+            library::Message::SetView(View::List),
+        ],
+    );
+
+    // A keystroke in Edit's title field.
+    let first = library.entries.first().expect("an entry").id.clone();
+    let mut app = app_with(&library);
+    let _ = app.update(Message::Entry(entry::Message::Edit(first.clone())));
+    println!("Edit dialog");
+    report(
+        "  update, a key in the title field",
+        timed(60, |run| {
+            drop(app.update(Message::Entry(entry::Message::Title(format!(
+                "Title {run}"
+            )))))
+        }),
+    );
+
+    // An edit with the files it writes, and a sync check that finds
+    // nothing changed.
+    let root = std::env::var_os("LIBRI_TIMINGS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = root.join(format!("libri-timings-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("the timings folder");
+    // The files are written as in the app, on their own thread.
+    crate::storage::tests::IN_BACKGROUND.store(true, std::sync::atomic::Ordering::Relaxed);
+    let repo = LocalLibraryRepository::open(dir.join("library.json"), &text).expect("a copy");
+    let mut app = App::new(Screen::Library);
+    let sha = github::blob_sha(codec::encode(repo.library()).as_bytes());
+    app.repo = Box::new(repo);
+    let mut engine = Engine::open(Some(&dir), target());
+    engine.set_base(Base {
+        target: target().key(),
+        etag: Some(format!("\"{sha}\"")),
+        remote_sha: sha.clone(),
+        canonical_sha: sha,
+        commit_sha: None,
+        last_synced: None,
+        last_checked: None,
+    });
+    app.engine = Some(engine);
+    app.connection = Some(Connection::new(target()));
+    println!("With the files in {}", dir.display());
+    report(
+        "  a sync check, nothing changed",
+        timed(20, |_| {
+            let engine = app.engine.as_mut().expect("the engine");
+            let _ = engine.begin(Kind::Sync);
+            let sha = app.repo.canonical_sha();
+            let _ = engine.answer_as(Answer::Raw(Ok(None)), app.repo.library(), &sha);
+        }),
+    );
+    report(
+        "  an edit (a rating)",
+        timed(20, |run| {
+            app.apply(Operation::SetRating {
+                id: first.clone(),
+                rating: Some(1 + (run % 9) as u8),
+            })
+        }),
+    );
+    let start = Instant::now();
+    crate::storage::settle();
+    let settled = start.elapsed().as_secs_f64() * 1000.0;
+    report("  the files still to write after them", (settled, settled));
+    crate::storage::tests::IN_BACKGROUND.store(false, std::sync::atomic::Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(&dir);
+}

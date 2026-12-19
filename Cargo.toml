@@ -46,6 +46,21 @@ iced_test = "0.14.0"
 [patch.crates-io]
 iced_wgpu = { path = "vendor/iced_wgpu" }
 
+# A release build is linked without its symbols, which were a quarter of
+# the file (46 MB with them, 34 MB without). Nothing more: it is built
+# many times a day and has to stay quick.
+[profile.release]
+strip = true
+
+# The build to keep and install, made now and then: the whole program
+# optimized as one unit, which a release build does not wait for
+# (`cargo build --profile dist`, to `target/dist/libri`; 28 MB).
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = true
+
 # A debug build (`cargo run`) with its dependencies optimized: iced, wgpu
 # and the text shaping are where a frame's time goes, and unoptimized they
 # drew a slide at a fraction of the display's rate (docs/DESIGN.md "Frame
