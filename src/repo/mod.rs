@@ -30,8 +30,17 @@ pub trait LibraryRepository {
     fn delete(&mut self) -> std::io::Result<()>;
 
     /// Puts `library` in place of the one held, whole: GitHub's copy
-    /// taken by the sync, or the library a new file was created from.
+    /// taken by the sync, the library a new file was created from, or
+    /// the one held with a change already applied to it.
     fn replace(&mut self, library: Library);
+
+    /// The git blob sha of the library in the canonical form, which the
+    /// sync compares with its base. The local file remembers it until
+    /// the library changes, so a check that finds nothing new encodes
+    /// nothing.
+    fn canonical_sha(&self) -> String {
+        crate::github::blob_sha(crate::model::codec::encode(self.library()).as_bytes())
+    }
 }
 
 /// Every change to the library. Each is small and named, with a readable

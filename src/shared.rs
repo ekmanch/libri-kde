@@ -1319,9 +1319,7 @@ impl Store {
         let Some(path) = &self.path else {
             return;
         };
-        if let Err(error) = storage::write_atomically(path, &encode(&self.settings)) {
-            eprintln!("libri: {} could not be written: {error}", path.display());
-        }
+        storage::write_later(path, encode(&self.settings));
     }
 
     /// The connection changed: nothing of the old repository's is kept

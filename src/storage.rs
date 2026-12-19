@@ -108,6 +108,13 @@ fn xdg_base(var: Option<OsString>, home: Option<OsString>, under_home: &[&str]) 
 /// flushed to disk, and then replaces `path` in one rename. The parent
 /// folders are created as needed.
 pub fn write_atomically(path: &Path, text: &str) -> io::Result<()> {
+    write_file(path, text, true)
+}
+
+/// `write_atomically`, flushed to disk before the rename only with
+/// `flush`: a file that can be fetched again is not worth the wait, and
+/// a crash at worst leaves the one from before.
+fn write_file(path: &Path, text: &str, flush: bool) -> io::Result<()> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -117,13 +124,129 @@ pub fn write_atomically(path: &Path, text: &str) -> io::Result<()> {
     let written = (|| {
         let mut file = fs::File::create(&temp)?;
         file.write_all(text.as_bytes())?;
-        file.sync_all()?;
+        if flush {
+            file.sync_all()?;
+        }
         fs::rename(&temp, path)
     })();
     if written.is_err() {
         let _ = fs::remove_file(&temp);
     }
     written
+}
+
+/// Whether `path` is under the cache home: what can be fetched again.
+fn is_cache(path: &Path) -> bool {
+    cache_dir().is_some_and(|cache| path.starts_with(cache))
+}
+
+/// The files waiting to be written, in the order they were first asked
+/// for. A file asked for again while it waits keeps its place and takes
+/// the newer text: every write is the whole file, so only the last one
+/// counts.
+#[derive(Default)]
+struct Queue {
+    order: std::collections::VecDeque<PathBuf>,
+    texts: std::collections::HashMap<PathBuf, String>,
+    /// The file being written right now.
+    writing: Option<PathBuf>,
+}
+
+/// Writes files on a thread of its own, in order, so the window never
+/// waits for the disk (`write_later`).
+#[derive(Default)]
+struct Writer {
+    queue: std::sync::Mutex<Queue>,
+    changed: std::sync::Condvar,
+    started: std::sync::Once,
+}
+
+impl Writer {
+    fn queue(&self) -> std::sync::MutexGuard<'_, Queue> {
+        self.queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn write(&'static self, path: &Path, text: String) {
+        self.started.call_once(|| {
+            let started = std::thread::Builder::new()
+                .name("libri:files".into())
+                .spawn(move || self.run());
+            if let Err(error) = started {
+                eprintln!("libri: the thread that writes the files did not start: {error}");
+            }
+        });
+        let mut queue = self.queue();
+        if queue.texts.insert(path.to_owned(), text).is_none() {
+            queue.order.push_back(path.to_owned());
+        }
+        drop(queue);
+        self.changed.notify_all();
+    }
+
+    fn run(&self) {
+        let mut queue = self.queue();
+        loop {
+            let Some(path) = queue.order.pop_front() else {
+                queue = (self.changed.wait(queue)).unwrap_or_else(|poisoned| poisoned.into_inner());
+                continue;
+            };
+            let text = queue.texts.remove(&path).unwrap_or_default();
+            queue.writing = Some(path.clone());
+            drop(queue);
+            if let Err(error) = write_file(&path, &text, !is_cache(&path)) {
+                eprintln!("libri: could not write {}: {error}", path.display());
+            }
+            queue = self.queue();
+            queue.writing = None;
+            self.changed.notify_all();
+        }
+    }
+
+    /// Waits until `path` (every file with `None`) is neither waiting
+    /// nor being written.
+    fn settle(&self, path: Option<&Path>) {
+        let busy = |queue: &Queue| match path {
+            Some(path) => queue.texts.contains_key(path) || queue.writing.as_deref() == Some(path),
+            None => !queue.order.is_empty() || queue.writing.is_some(),
+        };
+        let mut queue = self.queue();
+        while busy(&queue) {
+            queue = (self.changed.wait(queue)).unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+}
+
+fn writer() -> &'static Writer {
+    static WRITER: std::sync::OnceLock<Writer> = std::sync::OnceLock::new();
+    WRITER.get_or_init(Writer::default)
+}
+
+/// Writes `text` to `path` as `write_atomically` does, but on a thread
+/// of its own and in the order asked, so the caller (the window's thread
+/// for most files) never waits for the disk. A file under the cache home
+/// is not flushed to disk before its rename. A failure is logged. A read
+/// or a removal through this module waits for the file's write first,
+/// and `settle` for all of them. The tests write at once.
+pub fn write_later(path: &Path, text: String) {
+    #[cfg(test)]
+    let at_once = !tests::IN_BACKGROUND.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(test))]
+    let at_once = false;
+    if at_once {
+        if let Err(error) = write_file(path, &text, !is_cache(path)) {
+            eprintln!("libri: could not write {}: {error}", path.display());
+        }
+        return;
+    }
+    writer().write(path, text);
+}
+
+/// Waits until every file handed to `write_later` is written: before a
+/// save is sent to GitHub, and before the app closes.
+pub fn settle() {
+    writer().settle(None);
 }
 
 /// `library.json.tmp` next to `library.json`.
@@ -136,6 +259,7 @@ fn temp_path(path: &Path) -> PathBuf {
 /// The text of `path`, or `None` when there is no such file. Any other
 /// trouble (no permission, not valid UTF-8) is an error.
 pub fn read_if_exists(path: &Path) -> io::Result<Option<String>> {
+    writer().settle(Some(path));
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -145,6 +269,7 @@ pub fn read_if_exists(path: &Path) -> io::Result<Option<String>> {
 
 /// Removes `path` if it is there; a file already gone is no error.
 pub fn remove_if_exists(path: &Path) -> io::Result<()> {
+    writer().settle(Some(path));
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -195,8 +320,31 @@ impl Drop for TempDir {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Set by the timings alone, which measure the app as it runs: the
+    /// tests' writes are otherwise done at once.
+    pub(crate) static IN_BACKGROUND: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    #[test]
+    fn files_written_later_are_there_once_settled_the_last_text_of_each() {
+        let dir = TempDir::new("later");
+        let writer: &'static Writer = Box::leak(Box::default());
+        let (one, two) = (dir.path("one.json"), dir.path("two.json"));
+        for n in 0..50 {
+            writer.write(&one, format!("one {n}\n"));
+            writer.write(&two, format!("two {n}\n"));
+        }
+        writer.settle(Some(&one));
+        assert_eq!(fs::read_to_string(&one).unwrap(), "one 49\n");
+        writer.settle(None);
+        assert_eq!(fs::read_to_string(&two).unwrap(), "two 49\n");
+        assert!(!dir.path("one.json.tmp").exists());
+        // With nothing waiting it returns at once.
+        writer.settle(None);
+    }
 
     #[test]
     fn the_folders_follow_the_xdg_variables_and_fall_back_to_home() {

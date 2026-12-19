@@ -396,13 +396,8 @@ impl PreferencesFile {
         if self.saved.as_ref() == Some(&now) {
             return;
         }
-        match storage::write_atomically(path, &now.to_json()) {
-            Ok(()) => self.saved = Some(now),
-            Err(error) => {
-                let message = format!("could not write {}: {error}", path.display());
-                eprintln!("libri: {message}");
-            }
-        }
+        storage::write_later(path, now.to_json());
+        self.saved = Some(now);
     }
 }
 

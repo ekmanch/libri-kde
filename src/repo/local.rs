@@ -19,6 +19,12 @@ pub struct LocalLibraryRepository {
     /// nothing. `None` while the file does not hold the library in memory
     /// (a write failed), so the next change writes it whole.
     written: Option<String>,
+    /// Whether `written` is the canonical form of the library in memory
+    /// (it was encoded here, not read from a file someone else wrote).
+    canonical: bool,
+    /// The blob sha of the canonical form, once asked for; forgotten
+    /// with every change.
+    sha: std::cell::OnceCell<String>,
 }
 
 /// Why the library at a path could not be opened.
@@ -59,6 +65,8 @@ impl LocalLibraryRepository {
                         path,
                         library,
                         written: Some(text),
+                        canonical: false,
+                        sha: std::cell::OnceCell::new(),
                     });
                 }
                 Err(error) => {
@@ -74,13 +82,17 @@ impl LocalLibraryRepository {
             }
         }
         let library = codec::decode(seed).map_err(OpenError::Seed)?;
-        let mut repo = LocalLibraryRepository {
+        // The first write is waited for: a folder that cannot be written
+        // is told at once.
+        let text = codec::encode(&library);
+        storage::write_atomically(&path, &text)?;
+        Ok(LocalLibraryRepository {
             path,
             library,
-            written: None,
-        };
-        repo.write()?;
-        Ok(repo)
+            written: Some(text),
+            canonical: true,
+            sha: std::cell::OnceCell::new(),
+        })
     }
 
     /// Where the library is kept.
@@ -89,14 +101,18 @@ impl LocalLibraryRepository {
     }
 
     /// Writes the library in memory, unless the file already holds it.
-    fn write(&mut self) -> io::Result<()> {
+    /// The write is done on the files' own thread, after the ones asked
+    /// for before it (`storage::write_later`), where a failure is logged;
+    /// the next change writes the file whole again.
+    fn write(&mut self) {
+        self.sha = std::cell::OnceCell::new();
         let text = codec::encode(&self.library);
+        self.canonical = true;
         if self.written.as_deref() == Some(text.as_str()) {
-            return Ok(());
+            return;
         }
-        storage::write_atomically(&self.path, &text)?;
+        storage::write_later(&self.path, text.clone());
         self.written = Some(text);
-        Ok(())
     }
 }
 
@@ -112,27 +128,29 @@ impl LibraryRepository for LocalLibraryRepository {
         let mut next = self.library.clone();
         operation.apply_to(&mut next)?;
         self.library = next;
-        if let Err(error) = self.write() {
-            let message = format!("could not write {}: {error}", self.path.display());
-            eprintln!("libri: {message}");
-            self.written = None;
-        }
+        self.write();
         Ok(&self.library)
     }
 
     fn delete(&mut self) -> io::Result<()> {
         self.library = Library::default();
         self.written = None;
+        self.canonical = false;
+        self.sha = std::cell::OnceCell::new();
         storage::remove_if_exists(&self.path)
     }
 
     fn replace(&mut self, library: Library) {
         self.library = library;
-        if let Err(error) = self.write() {
-            let message = format!("could not write {}: {error}", self.path.display());
-            eprintln!("libri: {message}");
-            self.written = None;
-        }
+        self.write();
+    }
+
+    fn canonical_sha(&self) -> String {
+        let sha = self.sha.get_or_init(|| match &self.written {
+            Some(text) if self.canonical => crate::github::blob_sha(text.as_bytes()),
+            _ => crate::github::blob_sha(codec::encode(&self.library).as_bytes()),
+        });
+        sha.clone()
     }
 }
 
@@ -147,6 +165,34 @@ mod tests {
 
     fn open(dir: &TempDir) -> LocalLibraryRepository {
         LocalLibraryRepository::open(dir.path("library.json"), fixtures::LIBRARY_JSON).unwrap()
+    }
+
+    #[test]
+    fn the_sha_follows_every_change() {
+        let sha = |repo: &LocalLibraryRepository| {
+            crate::github::blob_sha(codec::encode(repo.library()).as_bytes())
+        };
+        let dir = TempDir::new("local");
+        let mut repo = open(&dir);
+        let first = repo.canonical_sha();
+        assert_eq!(first, sha(&repo));
+        assert_eq!(repo.canonical_sha(), first);
+        repo.apply(Operation::SetStatus {
+            id: MUMMY.into(),
+            status: EntryStatus::Want,
+        })
+        .unwrap();
+        assert_ne!(repo.canonical_sha(), first);
+        assert_eq!(repo.canonical_sha(), sha(&repo));
+        repo.replace(codec::decode(fixtures::LIBRARY_JSON).unwrap());
+        assert_eq!(repo.canonical_sha(), first);
+        // A file written by hand, not in the canonical form: the sha is
+        // the canonical form's all the same.
+        let loose = fixtures::LIBRARY_JSON.replacen("{", "{ ", 1);
+        fs::write(dir.path("library.json"), &loose).unwrap();
+        let repo = open(&dir);
+        assert_eq!(repo.canonical_sha(), first);
+        assert_ne!(first, crate::github::blob_sha(loose.as_bytes()));
     }
 
     #[test]

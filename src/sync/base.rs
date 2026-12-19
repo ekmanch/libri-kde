@@ -104,10 +104,7 @@ impl BaseFile {
             "{}\n",
             serde_json::to_string_pretty(&base.to_json()).expect("json serializes")
         );
-        if let Err(error) = storage::write_atomically(path, &text) {
-            let message = format!("could not write {}: {error}", path.display());
-            eprintln!("libri: {message}");
-        }
+        storage::write_later(path, text);
     }
 
     pub fn delete(&self) {

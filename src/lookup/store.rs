@@ -30,9 +30,13 @@ impl JsonFile {
         serde_json::from_str(&text).ok()
     }
 
+    /// Written on the files' own thread (`storage::write_later`), where
+    /// a failure is logged; a read of the file waits for it.
     pub fn write(&self, value: &Value) -> std::io::Result<()> {
-        let text = serde_json::to_string_pretty(value).unwrap_or_default();
-        storage::write_atomically(&self.0, &format!("{text}\n"))
+        let mut text = serde_json::to_string_pretty(value).unwrap_or_default();
+        text.push('\n');
+        storage::write_later(&self.0, text);
+        Ok(())
     }
 
     pub fn delete(&self) {

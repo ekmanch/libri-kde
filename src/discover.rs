@@ -752,7 +752,7 @@ impl State {
         let file = cache.map(|dir| dir.join("discover.json"));
         let record: Record = file
             .as_ref()
-            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|path| storage::read_if_exists(path).ok().flatten())
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
             .and_then(|json| Record::from_json(&json))
             .unwrap_or_default();
@@ -956,9 +956,7 @@ fn write_record(record: &Record, file: Option<&Path>) {
     };
     let mut text = serde_json::to_string_pretty(&record.to_json()).expect("record encode");
     text.push('\n');
-    if let Err(error) = storage::write_atomically(path, &text) {
-        eprintln!("libri: {} could not be written: {error}", path.display());
-    }
+    storage::write_later(path, text);
 }
 
 /// Runs what is due against `service` for `library`, following `settings`,

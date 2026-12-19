@@ -101,6 +101,9 @@ const TYPED_ON: std::time::Duration = std::time::Duration::from_millis(300);
 /// the library and `pending.json` are on disk before a save is sent, and
 /// the next start settles a save cut off on its way (`sync::Engine`).
 pub(crate) fn quit() -> Task<Message> {
+    // The files still waiting are written first (`storage::write_later`):
+    // a few milliseconds at most.
+    storage::settle();
     Task::future(async {
         discover::cancel();
         lookup::apple_artists::cancel();
@@ -929,6 +932,9 @@ impl App {
 
     pub fn apply(&mut self, operation: Operation) {
         let summary = operation.summary(self.repo.library());
+        // With a repository the change is tried on a copy first, which
+        // then is the library: it is not applied a second time.
+        let mut changed = None;
         if let Some(engine) = &mut self.engine {
             let mut probe = self.repo.library().clone();
             if let Err(error) = operation.clone().apply_to(&mut probe) {
@@ -939,6 +945,7 @@ impl App {
                 return;
             }
             engine.queue(operation.clone(), summary.clone());
+            changed = Some(probe);
         }
         // What is in a plan before the change, to see what it adds to one.
         let waiting = !self.shared.settings.just_released().is_empty();
@@ -959,8 +966,13 @@ impl App {
         {
             self.resplit.insert(entry.id.clone());
         }
-        if let Err(error) = self.repo.apply(operation) {
-            eprintln!("libri: change not applied ({summary}): {error}");
+        match changed {
+            Some(library) => self.repo.replace(library),
+            None => {
+                if let Err(error) = self.repo.apply(operation) {
+                    eprintln!("libri: change not applied ({summary}): {error}");
+                }
+            }
         }
         if let Some(split) = split {
             self.apply(split);
@@ -1537,6 +1549,10 @@ impl App {
             }
             return listing;
         };
+        // What a save sends is on disk first, with the queue it is from.
+        if matches!(request, Request::Put { .. } | Request::Commit { .. }) {
+            storage::settle();
+        }
         let (client, target) = (client.clone(), engine.target().clone());
         let generation = self.engine_generation;
         let covers_dir = self.covers_dir();
@@ -3223,7 +3239,8 @@ impl App {
                 let changes_before = engine.pending().changes();
                 let files_before = changes_before.len();
                 let covers_before = changes_before.iter().any(is_cover);
-                let outcome = engine.answer(*answer, self.repo.library());
+                let sha = self.repo.canonical_sha();
+                let outcome = engine.answer_as(*answer, self.repo.library(), &sha);
                 let files_landed = engine.pending().files().len() < files_before;
                 let round_over = !engine.running();
                 self.refresh_sync_state();

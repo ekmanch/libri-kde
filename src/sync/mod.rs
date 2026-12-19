@@ -240,6 +240,9 @@ pub struct Engine {
     queued: Option<Kind>,
     /// A fixed "now" for the tests.
     clock: Option<Timestamp>,
+    /// The blob sha of this computer's library while an answer told with
+    /// it is taken (`answer_as`).
+    local_sha: Option<String>,
 }
 
 impl Engine {
@@ -267,6 +270,7 @@ impl Engine {
             push: true,
             queued: None,
             clock: None,
+            local_sha: None,
         }
     }
 
@@ -417,6 +421,26 @@ impl Engine {
     /// Takes the answer to the request out, with this computer's library
     /// as it is now, and says what comes next.
     pub fn answer(&mut self, answer: Answer, library: &Library) -> Outcome {
+        self.local_sha = None;
+        self.answered(answer, library)
+    }
+
+    /// `answer`, told the blob sha of `library` in the canonical form
+    /// (`LibraryRepository::canonical_sha`), so a check that finds nothing
+    /// changed encodes nothing.
+    pub fn answer_as(&mut self, answer: Answer, library: &Library, sha: &str) -> Outcome {
+        self.local_sha = Some(sha.to_owned());
+        let outcome = self.answered(answer, library);
+        self.local_sha = None;
+        outcome
+    }
+
+    /// The blob sha of this computer's library: as told, else worked out.
+    fn sha_of_local(&self, library: &Library) -> String {
+        self.local_sha.clone().unwrap_or_else(|| sha_of(library))
+    }
+
+    fn answered(&mut self, answer: Answer, library: &Library) -> Outcome {
         let Some(step) = self.step.take() else {
             return Outcome::default();
         };
@@ -584,7 +608,7 @@ impl Engine {
         };
         let now = self.now();
         let remote_changed = raw.as_ref().is_some_and(|r| r.blob_sha != base.remote_sha);
-        let local_changed = sha_of(library) != base.canonical_sha;
+        let local_changed = self.sha_of_local(library) != base.canonical_sha;
         if !remote_changed {
             if let Some(raw) = &raw {
                 base.etag = raw.etag.clone();
@@ -700,8 +724,7 @@ impl Engine {
         let Some(base) = self.base.clone() else {
             return self.finish(Phase::Idle);
         };
-        let bytes = codec::encode(library).into_bytes();
-        let sha = blob_sha(&bytes);
+        let sha = self.sha_of_local(library);
         let ids = self.pending.ids();
         let files = self.pending.file_ids();
         let unchanged = sha == base.canonical_sha;
@@ -739,9 +762,10 @@ impl Engine {
             library: !unchanged,
             keep_mine: false,
         });
+        let bytes = || codec::encode(library).into_bytes();
         if changes.is_empty() {
             return Outcome::request(Request::Put {
-                bytes,
+                bytes: bytes(),
                 message,
                 sha: Some(base.remote_sha),
             });
@@ -750,7 +774,7 @@ impl Engine {
         // made from the tree as it is, so sending it again changes
         // nothing once it has landed.
         Outcome::request(Request::Commit {
-            library: (!unchanged).then_some(bytes),
+            library: (!unchanged).then(bytes),
             message,
             sha: Some(base.remote_sha),
             files: changes,
