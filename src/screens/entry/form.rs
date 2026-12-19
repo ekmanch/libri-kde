@@ -853,7 +853,7 @@ fn back_to_results<'a>(query: &str, tokens: &Tokens) -> Element<'a, AppMessage> 
 /// The ring of a search in progress: a gray track with a quarter arc in
 /// the accent going round.
 fn busy_ring<'a>(app: &App, size: f32, tokens: &Tokens) -> Element<'a, AppMessage> {
-    ui::ring(size, tokens.line, tokens.progress, app.ring_phase)
+    ui::ring(size, tokens.line, tokens.accent, app.ring_phase)
 }
 
 /// Why the extended search could not be asked, when it could not.

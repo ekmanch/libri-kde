@@ -90,7 +90,7 @@ Items in section 11 ("Open") are not decided yet; decide them in the phase the T
     Picking a named theme is an explicit override and ignores Plasma. Plasma's light or dark preference is read from the desktop portal (`org.freedesktop.appearance` `color-scheme`), including changes while Libri runs (through iced, section 10, "System theme"). With no portal answer, System means Graphite.
   - **Background style:** two-tone (the default) or flat, a separate setting that applies to every theme.
   - **Sidebar tags:** pinned or most used.
-  - **Accent color** (reworked 2026-12-10, Figcraft "Accent picker"): three rows, Soft, Pastel and Vivid, of seven colors each (Mauve, Rose, Peach, Beige, Green, Teal, Blue; the Vivid row calls the first four Violet, Pink, Amber and Gold), then a divider and Mono on its own. One pick: a row and a color, or Mono; Pastel Mauve by default. The swatches show Light's values on every theme, the name as a tooltip. Section 8 has the values.
+  - **Accent color** (reworked 2026-12-10, Figcraft "Accent picker"): three rows, Soft, Pastel and Vivid, of seven colors each (Mauve, Magenta, Rose, Peach, Green, Cyan, Blue since 2026-12-19, when Beige/Gold and Teal went and Magenta and Cyan came; the Vivid row calls Mauve, Rose and Peach Violet, Pink and Amber), then a divider and Mono on its own. One pick: a row and a color, or Mono; Pastel Mauve by default. The swatches show Light's values on every theme, the name as a tooltip. Section 8 has the values.
 - **Library source:** repository, branch, library file, access token (Replace), Sync now, Disconnect repository.
 - **Plans:** timeline by default, seasonal touches. Kept in `settings.json` beside the library, like Games and Discover, so the phone has them too.
 - **Games:** default platform.
@@ -168,7 +168,7 @@ Flat style uses one shade for chrome and content (Graphite flat: #151515 everywh
 
 - **Surfaces:** content #FFFFFF, field #FFFFFF, text #17181B, secondary text #5B616B; chrome #F4F5F7 when two-tone, #FFFFFF when flat. The grays are one step lighter than before: line #E1E4E8, raised #EEF0F2, selection #ECEEF0, hover #F4F5F7.
 - **Type colors** are bright and only ever a dot, a bar or a mark (table below). Text that names a type is in the normal text color: the page heading ("Movies"), the type above a title ("Movie"), a group's heading; the group keeps its colored bar and the sidebar its dots (`Tokens::type_text` for the text, `type_color` for the fills).
-- **The accent** (2026-12-10) is one color at one strength on every accent element, in Light as on the dark themes: main buttons, picked chips, the picked rating, the rail's current label, ticked boxes, switches that are on, picked dots, progress bars and focus outlines, with `accent/on` for the text and icons on it. No paler tint of it anywhere; the tints of 2026-11-18 to 2026-11-29 (22 %, 18 %, 45 %, the bars' `mixWhite(…, 0.45)`) are gone. Progress bars have their own token, `accent/progress` (`Tokens::progress`), the accent for now.
+- **The accent** (2026-12-10) is one color at one strength on every accent element, in Light as on the dark themes: main buttons, picked chips, the picked rating, the rail's current label, ticked boxes, switches that are on, picked dots, progress bars and focus outlines, with `accent/on` for the text and icons on it. No paler tint of it anywhere; the tints of 2026-11-18 to 2026-11-29 (22 %, 18 %, 45 %, the bars' `mixWhite(…, 0.45)`) are gone. A plan's thin progress bars (the sidebar, Home's card, the plan's header, All plans) have their own token, `accent/progress` (`Tokens::progress`), since 2026-12-19 the pick's bar color, stronger than the fill so a thin bar reads from a distance; every other bar (a series' progress, the splash, the Discover check, the artist photos) and the busy ring draw the accent.
 - **Links and icons** that take the accent on the dark themes ("See all", "Clear all", "Another", a lone check mark) are dark gray #2F343B (`ink`). The "#" marks in the sidebar are #9AA0A8 (`mark`).
 - **What is picked among its like** (the selected sidebar row, every row of it; the Following window's kind; an active filter chip) is filled with the accent on Light (`Tokens::selected`), its label, count and marks in `accent/on` (`Tokens::on_selected`), the count at 72 %. The open plan's bar in the sidebar is drawn in that text color there, since a bar in the accent would not show on the row. Other selections (segmented controls, selected rows, the view switch, the Settings gear) stay gray. Inside a seasonal plan the season's color is the accent, with the dark text on it.
 - **Ticked check boxes** are the accent with the `accent/on` check, edge and all.
@@ -198,22 +198,24 @@ The other states of the Connected row (conflict, not found, offline and so on) k
 | Catppuccin, dark | #F9E2AF | #89B4FA | #A6E3A1 | #FAB387 | #F5C2E7 | #CBA6F7 |
 | Light (fills only) | #FFC400 | #0A84FF | #34C759 | #FF5A4F | #F74F9E | #AF52DE |
 
-**Accent** (2026-12-10): chosen in Settings, a row and a color, or Mono. Light draws the row as picked. The dark themes have two strengths: a Soft or a Pastel pick draws the dark Pastel, a Vivid pick the dark Vivid. The table is `Accent::shade` in `theme`, the one place a pick and a theme become `accent`, `accent/on` and `accent/progress`; the phone has the same values.
+**Accent** (2026-12-10; the colors settled 2026-12-19 in Figcraft `libri-desktop.figcraft`, "Accent palette (dark)" and "(light)", which is the source of truth): chosen in Settings, a row and a color, or Mono. Each pick has a fill (`accent`: buttons, selection, the nav pill, every other accent element) and a stronger bar (`accent/progress`: a plan's thin progress bars only). Light draws the row as picked. The dark themes have no Soft: a Soft or a Pastel pick draws the dark Pastel, a Vivid pick the dark Vivid, whose bar is its fill. The table is `Accent::shade` in `theme`, the one place a pick and a theme become `accent`, `accent/on` and `accent/progress`. These values are the desktop's own; the phone keeps its table.
+
+Each cell is the fill, then the bar.
 
 | Color | Light Soft | Light Pastel | Light Vivid | Dark Pastel | Dark Vivid |
 |---|---|---|---|---|---|
-| Mauve / Violet | #ECE3FC | #DBCAF9 | #9970F7 | #CBA6F7 | #AE8DF9 |
-| Rose / Pink | #FBE3EC | #F7CADB | #E85E8D | #F2A7C3 | #ED7FA4 |
-| Peach / Amber | #FCE7DA | #F9D1B9 | #F49829 | #FBC19D | #F6AD55 |
-| Beige / Gold | #FAF0D5 | #F6E2B0 | #EBAE33 | #F9E2AF | #EFBF5D |
-| Green | #DBF5E2 | #BCECC8 | #48B264 | #A6E3A1 | #6DC284 |
-| Teal | #DBF3F1 | #BCE8E4 | #30AEA6 | #94E2D5 | #5BBFB8 |
-| Blue | #DCE8FC | #BED4F9 | #4C88F7 | #89B4FA | #71A0F9 |
-| Mono | #C6C6C6 | | | #8E8E8E | |
+| Mauve / Violet | #ECE3FC, #C5ACF8 | #DBCAF9, #BA9DF8 | #B698F8, #A27DF8 | #CBA6F7, #B895F8 | #AE8DF9, #AE8DF9 |
+| Magenta | #FCE3F9, #F5A9EF | #F8CAF4, #F498ED | #E99EE3, #E581DD | #F1A7EB, #ED99E6 | #E47CDB, #E47CDB |
+| Rose / Pink | #FBE3EC, #F2A6C1 | #F7CADB, #F094B4 | #EF8EAF, #EA6D97 | #F2A7C3, #F09AB9 | #ED7FA4, #ED7FA4 |
+| Peach / Amber | #FCE7DA, #F7BE89 | #F9D1B9, #F7BE89 | #F7B97B, #F5A13D | #FBC19D, #F9BA85 | #F6AD55, #F6AD55 |
+| Green | #DBF5E2, #95D9A7 | #BCECC8, #95D9A7 | #75D28C, #50C26E | #A6E3A1, #93D897 | #4CC970, #4CC970 |
+| Cyan | #D8F3F8, #89D7E5 | #B8E8F0, #89D7E5 | #64CFE2, #39C1D9 | #89DCEB, #66D5E8 | #22C7E3, #22C7E3 |
+| Blue | #DDEBFA, #92BEF0 | #C1D9F5, #92BEF0 | #7CB2EF, #589DEB | #8CBEF8, #72B0F6 | #3F93F3, #3F93F3 |
+| Mono | #DCDCDC, #8A8A8A | | | #D9D9D9, #E6E6E6 | |
 
-`accent/on`: #1F2328 on Light's Soft, Pastel and Mono, #FFFFFF on Light's Vivid, #131416 on the dark themes. White on Light's Vivid reaches 2.0 (Gold) to 3.5 (Violet), under AA; the design's call.
+`accent/on`: #1F2328 on every Light fill, Vivid included (white on Light's Vivid, under AA, went 2026-12-19), #131416 on the dark themes. Links stay neutral on Light.
 
-The pick is saved in `preferences.json` as `accent`: "pastel:mauve", "vivid:peach" (the row and the column, so Vivid Amber is the Vivid row's peach), "mono"; the file's `version` is 2. A version 1 file holds the old picker's group and name ("vivid:Peach", "catppuccin:Sky"), read as the Pastel of the same color: Mauve and Violet to Mauve; Pink, Hot pink, Red, Rosewater and Flamingo to Rose; Peach to Peach; Amber and Beige to Beige; Green; Blue, Sky and Lavender to Blue; anything else to Mauve. Catppuccin Mocha no longer changes the accent.
+The pick is saved in `preferences.json` as `accent`: "pastel:mauve", "vivid:peach" (the row and the column, so Vivid Amber is the Vivid row's peach), "mono"; the file's `version` is 2. A version 1 file holds the old picker's group and name ("vivid:Peach", "catppuccin:Sky"), read as the Pastel of the same color: Mauve and Violet to Mauve; Pink, Hot pink, Red, Rosewater and Flamingo to Rose; Peach to Peach; Green; Blue, Sky and Lavender to Blue; anything else to Mauve. A color the picker no longer has, in a file of either version (Amber, Beige, Yellow, Gold, Teal; "soft:teal", "vivid:beige"), is Pastel Mauve. Catppuccin Mocha no longer changes the accent.
 
 **Seasonal accents:** Halloween orange and Christmas green, only inside a themed plan.
 

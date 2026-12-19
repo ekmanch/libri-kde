@@ -167,7 +167,8 @@ impl Preferences {
 
     /// The accent the file holds: the pick itself since version 2, and
     /// before it the old picker's color, moved to its Pastel. A value
-    /// that is neither becomes Pastel Mauve.
+    /// that is neither, or that names a color the picker no longer has
+    /// ("soft:teal", "vivid:beige"), becomes Pastel Mauve.
     pub fn accent(&self) -> Accent {
         (self.version >= VERSION)
             .then_some(&self.accent)
@@ -415,7 +416,7 @@ mod tests {
         let mut app = App::new(Screen::Library);
         app.settings.theme = ThemeChoice::Fixed(Theme::Mocha);
         app.settings.flat = true;
-        app.settings.accent = Accent::Color(Strength::Soft, Hue::Teal);
+        app.settings.accent = Accent::Color(Strength::Soft, Hue::Cyan);
         app.library.sidebar_tags = SidebarTags::MostUsed;
         app.library.pins = vec!["horror".into(), "classic".into()];
         app.library.type_boxes = true;
@@ -446,7 +447,7 @@ mod tests {
             },
         );
         let preferences = Preferences::of(&app);
-        assert_eq!(preferences.accent, "soft:teal");
+        assert_eq!(preferences.accent, "soft:cyan");
         assert_eq!(preferences.version, 2);
         assert_eq!(preferences.theme, "mocha");
         let text = preferences.to_json();
@@ -502,6 +503,17 @@ mod tests {
         );
         assert_eq!(accent(r#"{"version": 2, "accent": "mono"}"#), Accent::Mono);
         assert_eq!(accent(r#"{"version": 2, "accent": "x"}"#), Accent::DEFAULT);
+        // A color the picker no longer has (Beige, Gold, Teal): Pastel Mauve.
+        for gone in [
+            "soft:beige",
+            "pastel:beige",
+            "vivid:beige",
+            "soft:teal",
+            "vivid:teal",
+        ] {
+            let text = format!(r#"{{"version": 2, "accent": "{gone}"}}"#);
+            assert_eq!(accent(&text), Accent::DEFAULT, "{gone}");
+        }
         // Read and written again, the file holds the new value.
         let mut app = App::new(Screen::Library);
         Preferences::from_json(r#"{"version": 1, "accent": "catppuccin:Red"}"#)

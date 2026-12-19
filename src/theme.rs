@@ -94,38 +94,38 @@ impl Strength {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Hue {
     Mauve,
+    Magenta,
     Rose,
     Peach,
-    Beige,
     Green,
-    Teal,
+    Cyan,
     Blue,
 }
 
 impl Hue {
     pub const ALL: [Hue; 7] = [
         Hue::Mauve,
+        Hue::Magenta,
         Hue::Rose,
         Hue::Peach,
-        Hue::Beige,
         Hue::Green,
-        Hue::Teal,
+        Hue::Cyan,
         Hue::Blue,
     ];
 
-    /// The name in a row: the Vivid row has its own for the first four.
+    /// The name in a row: the Vivid row has its own for Mauve, Rose and
+    /// Peach.
     pub fn label(self, strength: Strength) -> &'static str {
         match (self, strength == Strength::Vivid) {
             (Hue::Mauve, false) => "Mauve",
             (Hue::Mauve, true) => "Violet",
+            (Hue::Magenta, _) => "Magenta",
             (Hue::Rose, false) => "Rose",
             (Hue::Rose, true) => "Pink",
             (Hue::Peach, false) => "Peach",
             (Hue::Peach, true) => "Amber",
-            (Hue::Beige, false) => "Beige",
-            (Hue::Beige, true) => "Gold",
             (Hue::Green, _) => "Green",
-            (Hue::Teal, _) => "Teal",
+            (Hue::Cyan, _) => "Cyan",
             (Hue::Blue, _) => "Blue",
         }
     }
@@ -133,11 +133,11 @@ impl Hue {
     fn key(self) -> &'static str {
         match self {
             Hue::Mauve => "mauve",
+            Hue::Magenta => "magenta",
             Hue::Rose => "rose",
             Hue::Peach => "peach",
-            Hue::Beige => "beige",
             Hue::Green => "green",
-            Hue::Teal => "teal",
+            Hue::Cyan => "cyan",
             Hue::Blue => "blue",
         }
     }
@@ -161,16 +161,17 @@ impl Default for Accent {
 /// What a theme draws for an accent.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shade {
-    /// `accent`: every accent fill and outline.
+    /// `accent`: every accent fill and outline (the design's `fill`).
     pub accent: Color,
     /// `accent/on`: text and icons on the accent.
     pub on: Color,
-    /// `accent/progress`: progress bars.
+    /// `accent/progress`: the thin progress bars of a plan (the design's
+    /// `bar`), stronger than the fill so they read from a distance.
     pub progress: Color,
 }
 
-/// Text and icons on an accent that takes dark text: Light's Soft, Pastel
-/// and Mono, and every pick on the dark themes.
+/// Text and icons on an accent, dark on every pick: Light's, Vivid
+/// included, and the dark themes'.
 const ON_LIGHT: Color = hex(0x1F2328);
 const ON_DARK: Color = hex(0x131416);
 
@@ -179,53 +180,71 @@ impl Accent {
     /// place.
     pub const DEFAULT: Accent = Accent::Color(Strength::Pastel, Hue::Mauve);
 
-    /// The accent table, the same as the phone's: Light's Soft, Pastel
-    /// and Vivid, then the dark themes' Pastel and Vivid, per color.
-    const fn table(hue: Hue) -> [u32; 5] {
+    /// The accent table of the design file (`libri-desktop.figcraft`,
+    /// "Accent palette (dark)" and "(light)", settled 2026-12-19; the
+    /// desktop's own, not the phone's): per color the fills and then the
+    /// bars, each as Light's Soft, Pastel and Vivid, then the dark themes'
+    /// Pastel and Vivid.
+    const fn table(hue: Hue) -> ([u32; 5], [u32; 5]) {
         match hue {
-            Hue::Mauve => [0xECE3FC, 0xDBCAF9, 0x9970F7, 0xCBA6F7, 0xAE8DF9],
-            Hue::Rose => [0xFBE3EC, 0xF7CADB, 0xE85E8D, 0xF2A7C3, 0xED7FA4],
-            Hue::Peach => [0xFCE7DA, 0xF9D1B9, 0xF49829, 0xFBC19D, 0xF6AD55],
-            Hue::Beige => [0xFAF0D5, 0xF6E2B0, 0xEBAE33, 0xF9E2AF, 0xEFBF5D],
-            Hue::Green => [0xDBF5E2, 0xBCECC8, 0x48B264, 0xA6E3A1, 0x6DC284],
-            Hue::Teal => [0xDBF3F1, 0xBCE8E4, 0x30AEA6, 0x94E2D5, 0x5BBFB8],
-            Hue::Blue => [0xDCE8FC, 0xBED4F9, 0x4C88F7, 0x89B4FA, 0x71A0F9],
+            Hue::Mauve => (
+                [0xECE3FC, 0xDBCAF9, 0xB698F8, 0xCBA6F7, 0xAE8DF9],
+                [0xC5ACF8, 0xBA9DF8, 0xA27DF8, 0xB895F8, 0xAE8DF9],
+            ),
+            Hue::Magenta => (
+                [0xFCE3F9, 0xF8CAF4, 0xE99EE3, 0xF1A7EB, 0xE47CDB],
+                [0xF5A9EF, 0xF498ED, 0xE581DD, 0xED99E6, 0xE47CDB],
+            ),
+            Hue::Rose => (
+                [0xFBE3EC, 0xF7CADB, 0xEF8EAF, 0xF2A7C3, 0xED7FA4],
+                [0xF2A6C1, 0xF094B4, 0xEA6D97, 0xF09AB9, 0xED7FA4],
+            ),
+            Hue::Peach => (
+                [0xFCE7DA, 0xF9D1B9, 0xF7B97B, 0xFBC19D, 0xF6AD55],
+                [0xF7BE89, 0xF7BE89, 0xF5A13D, 0xF9BA85, 0xF6AD55],
+            ),
+            Hue::Green => (
+                [0xDBF5E2, 0xBCECC8, 0x75D28C, 0xA6E3A1, 0x4CC970],
+                [0x95D9A7, 0x95D9A7, 0x50C26E, 0x93D897, 0x4CC970],
+            ),
+            Hue::Cyan => (
+                [0xD8F3F8, 0xB8E8F0, 0x64CFE2, 0x89DCEB, 0x22C7E3],
+                [0x89D7E5, 0x89D7E5, 0x39C1D9, 0x66D5E8, 0x22C7E3],
+            ),
+            Hue::Blue => (
+                [0xDDEBFA, 0xC1D9F5, 0x7CB2EF, 0x8CBEF8, 0x3F93F3],
+                [0x92BEF0, 0x92BEF0, 0x589DEB, 0x72B0F6, 0x3F93F3],
+            ),
         }
     }
 
-    /// Mono on Light and on the dark themes.
-    const MONO: [u32; 2] = [0xC6C6C6, 0x8E8E8E];
+    /// Mono's fill and bar on Light, then on the dark themes.
+    const MONO: [(u32, u32); 2] = [(0xDCDCDC, 0x8A8A8A), (0xD9D9D9, 0xE6E6E6)];
 
     /// The one place a pick and a theme become colors: `accent`,
     /// `accent/on` and `accent/progress`. Light draws the row as picked;
-    /// the dark themes have two strengths, so Soft and Pastel both draw
-    /// the dark Pastel and Vivid the dark Vivid.
+    /// the dark themes have no Soft, so Soft and Pastel both draw the
+    /// dark Pastel and Vivid the dark Vivid, whose bar is its fill. The
+    /// text on the accent is dark on every pick.
     pub fn shade(self, light: bool) -> Shade {
-        let (accent, on) = match (self, light) {
-            (Accent::Mono, true) => (Accent::MONO[0], ON_LIGHT),
-            (Accent::Mono, false) => (Accent::MONO[1], ON_DARK),
-            (Accent::Color(strength, hue), true) => {
-                let row = Accent::table(hue);
-                match strength {
-                    Strength::Soft => (row[0], ON_LIGHT),
-                    Strength::Pastel => (row[1], ON_LIGHT),
-                    Strength::Vivid => (row[2], Color::WHITE),
-                }
-            }
-            (Accent::Color(strength, hue), false) => {
-                let row = Accent::table(hue);
-                match strength {
-                    Strength::Soft | Strength::Pastel => (row[3], ON_DARK),
-                    Strength::Vivid => (row[4], ON_DARK),
-                }
+        let (accent, progress) = match self {
+            Accent::Mono => Accent::MONO[if light { 0 } else { 1 }],
+            Accent::Color(strength, hue) => {
+                let (fills, bars) = Accent::table(hue);
+                let column = match (light, strength) {
+                    (true, Strength::Soft) => 0,
+                    (true, Strength::Pastel) => 1,
+                    (true, Strength::Vivid) => 2,
+                    (false, Strength::Soft | Strength::Pastel) => 3,
+                    (false, Strength::Vivid) => 4,
+                };
+                (fills[column], bars[column])
             }
         };
-        let accent = hex(accent);
         Shade {
-            accent,
-            on,
-            // Progress bars may get a stronger shade later: this line.
-            progress: accent,
+            accent: hex(accent),
+            on: if light { ON_LIGHT } else { ON_DARK },
+            progress: hex(progress),
         }
     }
 
@@ -265,15 +284,17 @@ impl Accent {
 
     /// The accent for a value saved before 2026-12-10 ("vivid:Peach",
     /// "catppuccin:Sky"): the Pastel of the same color, whichever group
-    /// it was in, and Pastel Mauve for a name Libri does not know.
+    /// it was in, and Pastel Mauve for a name Libri does not know or a
+    /// color the picker no longer has (Beige, Gold and Teal, gone
+    /// 2026-12-19, so "soft:teal" too).
     pub fn from_old_key(key: &str) -> Accent {
         let name = key.rsplit(':').next().unwrap_or(key).to_lowercase();
         let hue = match name.as_str() {
             "pink" | "hot pink" | "red" | "rose" | "rosewater" | "flamingo" => Hue::Rose,
             "peach" | "orange" => Hue::Peach,
-            "yellow" | "amber" | "beige" | "gold" => Hue::Beige,
+            "magenta" => Hue::Magenta,
             "green" => Hue::Green,
-            "teal" => Hue::Teal,
+            "cyan" => Hue::Cyan,
             "blue" | "sky" | "sapphire" | "lavender" => Hue::Blue,
             _ => Hue::Mauve,
         };
@@ -414,8 +435,10 @@ pub struct Tokens {
     pub accent: Color,
     /// `accent/on`: text and icons on the accent.
     pub on_accent: Color,
-    /// `accent/progress`: progress bars and the busy ring. The accent
-    /// for now (`Accent::shade`).
+    /// `accent/progress`: the thin progress bars of a plan alone (the
+    /// sidebar, Home's card, the plan's header, All plans), a stronger
+    /// shade than the accent (`Accent::shade`). Every other bar and the
+    /// busy ring draw `accent`.
     pub progress: Color,
     /// Links and icons that stand out from the text ("See all", "Clear
     /// all", a lone check mark): the accent on the dark themes, a dark gray
@@ -925,9 +948,8 @@ mod tests {
     /// a type, used for labels and headings in SemiBold or larger, reach
     /// 3, on the content and the chrome of every theme, two-tone and flat,
     /// and the text on a main button, on a picked chip and on a selected
-    /// sidebar row, and the check in a ticked box, reach 4.5 — but for
-    /// white on Light's Vivid, which the design sets and which reaches
-    /// 1.9 to 3.5 (large and SemiBold text only).
+    /// sidebar row, and the check in a ticked box, reach 4.5, Light's
+    /// Vivid included since its text is dark too (2026-12-19).
     /// Light's own type colors and accents are fills, never text, so they
     /// are not checked. Glass is see-through, so its surfaces are checked
     /// over a mid gray, about what a blurred wallpaper averages; over white
@@ -937,60 +959,103 @@ mod tests {
         contrast_table();
     }
 
-    /// Every pick and theme draws what the table says: Light the row as
+    /// Every pick and theme draws what the design file says ("Accent
+    /// palette (dark)" and "(light)"), fill and bar: Light the row as
     /// picked, the dark themes Pastel for Soft and Pastel and Vivid for
-    /// Vivid; Mono one value each. White text on Light's Vivid alone.
+    /// Vivid, whose bar is its fill; Mono one pair each. Dark text on
+    /// every fill, Light's Vivid too.
     #[test]
     fn a_pick_and_a_theme_resolve_through_the_table() {
+        // Per color the fills, then the bars: Light's Soft, Pastel and
+        // Vivid, the dark themes' Pastel and Vivid.
         let table = [
             (
                 Hue::Mauve,
-                [0xECE3FC, 0xDBCAF9, 0x9970F7, 0xCBA6F7, 0xAE8DF9],
+                [0xECE3FC, 0xDBCAF9, 0xB698F8, 0xCBA6F7, 0xAE8DF9],
+                [0xC5ACF8, 0xBA9DF8, 0xA27DF8, 0xB895F8, 0xAE8DF9],
+            ),
+            (
+                Hue::Magenta,
+                [0xFCE3F9, 0xF8CAF4, 0xE99EE3, 0xF1A7EB, 0xE47CDB],
+                [0xF5A9EF, 0xF498ED, 0xE581DD, 0xED99E6, 0xE47CDB],
             ),
             (
                 Hue::Rose,
-                [0xFBE3EC, 0xF7CADB, 0xE85E8D, 0xF2A7C3, 0xED7FA4],
+                [0xFBE3EC, 0xF7CADB, 0xEF8EAF, 0xF2A7C3, 0xED7FA4],
+                [0xF2A6C1, 0xF094B4, 0xEA6D97, 0xF09AB9, 0xED7FA4],
             ),
             (
                 Hue::Peach,
-                [0xFCE7DA, 0xF9D1B9, 0xF49829, 0xFBC19D, 0xF6AD55],
-            ),
-            (
-                Hue::Beige,
-                [0xFAF0D5, 0xF6E2B0, 0xEBAE33, 0xF9E2AF, 0xEFBF5D],
+                [0xFCE7DA, 0xF9D1B9, 0xF7B97B, 0xFBC19D, 0xF6AD55],
+                [0xF7BE89, 0xF7BE89, 0xF5A13D, 0xF9BA85, 0xF6AD55],
             ),
             (
                 Hue::Green,
-                [0xDBF5E2, 0xBCECC8, 0x48B264, 0xA6E3A1, 0x6DC284],
+                [0xDBF5E2, 0xBCECC8, 0x75D28C, 0xA6E3A1, 0x4CC970],
+                [0x95D9A7, 0x95D9A7, 0x50C26E, 0x93D897, 0x4CC970],
             ),
             (
-                Hue::Teal,
-                [0xDBF3F1, 0xBCE8E4, 0x30AEA6, 0x94E2D5, 0x5BBFB8],
+                Hue::Cyan,
+                [0xD8F3F8, 0xB8E8F0, 0x64CFE2, 0x89DCEB, 0x22C7E3],
+                [0x89D7E5, 0x89D7E5, 0x39C1D9, 0x66D5E8, 0x22C7E3],
             ),
             (
                 Hue::Blue,
-                [0xDCE8FC, 0xBED4F9, 0x4C88F7, 0x89B4FA, 0x71A0F9],
+                [0xDDEBFA, 0xC1D9F5, 0x7CB2EF, 0x8CBEF8, 0x3F93F3],
+                [0x92BEF0, 0x92BEF0, 0x589DEB, 0x72B0F6, 0x3F93F3],
             ),
         ];
-        assert_eq!(table.map(|(hue, _)| hue), Hue::ALL);
-        for (hue, [soft, pastel, vivid, dark_pastel, dark_vivid]) in table {
-            let shade = |strength, light| Accent::Color(strength, hue).shade(light);
-            let dark_text = (hex(0x1F2328), hex(0x131416));
-            for (strength, on_light, on_dark, on) in [
-                (Strength::Soft, soft, dark_pastel, dark_text.0),
-                (Strength::Pastel, pastel, dark_pastel, dark_text.0),
-                (Strength::Vivid, vivid, dark_vivid, Color::WHITE),
+        assert_eq!(table.map(|(hue, ..)| hue), Hue::ALL);
+        let (on_light, on_dark) = (hex(0x1F2328), hex(0x131416));
+        for (hue, fills, bars) in table {
+            for (strength, light, dark) in [
+                (Strength::Soft, 0, 3),
+                (Strength::Pastel, 1, 3),
+                (Strength::Vivid, 2, 4),
             ] {
-                let (light, dark) = (shade(strength, true), shade(strength, false));
-                assert_eq!((light.accent, light.on), (hex(on_light), on), "{hue:?}");
-                assert_eq!((dark.accent, dark.on), (hex(on_dark), dark_text.1));
+                let accent = Accent::Color(strength, hue);
+                assert_eq!(
+                    accent.shade(true),
+                    Shade {
+                        accent: hex(fills[light]),
+                        on: on_light,
+                        progress: hex(bars[light]),
+                    },
+                    "{}",
+                    accent.name()
+                );
+                assert_eq!(
+                    accent.shade(false),
+                    Shade {
+                        accent: hex(fills[dark]),
+                        on: on_dark,
+                        progress: hex(bars[dark]),
+                    },
+                    "{}",
+                    accent.name()
+                );
                 // The swatch is Light's value, whatever the theme.
-                assert_eq!(Accent::Color(strength, hue).swatch(), hex(on_light));
+                assert_eq!(accent.swatch(), hex(fills[light]));
             }
+            // The dark Vivid's bar is its fill.
+            assert_eq!(fills[4], bars[4], "{hue:?}");
         }
-        let mono = (Accent::Mono.shade(true), Accent::Mono.shade(false));
-        assert_eq!((mono.0.accent, mono.0.on), (hex(0xC6C6C6), hex(0x1F2328)));
-        assert_eq!((mono.1.accent, mono.1.on), (hex(0x8E8E8E), hex(0x131416)));
+        assert_eq!(
+            Accent::Mono.shade(true),
+            Shade {
+                accent: hex(0xDCDCDC),
+                on: on_light,
+                progress: hex(0x8A8A8A),
+            }
+        );
+        assert_eq!(
+            Accent::Mono.shade(false),
+            Shade {
+                accent: hex(0xD9D9D9),
+                on: on_dark,
+                progress: hex(0xE6E6E6),
+            }
+        );
         assert_eq!(
             Accent::default(),
             Accent::Color(Strength::Pastel, Hue::Mauve)
@@ -998,8 +1063,8 @@ mod tests {
     }
 
     /// One color at one strength on every accent element: the tokens of
-    /// a theme all hold the pick's shade, and progress bars have a token
-    /// of their own that is the accent for now.
+    /// a theme all hold the pick's shade, and a plan's thin progress bars
+    /// have a token of their own, the pick's bar color.
     #[test]
     fn every_accent_token_is_the_one_color() {
         for accent in every_accent() {
@@ -1008,8 +1073,15 @@ mod tests {
                 let shade = accent.shade(theme.is_light());
                 assert_eq!((t.accent, t.on_accent), (shade.accent, shade.on));
                 assert_eq!(t.progress, shade.progress);
-                assert_eq!(t.progress, t.accent, "{} for now", accent.name());
-                assert_eq!(t.accent.a, 1.0);
+                assert_eq!((t.accent.a, t.progress.a), (1.0, 1.0));
+                // A bar never stands on its own fill but in a dark Vivid.
+                let vivid = matches!(accent, Accent::Color(Strength::Vivid, _));
+                assert_eq!(
+                    t.progress == t.accent,
+                    vivid && !t.light,
+                    "{}",
+                    accent.name()
+                );
                 assert_ne!(t.accent_hover(), t.accent);
             }
         }
@@ -1020,12 +1092,18 @@ mod tests {
     fn an_accent_has_a_name_and_a_key() {
         let name = |strength, hue| Accent::Color(strength, hue).name();
         assert_eq!(name(Strength::Pastel, Hue::Rose), "Pastel Rose");
-        assert_eq!(name(Strength::Soft, Hue::Beige), "Soft Beige");
-        assert_eq!(name(Strength::Vivid, Hue::Mauve), "Vivid Violet");
-        assert_eq!(name(Strength::Vivid, Hue::Rose), "Vivid Pink");
+        assert_eq!(name(Strength::Soft, Hue::Magenta), "Soft Magenta");
+        assert_eq!(
+            Hue::ALL.map(|hue| hue.label(Strength::Pastel)),
+            ["Mauve", "Magenta", "Rose", "Peach", "Green", "Cyan", "Blue"]
+        );
+        assert_eq!(
+            Hue::ALL.map(|hue| hue.label(Strength::Vivid)),
+            [
+                "Violet", "Magenta", "Pink", "Amber", "Green", "Cyan", "Blue"
+            ]
+        );
         assert_eq!(name(Strength::Vivid, Hue::Peach), "Vivid Amber");
-        assert_eq!(name(Strength::Vivid, Hue::Beige), "Vivid Gold");
-        assert_eq!(name(Strength::Vivid, Hue::Teal), "Vivid Teal");
         assert_eq!(Accent::Mono.name(), "Mono");
         assert_eq!(Accent::DEFAULT.key(), "pastel:mauve");
         assert_eq!(Accent::Mono.key(), "mono");
@@ -1036,19 +1114,25 @@ mod tests {
         }
         assert_eq!(Accent::from_key("vivid:Peach"), None);
         assert_eq!(Accent::from_key("neon"), None);
+        // The colors the picker had until 2026-12-19.
+        for gone in ["soft:beige", "pastel:teal", "vivid:beige", "vivid:teal"] {
+            assert_eq!(Accent::from_key(gone), None, "{gone}");
+            assert_eq!(Accent::from_old_key(gone), Accent::DEFAULT, "{gone}");
+        }
     }
 
-    /// A value the old picker saved becomes the Pastel of its color.
+    /// A value the old picker saved becomes the Pastel of its color, and
+    /// Pastel Mauve when the picker no longer has the color.
     #[test]
     fn an_old_accent_moves_to_the_pastel_of_its_color() {
         for (old, hue) in [
             ("vivid:Peach", Hue::Peach),
             ("vivid:Violet", Hue::Mauve),
             ("vivid:Hot pink", Hue::Rose),
-            ("vivid:Amber", Hue::Beige),
+            ("vivid:Amber", Hue::Mauve),
             ("vivid:Green", Hue::Green),
             ("vivid:Blue", Hue::Blue),
-            ("catppuccin:Beige", Hue::Beige),
+            ("catppuccin:Beige", Hue::Mauve),
             ("catppuccin:Rosewater", Hue::Rose),
             ("catppuccin:Flamingo", Hue::Rose),
             ("catppuccin:Pink", Hue::Rose),
@@ -1060,8 +1144,8 @@ mod tests {
             ("catppuccin:Green", Hue::Green),
             // The phone's names, and what nobody knows.
             ("Orange", Hue::Peach),
-            ("Yellow", Hue::Beige),
-            ("Teal", Hue::Teal),
+            ("Yellow", Hue::Mauve),
+            ("Teal", Hue::Mauve),
             ("Sapphire", Hue::Blue),
             ("vivid:Chartreuse", Hue::Mauve),
             ("", Hue::Mauve),
@@ -1130,26 +1214,17 @@ mod tests {
                     }
                     for accent in every_accent() {
                         let ink = Tokens::styled(theme, accent, flat).ink;
-                        // Mono's gray over Glass on a mid-gray wallpaper
-                        // is 2.92: the design's one value for the dark
-                        // themes, a hair under.
-                        let least = if accent == Accent::Mono { 2.9 } else { 3.0 };
                         check(
                             format!("{name} {} ink on {surface}", accent.name()),
                             ink,
                             bg,
-                            least,
+                            3.0,
                         );
                     }
                 }
                 for accent in every_accent() {
                     let t = Tokens::styled(theme, accent, flat);
-                    // White on Light's Vivid is the design's call.
-                    let least = if t.on_accent == Color::WHITE {
-                        1.9
-                    } else {
-                        4.5
-                    };
+                    let least = 4.5;
                     check(
                         format!("{name} text on {} accent", accent.name()),
                         t.on_accent,
@@ -1262,7 +1337,8 @@ mod tests {
         let mauve = hex(0xCBA6F7);
         for theme in [Theme::Graphite, Theme::Charcoal, Theme::Mocha, Theme::Glass] {
             let t = Tokens::new(theme, Accent::DEFAULT);
-            assert_eq!([t.accent, t.ink, t.mark, t.progress], [mauve; 4]);
+            assert_eq!([t.accent, t.ink, t.mark], [mauve; 3]);
+            assert_eq!(t.progress, hex(0xB895F8));
             assert_eq!((t.selected, t.on_selected), (t.selection, t.text));
             assert_eq!(t.on_selected(), t);
             assert_eq!(t.on_accent, hex(0x131416));
@@ -1284,6 +1360,7 @@ mod tests {
     fn light_draws_colors_as_fills_and_text_neutral() {
         let light = Tokens::new(Theme::Light, Accent::DEFAULT);
         assert_eq!(light.accent, hex(0xDBCAF9));
+        assert_eq!(light.progress, hex(0xBA9DF8));
         assert_eq!(light.ink, hex(0x2F343B));
         assert_eq!(light.mark, hex(0x9AA0A8));
         assert_eq!(
@@ -1292,14 +1369,14 @@ mod tests {
         );
         let vivid = Tokens::new(Theme::Light, Accent::Color(Strength::Vivid, Hue::Peach));
         assert_eq!(
-            (vivid.accent, vivid.on_accent),
-            (hex(0xF49829), Color::WHITE)
+            (vivid.accent, vivid.on_accent, vivid.progress),
+            (hex(0xF7B97B), hex(0x1F2328), hex(0xF5A13D))
         );
         assert_eq!(vivid.ink, hex(0x2F343B));
-        // A selected row's label and count are white on it, the count fainter.
+        // A selected row's label and count are dark on it, the count fainter.
         let row = vivid.on_selected();
-        assert_eq!(row.text, Color::WHITE);
-        assert_eq!(row.sub, Color::WHITE.scale_alpha(0.72));
+        assert_eq!(row.text, hex(0x1F2328));
+        assert_eq!(row.sub, hex(0x1F2328).scale_alpha(0.72));
         assert_eq!(light.connected_frame(), None);
         assert_eq!(
             [light.line, light.raised, light.selection, light.hover],
