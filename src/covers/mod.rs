@@ -537,6 +537,14 @@ impl Covers {
         }
     }
 
+    /// Forgets how the photo at `path` came to be: it is another
+    /// device's picture again, as far as this computer knows.
+    pub fn forget_kind(&mut self, path: &str) {
+        if self.kinds.remove(path).is_some() {
+            self.save();
+        }
+    }
+
     /// How the photo at `path` came to be, when this computer made it
     /// and it is still that picture.
     pub fn kind(&self, path: &str) -> Option<PhotoKind> {

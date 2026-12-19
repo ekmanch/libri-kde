@@ -354,6 +354,77 @@ pub fn takes_paste(app: &App) -> bool {
     subject(app).is_some() && state(app).is_some_and(|s| s.fit.is_none() && s.avail.is_none())
 }
 
+/// Whether the picker is alone: neither Fit your cover nor the online
+/// question is over it.
+pub fn is_plain(state: &PickState) -> bool {
+    state.fit.is_none() && state.avail.is_none()
+}
+
+/// The cover a title had when Pick a cover opened beside it. A pick
+/// there is saved at once, so the viewer shows it large; Done keeps it,
+/// and Esc, × or a click outside puts this back (`revert`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Before {
+    /// The entry the picks are saved on: a song's album, else the title.
+    pub id: String,
+    pub cover_from: Option<String>,
+    pub keep_mine: Option<bool>,
+}
+
+impl Before {
+    pub fn of(entry: &Entry) -> Before {
+        Before {
+            id: entry.id.clone(),
+            cover_from: entry.cover_from.clone(),
+            keep_mine: entry.cover_keep_mine,
+        }
+    }
+}
+
+/// Pick a cover is left without Done: the cover or the photo in use when
+/// it opened is put back. One of the owner's files that is gone by now
+/// is not. Nothing with the picker shut, or opened from the form, whose
+/// picks wait for Save anyway.
+pub fn revert(app: &mut App) {
+    match &mut app.dialog {
+        Some(Dialog::Cover(view)) => {
+            let Some(before) = view.before.take() else {
+                return;
+            };
+            let gone = before
+                .cover_from
+                .as_deref()
+                .and_then(covers::repo_path)
+                .is_some_and(|path| app.covers.get(path).is_none());
+            if !gone {
+                set_cover(app, &before.id, before.cover_from, before.keep_mine);
+            }
+        }
+        Some(Dialog::Artist(_)) => super::artist::revert(app),
+        _ => {}
+    }
+}
+
+/// What the picker's own dialogs decide stays (Fit your cover's Use this
+/// cover, the online question's Apply): leaving the picker afterwards
+/// goes back to that, not to what was there before it.
+fn settle(app: &mut App) {
+    match &app.dialog {
+        Some(Dialog::Cover(view)) => {
+            let before = view
+                .before
+                .as_ref()
+                .and_then(|before| app.repo.library().entry(&before.id))
+                .map(Before::of);
+            if let (Some(before), Some(Dialog::Cover(view))) = (before, &mut app.dialog) {
+                view.before = Some(before);
+            }
+        }
+        Some(Dialog::Artist(_)) => super::artist::settle(app),
+        _ => {}
+    }
+}
+
 /// Esc inside the picker: Fit your cover or the online question closes
 /// first. False when neither was open.
 pub fn dismiss_inner(state: &mut PickState) -> bool {
@@ -732,6 +803,7 @@ pub fn update(app: &mut App, message: Message) -> Task<AppMessage> {
                 .map(|a| a.choice);
             if let (Some(choice), Some(subject)) = (choice, subject(app)) {
                 answer_online(app, &subject.id, choice);
+                settle(app);
             }
         }
     }
@@ -829,7 +901,8 @@ fn match_cover_from(app: &App) -> Option<String> {
     }
 }
 
-/// A pick in the open picker: saved at once on an entry of the library,
+/// A pick in the open picker: saved at once on an entry of the library
+/// (and put back when the viewer's picker is left without Done, `revert`),
 /// kept in the form for Save otherwise. Picking one of the owner's files
 /// over a cover the lookup has is remembered, so no online cover is
 /// offered for the title later.
@@ -997,6 +1070,7 @@ fn fitted(app: &mut App, from: &str, upload: &Upload) {
     }
     pick(app, Some(covers::cover_from(&path)));
     if path == from {
+        settle(app);
         return;
     }
     let (label, _) = covers::label_and_extension(covers::name_of(from));
@@ -1013,6 +1087,7 @@ fn fitted(app: &mut App, from: &str, upload: &Upload) {
             None,
         );
     }
+    settle(app);
 }
 
 /// When Pick a cover opens from the viewer on a title that shows one of
@@ -1982,6 +2057,48 @@ mod tests {
         send(&mut app, EntryMessage::SetCover(None));
         assert!(entry(&app, BABY).cover_from.is_none());
         assert!(entry(&app, BABY).cover_keep_mine.is_none());
+    }
+
+    #[test]
+    fn a_pick_stays_with_done_and_is_put_back_when_the_picker_is_left() {
+        use crate::app::KeyPress;
+        let mut app = app();
+        let steelbook = || EntryMessage::SetCover(Some(covers::cover_from(STEELBOOK)));
+        let changing = |app: &App| match &app.dialog {
+            Some(Dialog::Cover(view)) => view.changing,
+            _ => panic!("the viewer is open"),
+        };
+        // A click outside (or ×) closes the viewer: the pick is undone.
+        open_viewer(&mut app, BABY);
+        assert!(super::super::holds_sync(&app), "nothing is sent meanwhile");
+        send(&mut app, steelbook());
+        assert!(entry(&app, BABY).cover_from.is_some(), "shown at once");
+        send(&mut app, EntryMessage::Close);
+        assert!(app.dialog.is_none());
+        assert!(entry(&app, BABY).cover_from.is_none());
+        assert!(!super::super::holds_sync(&app));
+        // Esc closes the picker alone, and undoes the pick too.
+        open_viewer(&mut app, BABY);
+        send(&mut app, steelbook());
+        let _ = app.update(AppMessage::Key(KeyPress::Escape));
+        assert!(!changing(&app));
+        assert!(entry(&app, BABY).cover_from.is_none());
+        // Enter is Done: the pick stays, whatever closes the viewer.
+        send(&mut app, EntryMessage::ChangeCover);
+        send(&mut app, steelbook());
+        let _ = app.update(AppMessage::Key(KeyPress::Enter));
+        assert!(!changing(&app));
+        send(&mut app, EntryMessage::Close);
+        assert!(entry(&app, BABY).cover_from.is_some());
+        // From there, another pick left without Done goes back to it.
+        open_viewer(&mut app, BABY);
+        send(&mut app, EntryMessage::SetCover(None));
+        assert!(entry(&app, BABY).cover_from.is_none());
+        send(&mut app, EntryMessage::Close);
+        assert_eq!(
+            entry(&app, BABY).cover_from,
+            Some(covers::cover_from(STEELBOOK))
+        );
     }
 
     #[test]

@@ -85,6 +85,9 @@ pub struct CoverView {
     pub series: Option<(MediaType, String)>,
     /// Pick a cover is open beside the cover.
     pub changing: bool,
+    /// The cover in use when Pick a cover opened, put back when it is
+    /// left without Done.
+    pub before: Option<pick::Before>,
     /// The other matches for the title, once asked for.
     pub choices: Option<SearchResult>,
     pub loading: bool,
@@ -725,10 +728,12 @@ pub enum Message {
     StepCover(isize),
     /// Change cover…: opens Pick a cover beside the cover.
     ChangeCover,
-    /// Pick a cover's Done: back to the cover alone.
+    /// Pick a cover's Done, or Enter: the pick stays, and the cover is
+    /// alone again.
     DoneChangingCover,
     /// A choice in the viewer: another match's cover, one of the owner's
-    /// files, or `None` for the match's own. Saved at once.
+    /// files, or `None` for the match's own. Saved at once, and put
+    /// back when the picker is left without Done.
     SetCover(Option<String>),
     /// Pick a cover's own doings: Upload, Fit your cover, the online
     /// cover question.
@@ -2644,6 +2649,9 @@ fn handle(app: &mut App, message: Message) -> Task<AppMessage> {
         Message::PickCover(cover_from) => pick::pick(app, cover_from),
         Message::AddToPlan(id) => app.dialog = Some(Dialog::AddToPlan { id }),
         Message::Close => {
+            // × or a click outside, with Pick a cover open: the cover
+            // that was in use is put back.
+            pick::revert(app);
             app.dialog = None;
             app.ask_dropped();
         }
@@ -2695,6 +2703,7 @@ fn handle(app: &mut App, message: Message) -> Task<AppMessage> {
         Message::DoneChangingCover => {
             if let Some(Dialog::Cover(view)) = &mut app.dialog {
                 view.changing = false;
+                view.before = None;
                 view.pick = pick::PickState {
                     checked: view.pick.checked,
                     ..pick::PickState::default()
@@ -3114,10 +3123,12 @@ fn change_cover(app: &mut App) -> Task<AppMessage> {
     };
     let (title, media) = (entry.title.trim().to_owned(), entry.media);
     let creator = entry.creator.clone().filter(|c| !c.trim().is_empty());
+    let before = pick::Before::of(entry);
     let Some(Dialog::Cover(view)) = &mut app.dialog else {
         return Task::none();
     };
     view.changing = true;
+    view.before.get_or_insert(before);
     let asked = view.choices.is_some() || view.loading;
     if !asked && service.is_instant() {
         view.choices = Some(service.cover_choices(&title, media, creator.as_deref()));
@@ -3823,14 +3834,23 @@ pub fn dismiss_top(app: &mut App) -> bool {
             }
             true
         }
+        // Esc in Pick a cover is no Done: what was in use is put back.
         Some(Dialog::Cover(view)) => {
-            if !pick::dismiss_inner(&mut view.pick) && !std::mem::take(&mut view.changing) {
+            if pick::dismiss_inner(&mut view.pick) {
+            } else if view.changing {
+                pick::revert(app);
+                let _ = update(app, Message::DoneChangingCover);
+            } else {
                 app.dialog = None;
             }
             true
         }
         Some(Dialog::Artist(view)) => {
-            if !pick::dismiss_inner(&mut view.pick) && !std::mem::take(&mut view.changing) {
+            if pick::dismiss_inner(&mut view.pick) {
+            } else if view.changing {
+                pick::revert(app);
+                let _ = update(app, Message::Artist(artist::Message::Done));
+            } else {
                 app.dialog = None;
             }
             true
@@ -3896,9 +3916,28 @@ pub fn confirm(app: &mut App) -> Task<AppMessage> {
         Some(Dialog::Delete { .. }) => Message::ConfirmDelete,
         Some(Dialog::AddToPlan { .. }) => Message::Close,
         Some(Dialog::SeasonDropped { .. }) => Message::KeepSeason,
+        // Pick a cover's Done, with none of its own dialogs over it.
+        Some(Dialog::Cover(view)) if view.changing && pick::is_plain(&view.pick) => {
+            Message::DoneChangingCover
+        }
+        Some(Dialog::Artist(view)) if view.changing && pick::is_plain(&view.pick) => {
+            Message::Artist(artist::Message::Done)
+        }
         _ => return Task::none(),
     };
     update(app, message)
+}
+
+/// Whether the queued changes wait: Pick a cover is open beside a cover
+/// or a photo, where a pick is saved at once and put back when the
+/// picker is left without Done. Sent only once it is shut, a pick that
+/// was put back makes no commit.
+pub fn holds_sync(app: &App) -> bool {
+    match &app.dialog {
+        Some(Dialog::Cover(view)) => view.before.is_some(),
+        Some(Dialog::Artist(view)) => view.before.is_some(),
+        _ => false,
+    }
 }
 
 /// A click on the scrim: the details' tag picker keeps what was picked,

@@ -13,7 +13,10 @@
 //!
 //! A pick saves that picture as the artist's file, `covers/artists/
 //! <slug>.jpg` (`App::set_artist_photo`): the file is the choice, and
-//! nothing is stored on entries. Apple's photo is stored as it was
+//! nothing is stored on entries. It is saved at once, so the viewer
+//! shows it large, and Done (or Enter) keeps it; Esc, × or a click
+//! outside puts back what the artist showed when Pick a cover opened
+//! (`revert`), and nothing is sent to GitHub while it is open. Apple's photo is stored as it was
 //! served; any other picture is saved as JPEG like an upload, scaled
 //! down to 1200 px on its longer side when it is larger.
 //! Upload, Ctrl+V and Adjust are the titles' (`pick`), on the artist's
@@ -76,6 +79,99 @@ pub struct ArtistView {
     /// A push dropped the picture picked here before, for another
     /// device's.
     pub dropped: bool,
+    /// The photo in use when Pick a cover opened, put back when it is
+    /// left without Done.
+    pub before: Option<Before>,
+    /// The picture being made was picked before the picker was left
+    /// without Done: it is not stored when it comes.
+    pub discard: bool,
+}
+
+/// What an artist showed when Pick a cover opened: the file, when there
+/// was one. A pick is saved at once, so the viewer shows it large; Done
+/// keeps it, and Esc, × or a click outside puts this back (`revert`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Before(Option<Was>);
+
+/// The artist's file as it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Was {
+    sha: String,
+    /// The picture itself; none when it was not on this computer.
+    bytes: Option<Vec<u8>>,
+    kind: Option<PhotoKind>,
+    /// On the record's `picked` list.
+    listed: bool,
+}
+
+/// The artist's file as it is now, without the picture.
+fn file_now(app: &App, name: &str) -> Option<Was> {
+    let file = app.covers.artist_file(name)?;
+    let slug = artists::slug(name)?;
+    Some(Was {
+        sha: file.sha.clone(),
+        bytes: None,
+        kind: app.covers.kind(&file.path),
+        listed: app.covers.missing().picked.contains(&slug),
+    })
+}
+
+fn before(app: &App, name: &str) -> Before {
+    Before(file_now(app, name).map(|was| {
+        Was {
+            bytes: artists::file_path(name)
+                .and_then(|path| app.covers.ready(&path))
+                .and_then(|local| std::fs::read(local).ok()),
+            ..was
+        }
+    }))
+}
+
+/// Pick a cover is left without Done: the artist shows what they showed
+/// when it opened, the file put back as it was or removed again. A
+/// picture that was not on this computer then cannot be put back.
+pub fn revert(app: &mut App) {
+    let Some(Dialog::Artist(view)) = &mut app.dialog else {
+        return;
+    };
+    let Some(Before(was)) = view.before.take() else {
+        return;
+    };
+    view.discard = view.saving;
+    let name = view.name.clone();
+    let same = |a: &Was, b: &Was| (&a.sha, a.kind, a.listed) == (&b.sha, b.kind, b.listed);
+    match (was, file_now(app, &name)) {
+        (None, None) => {}
+        (Some(was), Some(now)) if same(&was, &now) => {}
+        (None, Some(_)) => {
+            app.remove_artist_photo(&name, Some(format!("Remove the photo of {name}")));
+        }
+        (Some(was), _) => {
+            // A mock run has no pictures: the file is listed alone.
+            let bytes = was
+                .bytes
+                .or_else(|| app.lookups.is_instant().then(Vec::new));
+            if let Some(bytes) = bytes {
+                let summary = Some(format!("Set the photo of {name}"));
+                app.put_artist_photo(&name, &bytes, was.kind, was.listed, summary);
+            }
+        }
+    }
+}
+
+/// Fit your cover's Use this cover stays: leaving the picker afterwards
+/// goes back to the fitted picture.
+pub fn settle(app: &mut App) {
+    let Some(Dialog::Artist(view)) = &app.dialog else {
+        return;
+    };
+    if view.before.is_none() {
+        return;
+    }
+    let now = before(app, &view.name);
+    if let Some(Dialog::Artist(view)) = &mut app.dialog {
+        view.before = Some(now);
+    }
 }
 
 /// A picture offered in the list.
@@ -179,6 +275,7 @@ pub fn update(app: &mut App, message: Message) -> Task<AppMessage> {
         Message::Done => {
             if let Some(Dialog::Artist(view)) = &mut app.dialog {
                 view.changing = false;
+                view.before = None;
                 view.pick = pick::PickState::default();
             }
         }
@@ -226,7 +323,12 @@ pub fn update(app: &mut App, message: Message) -> Task<AppMessage> {
         Message::Pick(source) => return pick_source(app, source),
         Message::Made { name, kind, result } => {
             if let Some(view) = view_mut(app, &name) {
-                view.saving = false;
+                // Not one asked for by a viewer that is closed since,
+                // nor one picked before the picker was left.
+                let wanted = std::mem::take(&mut view.saving) && !std::mem::take(&mut view.discard);
+                if !wanted {
+                    return Task::none();
+                }
                 view.dropped = false;
                 match result {
                     Ok(bytes) => {
@@ -264,10 +366,14 @@ fn change(app: &mut App) -> Task<AppMessage> {
     let (owned, songs) = backfill::work_for(library, &name)
         .map_or_else(Default::default, |work| (work.owned, work.songs));
     let skipped = artists::is_skipped(&name);
+    let was = (!view.changing).then(|| before(app, &name));
     let Some(Dialog::Artist(view)) = &mut app.dialog else {
         return Task::none();
     };
     view.changing = true;
+    if let Some(was) = was {
+        view.before = Some(was);
+    }
     if view.choices.is_some() || view.loading || view.failed || skipped {
         return listing;
     }
@@ -854,6 +960,47 @@ mod tests {
         send(&mut app, Message::Auto);
         assert!(app.covers.artist_file(NAME).is_none());
         assert_eq!(caption(&app, NAME), "No photo and no cover: initials");
+    }
+
+    #[test]
+    fn a_photo_stays_with_done_and_is_put_back_when_the_picker_is_left() {
+        let mut app = App::new(Screen::Library);
+        open_picker(&mut app);
+        let suggested = viewer(&app)
+            .choices
+            .as_ref()
+            .and_then(|choices| choices.suggested.clone())
+            .expect("the fake suggests a photo");
+        // Esc closes the picker alone: the artist has no photo again.
+        send(
+            &mut app,
+            Message::Pick(Source::Suggested(suggested.clone())),
+        );
+        assert!(app.covers.artist_file(NAME).is_some(), "shown at once");
+        let _ = app.update(AppMessage::Key(KeyPress::Escape));
+        assert!(!viewer(&app).changing);
+        assert!(app.covers.artist_file(NAME).is_none());
+        // Done keeps the pick.
+        send(&mut app, Message::Change);
+        send(&mut app, Message::Pick(Source::Suggested(suggested)));
+        send(&mut app, Message::Done);
+        assert_eq!(app.covers.kind(FILE), Some(PhotoKind::Fetched));
+        // Another picture, then a click outside: the photo from before,
+        // as it came to be.
+        send(&mut app, Message::Change);
+        let album = albums(&app, NAME)[0].id.clone();
+        send(&mut app, Message::Pick(Source::Cover(album)));
+        assert_eq!(app.covers.kind(FILE), Some(PhotoKind::Picked));
+        let _ = app.update(AppMessage::Entry(EntryMessage::Close));
+        assert!(app.dialog.is_none());
+        assert_eq!(app.covers.kind(FILE), Some(PhotoKind::Fetched));
+        assert_eq!(caption(&app, NAME), "");
+        // Use automatic is undone the same way.
+        open_picker(&mut app);
+        send(&mut app, Message::Auto);
+        assert!(app.covers.artist_file(NAME).is_none());
+        let _ = app.update(AppMessage::Entry(EntryMessage::Close));
+        assert_eq!(app.covers.kind(FILE), Some(PhotoKind::Fetched));
     }
 
     #[test]

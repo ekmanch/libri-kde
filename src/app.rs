@@ -2168,6 +2168,25 @@ impl App {
         kind: covers::PhotoKind,
         summary: Option<String>,
     ) -> Option<covers::File> {
+        // On the record's `picked` list for a picture picked or
+        // uploaded, off it for the suggested photo, which is what the
+        // fetch would have stored.
+        let listed = kind != covers::PhotoKind::Fetched;
+        self.put_artist_photo(name, bytes, Some(kind), listed, summary)
+    }
+
+    /// `set_artist_photo` with the two things it derives said outright,
+    /// so a photo can be put back exactly as it was: `kind` is none for
+    /// a picture this computer did not make, and `listed` says whether
+    /// the artist is on the record's `picked` list.
+    pub fn put_artist_photo(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        kind: Option<covers::PhotoKind>,
+        listed: bool,
+        summary: Option<String>,
+    ) -> Option<covers::File> {
         let path = covers::artists::file_path(name)?;
         let seen = self.covers.seen(&path, &self.queued_cover_changes());
         let file = match self.covers.store(&path, bytes) {
@@ -2178,7 +2197,10 @@ impl App {
             }
         };
         self.photos_dropped.retain(|dropped| *dropped != path);
-        self.covers.set_kind(&path, kind);
+        match kind {
+            Some(kind) => self.covers.set_kind(&path, kind),
+            None => self.covers.forget_kind(&path),
+        }
         let url = file.url();
         self.artwork.forget_image(&url);
         // The owner chose the picture, also when it is Apple's.
@@ -2187,17 +2209,12 @@ impl App {
             seen,
             picked: true,
         }];
-        // The record's `picked` list: on it for a picture picked or
-        // uploaded, off it for the suggested photo, which is what the
-        // fetch would have stored.
         if let Some(slug) = covers::artists::slug(name).filter(|_| self.photo_keys) {
             use covers::artists::MissingEdit;
             let on_list = self.covers.missing().picked.contains(&slug);
-            match kind {
-                covers::PhotoKind::Picked | covers::PhotoKind::Uploaded if !on_list => {
-                    changes.push(covers::Change::Missing(MissingEdit::Pick { slug }));
-                }
-                covers::PhotoKind::Fetched if on_list => {
+            match (listed, on_list) {
+                (true, false) => changes.push(covers::Change::Missing(MissingEdit::Pick { slug })),
+                (false, true) => {
                     changes.push(covers::Change::Missing(MissingEdit::Unpick { slug }));
                 }
                 _ => {}
@@ -3024,7 +3041,12 @@ impl App {
                 self.sync = SyncState::Saving { changes: 3 };
             }
             Message::Sync(SyncMessage::Tick) => {
-                if self.save_due.is_some_and(|due| Instant::now() >= due) {
+                // Not while Pick a cover is open beside a cover: a pick
+                // left without Done is put back, and then nothing was
+                // ever sent.
+                if self.save_due.is_some_and(|due| Instant::now() >= due)
+                    && !entry::holds_sync(self)
+                {
                     return self.sync_now();
                 }
             }
@@ -3708,7 +3730,7 @@ impl App {
                 if self.engine.is_none() && !self.mock {
                     self.open_libri();
                 }
-                if self.check_is_stale() {
+                if self.check_is_stale() && !entry::holds_sync(self) {
                     return self.sync_now();
                 }
             }

@@ -2,9 +2,10 @@
 //! the middle of the window over a dark backdrop, with the title and where
 //! the cover comes from. Change cover… opens Pick a cover beside it, the
 //! same choices as the entry form's: a choice changes the cover at once,
-//! everywhere, and "Use the match's cover" puts the default back. Esc
-//! closes Pick a cover, then the viewer; × or a click on the backdrop
-//! closes it.
+//! everywhere, and "Use the match's cover" puts the default back. Done
+//! (or Enter) keeps the choice. Esc closes Pick a cover, then the viewer;
+//! × or a click on the backdrop closes it; all three put back the cover
+//! that was in use when Pick a cover opened (`pick::revert`).
 //!
 //! The cover opens at once as the cache keeps it, in a frame of the
 //! image's own shape, and a sharper copy of the same image
