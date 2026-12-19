@@ -724,7 +724,8 @@ impl WheelGesture {
     }
 }
 
-/// Library N | Discover N | All N, in the view switch's style.
+/// Library N | Discover N | All N, in the view switch's shape, the picked
+/// one filled as a text segment is (`Tokens::segment_selected`).
 fn segmented<'a>(items: [(Slice, usize, bool); 3], tokens: &Tokens) -> Element<'a, AppMessage> {
     let t = *tokens;
     let last = items.len() - 1;
@@ -749,8 +750,9 @@ fn segmented<'a>(items: [(Slice, usize, bool); 3], tokens: &Tokens) -> Element<'
                 .padding([0, 14])
                 .on_press(msg(Message::SoonSlice(slice)))
                 .style(move |_, status| button::Style {
-                    background: (on || matches!(status, button::Status::Hovered))
-                        .then_some(Background::Color(if on { t.selection } else { t.hover })),
+                    background: (on || matches!(status, button::Status::Hovered)).then_some(
+                        Background::Color(if on { t.segment_selected } else { t.hover }),
+                    ),
                     text_color: color,
                     border: Border {
                         radius,

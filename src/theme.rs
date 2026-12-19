@@ -285,10 +285,11 @@ impl Accent {
     /// strength, capped at Pastel (a Vivid pick takes its color's
     /// Pastel; Vivid stays on buttons and chips). The dark themes: the
     /// tint of the color's Pastel, a Vivid pick's too, carried from the
-    /// design's #151515 to this theme's `chrome`, and on Glass the Pastel
-    /// as a veil of the same strength. None is the theme's selection
-    /// gray: Mono on the dark themes.
-    fn nav_fill(self, light: bool, glass: bool, chrome: Color) -> Option<Color> {
+    /// design's #151515 to the shade it stands on (`under`: the chrome
+    /// for the sidebar, the content for a segmented control), and on
+    /// Glass the Pastel as a veil of the same strength. None is the
+    /// theme's selection gray: Mono on the dark themes.
+    fn nav_fill(self, light: bool, glass: bool, under: Color) -> Option<Color> {
         match self {
             Accent::Mono => light.then(|| self.shade(true).accent),
             Accent::Color(strength, hue) if light => {
@@ -304,13 +305,13 @@ impl Accent {
             }
             Accent::Color(_, hue) => {
                 let tint = hex(Accent::nav_tint(hue));
-                let carry = |tint: f32, chrome: f32, base: f32| {
-                    (tint + (1.0 - NAV_TINT) * (chrome - base)).clamp(0.0, 1.0)
+                let carry = |tint: f32, under: f32, base: f32| {
+                    (tint + (1.0 - NAV_TINT) * (under - base)).clamp(0.0, 1.0)
                 };
                 Some(Color::from_rgb(
-                    carry(tint.r, chrome.r, NAV_BASE.r),
-                    carry(tint.g, chrome.g, NAV_BASE.g),
-                    carry(tint.b, chrome.b, NAV_BASE.b),
+                    carry(tint.r, under.r, NAV_BASE.r),
+                    carry(tint.g, under.g, NAV_BASE.g),
+                    carry(tint.b, under.b, NAV_BASE.b),
                 ))
             }
         }
@@ -544,6 +545,13 @@ pub struct Tokens {
     /// pick's Pastel with the light text, the selection gray for Mono.
     /// Always the pick's, never a season's.
     pub nav_selected: Color,
+    /// `surface/segment-selected`: the picked segment of a text segmented
+    /// control (`ui::segmented`: the type tabs, This plan / All, the
+    /// Settings segments; Coming soon's slices). On the dark themes the
+    /// sidebar row's tint of the pick, on the content pane's shade, with
+    /// the light text; the selection gray for Mono and on Light. Icon
+    /// switches and the Settings gear keep `selection` on every theme.
+    pub segment_selected: Color,
     /// On the sidebar's selected row, the open plan's: the track of its
     /// progress bar (white on Light, the chrome on the dark themes) and
     /// a plain plan's bar (`Accent::nav_bar`). A seasonal plan's bar
@@ -703,6 +711,10 @@ impl Tokens {
             selected: selection,
             on_selected: text,
             nav_selected: accent.nav_fill(light, glass, chrome).unwrap_or(selection),
+            segment_selected: pick(
+                selection,
+                accent.nav_fill(false, glass, content).unwrap_or(selection),
+            ),
             nav_track: pick(hex(0xFFFFFF), Color { a: 1.0, ..chrome }),
             nav_progress: accent.nav_bar(light),
             badge_link: accent.shade(false).accent,
@@ -1535,6 +1547,13 @@ mod tests {
 
                 let d = charcoal(accent);
                 assert_eq!(d.nav_selected, hex(tint), "{name}");
+                // A text segmented control's picked segment: the same
+                // tint on dark, the gray on Light; the icon switches and
+                // the gear keep the gray on both.
+                assert_eq!(d.segment_selected, hex(tint), "{name}");
+                assert_eq!(t.segment_selected, t.selection, "{name}");
+                assert_eq!(t.selection, hex(0xECEEF0), "{name}");
+                assert_eq!(d.selection, hex(0x363636), "{name}");
                 assert_eq!(d.on_selected, d.text, "{name}");
                 assert!(contrast(d.text, d.nav_selected) >= 4.5, "{name}");
                 // The count, secondary text, is a little under AA on the
@@ -1565,12 +1584,20 @@ mod tests {
                         mix(t.chrome.b, fill.b),
                     );
                     assert!(near(t.nav_selected, mixed), "{name} on {theme:?}");
+                    let over = Color::from_rgb(
+                        mix(t.content.r, fill.r),
+                        mix(t.content.g, fill.g),
+                        mix(t.content.b, fill.b),
+                    );
+                    assert!(near(t.segment_selected, over), "{name} on {theme:?}");
+                    assert!(contrast(t.text, t.segment_selected) >= 4.5);
                     assert_eq!(t.nav_track, t.chrome);
                     assert!(contrast(t.text, t.nav_selected) >= 4.5);
                 }
                 // Glass: the Pastel as a veil, the track solid.
                 let glass = Tokens::new(Theme::Glass, accent);
                 assert_eq!(glass.nav_selected, fill.scale_alpha(0.25), "{name}");
+                assert_eq!(glass.segment_selected, glass.nav_selected, "{name}");
                 assert_eq!(glass.nav_track, hex(0x151515));
             }
         }
@@ -1583,6 +1610,7 @@ mod tests {
         for theme in [Theme::Graphite, Theme::Charcoal, Theme::Mocha, Theme::Glass] {
             let t = Tokens::new(theme, Accent::Mono);
             assert_eq!(t.nav_selected, t.selection);
+            assert_eq!(t.segment_selected, t.selection);
             assert_eq!(t.nav_progress, hex(0xE6E6E6));
         }
     }

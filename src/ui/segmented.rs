@@ -5,8 +5,10 @@ use iced::{Background, Border, Element, Fill};
 use super::FocusExt;
 use crate::theme::{Tokens, font};
 
-/// Joined buttons in one outline, sharing the width; the picked one in
-/// the selection gray: Status in the details and the entry form.
+/// Joined buttons with text in one outline, sharing the width; the
+/// picked one in `Tokens::segment_selected` (the selection gray on Light,
+/// the accent's dark tint on the dark themes): the type tabs, This plan /
+/// All, the Settings segments, Status in the entry form.
 pub fn segmented<'a, Message: Clone + 'a>(
     items: impl IntoIterator<Item = (&'a str, bool, Message)>,
     height: f32,
@@ -27,7 +29,7 @@ pub fn segmented<'a, Message: Clone + 'a>(
                 .on_press(message)
                 .style(move |_, status| button::Style {
                     background: if on {
-                        Some(Background::Color(tokens.selection))
+                        Some(Background::Color(tokens.segment_selected))
                     } else {
                         matches!(status, button::Status::Hovered)
                             .then_some(Background::Color(tokens.hover))
