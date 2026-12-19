@@ -509,7 +509,7 @@ pub enum Message {
     /// The popover's "Open Coming soon ›": the page on Library, narrowed
     /// to the panel's types.
     OpenSoonForTypes,
-    // The right-click menu (canvas revision of 2026-11-17).
+    // The right-click menu (mockup revision of 2026-11-17).
     /// The right button went down here, in the window.
     Pointer(Point),
     /// A right-click on a title, a series or an artist: its menu, at

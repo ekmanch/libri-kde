@@ -5,7 +5,7 @@ Desktop front end (KDE Plasma on CachyOS) for my personal media library: movies,
 ## Read these first
 
 - `TODO.md`: the build order. Work through it top to bottom unless I say otherwise.
-- `design/canvas.html`: the desktop mockup (Splash, Setup, Library, Plans, Settings, with the design notes under each). The visual reference for every screen.
+- `libri-design/libri-desktop.figcraft` (locally at `/mnt/media/github/own/libri-design/libri-desktop.figcraft`): the desktop design, read with the FigCraft tools (the Components page, and the screens on a dark and a light page). The visual reference for every screen.
 - `ekmanch/library-app` → `docs/DESIGN.md`: the data model (section 8), tag rules, sync rules (section 10b) and visual design (section 11). This app follows them rather than redefining them. Locally at `/mnt/media/github/own/library-app`.
 - `docs/DESIGN.md`: decisions that only concern the desktop app.
 
@@ -55,7 +55,7 @@ Desktop front end (KDE Plasma on CachyOS) for my personal media library: movies,
 
 ## Working rules
 
-- Never edit `design/canvas.html`. I iterate on it in Claude, where the latest version lives as an artifact, and the file here is a copy of that. When the canvas needs to change (a board, a note, a label that no longer matches the app), give me a prompt I can paste into Claude that says exactly what to change, and add a `Canvas:` item to `TODO.md` as before.
+- The desktop design source is `libri-design/libri-desktop.figcraft` (read it with FigCraft). There is no `design/canvas.html`; don't mention it or check against it.
 
 - Tick off items in `TODO.md` as they are completed. Add new items there when you find missing work, instead of doing unplanned work silently. A new item goes under Polish (in the subsection of the area it touches) unless it is part of a phase's own planned scope; a phase only grows with work its title covers. Commits for Polish items have no phase suffix.
 - The files on this computer, all written atomically through `storage`: the library `~/.local/share/libri/library.json` with `connection.json`, `pending.json`, `sync.json`, `backfill.json` (the artist photos' batch not queued yet), `settings.json` (the copy of the file the phone shares, `shared`) and the `covers/` folder (the copies of the owner's own covers) beside it, and the preferences `~/.config/libri/preferences.json`. The token is in KDE Wallet only. The tests never touch any of them: `App::new` keeps everything in memory, and file tests use `storage::TempDir`.
@@ -84,8 +84,8 @@ LIBRI_DROPPED=shows/stranger-things-2016:1 cargo run  # the "season no longer li
 LIBRI_JUST_RELEASED=6 cargo run   # Home's Just released with that many titles (the library's last releases); 6:all drills the panel in; a mock run
 LIBRI_SOON=discover cargo run      # the Coming soon page on a slice (library, discover, all), with the fake's Discover rows; a mock run
 LIBRI_TRACKS=failed cargo run      # an album's track list on a state: failed ("Couldn't load the track list." with Retry) or loading; in a mock run an album the fake has no list for (Kind of Blue) has no online match, so its tracks are added by hand
-LIBRI_DISCOVER=checking cargo run  # Settings' Discover section on a state: checking (the canvas's numbers) or off; a mock run
-LIBRI_PHOTOS=fetching cargo run    # Settings' Artist photos row on a state: fetching, paused, stopped, sharper, sharpening (the canvas's numbers; with it set, and in any mock run, Apple is never asked)
+LIBRI_DISCOVER=checking cargo run  # Settings' Discover section on a state: checking (the mockup's numbers) or off; a mock run
+LIBRI_PHOTOS=fetching cargo run    # Settings' Artist photos row on a state: fetching, paused, stopped, sharper, sharpening (the mockup's numbers; with it set, and in any mock run, Apple is never asked)
 LIBRI_LOOKUP=offline cargo run     # forces the Add dialog's lookup state for a look: loading, offline, not-set-up, failed, partial, partial-none (a mock run searches the fixture catalog in src/lookup/fake.rs; a real run asks the providers)
 cargo test --test lookup_live -- --ignored --nocapture --test-threads=1   # asks the real providers once each (AniList, Open Library, Apple Books, Deezer, Wikidata, Apple Music for one artist's photo and one extended search; TMDB and IGDB with their keys); serial, since Wikidata rate-limits bursts
 LIBRI_LIBRARY=~/.local/share/libri/library.json cargo test --test lookup_live what_the_season_check_would_change -- --ignored --nocapture   # a dry run of the season check on that library file: what the next real check would add, redate, drop or ask about, and the splits it told from the seasons' shape; the file is only read
@@ -110,7 +110,7 @@ To look at a screen, capture it rather than taking a desktop screenshot. This re
 cargo test --test screenshots -- --ignored
 ```
 
-Compare each capture with its board in `design/canvas.html`. When a screen is built or changed, capture it and check it before saying it is done.
+Compare each capture with its frame in the FigCraft file. When a screen is built or changed, capture it and check it before saying it is done.
 
 The pre-commit hook in `.githooks/` runs the formatter and clippy; enable it once per clone with `git config core.hooksPath .githooks`.
 

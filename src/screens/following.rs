@@ -1,4 +1,4 @@
-//! The Following window (canvas revision of 2026-11-19; the phone's
+//! The Following window (mockup revision of 2026-11-19; the phone's
 //! Settings › Upcoming releases and its Follow lists, as one window): the
 //! seven kinds on the left, each with what Discover finds for it and how
 //! many are followed, and the picked kind's tick list on the right, with

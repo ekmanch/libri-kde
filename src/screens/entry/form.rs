@@ -150,7 +150,7 @@ fn tag_layers<'a>(
     )
 }
 
-/// The phone's D12 and D13, as the canvas asks them (Library › Add: a
+/// The phone's D12 and D13, as the mockup asks them (Library › Add: a
 /// song from a saved album, Add: an album with saved songs): the cover
 /// and the question, one answer per row with the first picked, and the
 /// action button named after the pick. Cancel, Esc and a click outside

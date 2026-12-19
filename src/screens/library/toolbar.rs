@@ -388,7 +388,7 @@ fn rating_cell<'a>(n: u8, on: bool, tokens: &Tokens) -> Element<'a, AppMessage> 
     .focusable(7.0, &tokens)
 }
 
-/// The tags the search names, as chips to narrow by (canvas revision of
+/// The tags the search names, as chips to narrow by (mockup revision of
 /// 2026-11-17, as on the phone): the word "Tags", up to
 /// `browse::SUGGESTED_TAGS` chips with how many entries of the types on
 /// show carry each (on an artist's page, of the artist's), then

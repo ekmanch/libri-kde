@@ -174,7 +174,7 @@ pub fn panel_style(tokens: &Tokens, radius: f32) -> container::Style {
 }
 
 /// A hover tooltip on `content`: `label` on the popover surface, by the
-/// pointer after half a second (the canvas's `title`).
+/// pointer after half a second (the mockup's `title`).
 pub fn tooltip<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
     label: String,

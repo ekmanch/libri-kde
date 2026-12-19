@@ -437,7 +437,7 @@ pub const DEBOUNCE: Duration = Duration::from_millis(400);
 pub const NOTE_DEBOUNCE: Duration = Duration::from_millis(800);
 
 /// The question asked when saved music overlaps what is being saved
-/// (canvas: Library › Add: a song from a saved album, Add: an album with
+/// (mockup: Library › Add: a song from a saved album, Add: an album with
 /// saved songs): what overlaps, and the answer picked so far.
 #[derive(Debug, Clone)]
 pub struct Replace {

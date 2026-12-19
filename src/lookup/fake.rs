@@ -973,7 +973,7 @@ pub fn by_source(source: &str) -> Option<Match> {
         .map(Row::to_match)
 }
 
-/// The music the fake pages through (the canvas's "ghost" boards): the
+/// The music the fake pages through (the mockup's "ghost" boards): the
 /// artists with their fans, then each album with its artist, date, id and
 /// songs, an artist's newest first.
 const ARTISTS: &[(&str, u32)] = &[
@@ -1241,7 +1241,7 @@ pub fn music_page(request: &MusicRequest, limit: usize) -> MusicPage {
     }
 }
 
-/// The fake's second music catalog (the canvas's "oats" boards, the
+/// The fake's second music catalog (the mockup's "oats" boards, the
 /// phone's fake): "oats in the water" finds the song on Burgh Island and
 /// a live take, which the first search lists neither of; "ghost" finds
 /// only what the first search shows, so nothing more; any other search

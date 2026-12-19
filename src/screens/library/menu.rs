@@ -1,4 +1,4 @@
-//! The right-click menu on a title, a series or an artist (canvas
+//! The right-click menu on a title, a series or an artist (mockup
 //! revision of 2026-11-17), in every view of the lists and on Home. It
 //! opens at the pointer without selecting or opening what is under it,
 //! and every item runs an action the app already has: the menu is one
@@ -6,7 +6,7 @@
 //! selected title.
 //!
 //! On Coming soon a title of the library has the same menu, and one that
-//! Discover found has its own (canvas revision of 2026-11-19): Preview,
+//! Discover found has its own (mockup revision of 2026-11-19): Preview,
 //! Add to library, View cover, Unfollow and Not interested. Unfollow names the follow
 //! the title was found for, or opens a submenu when there are several,
 //! and writes the same setting as the Following window.
@@ -70,7 +70,7 @@ pub enum Sub {
 
 impl Sub {
     /// Whether the pointer over its row opens the submenu, without a
-    /// click (the canvas's Unfollow).
+    /// click (the mockup's Unfollow).
     pub fn opens_on_hover(self) -> bool {
         self == Sub::Unfollow
     }

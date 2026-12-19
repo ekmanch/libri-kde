@@ -1,6 +1,6 @@
 # Libri desktop: settled design
 
-Everything here was decided while designing the desktop mockup (October 2026). Screens refer to the desktop mockup `design/canvas.html` (Splash, Setup, Library, Plans, Settings); open it in a browser to click through them, with the design notes beside each screen.
+Everything here was decided while designing the desktop mockup (October 2026). The design source is now `libri-design/libri-desktop.figcraft`, read with FigCraft (Splash, Setup, Library, Plans, Settings, each on a dark and a light page, with the shared pieces and rules on Components). Where an entry below says "the canvas", it means the HTML mockup the design lived in until 2026-12-19, which is retired; its boards are frames of the FigCraft file now.
 
 This file covers only what is specific to the desktop app. Everything about the data, tags and sync is shared with the phone app and lives in `ekmanch/library-app` → `docs/DESIGN.md` (called "the phone's DESIGN.md" below). When the two disagree on shared behavior, the phone's file wins and this one gets fixed.
 

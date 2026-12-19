@@ -11,11 +11,11 @@ use iced::{Border, Color, ContentFit, Element, Fill, FillPortion, Length, Shadow
 use crate::model::MediaType;
 use crate::theme::font;
 
-/// The soft shadow under a cover or an artist's photo on Light (canvas
+/// The soft shadow under a cover or an artist's photo on Light (mockup
 /// "Light theme", 2026-11-18): the grid, the shelves, Coming soon, the
 /// details panel and the edit sheet. The blur and the color are the
-/// canvas's, the offset the phone's (its `docs/DESIGN.md`, 6 where the
-/// canvas draws 4). The dark themes draw none.
+/// mockup's, the offset the phone's (its `docs/DESIGN.md`, 6 where the
+/// mockup draws 4). The dark themes draw none.
 pub const SHADOW: Shadow = Shadow {
     color: crate::theme::COVER_SHADOW,
     offset: Vector::new(0.0, 6.0),
@@ -91,7 +91,7 @@ const BACKDROP_BRIGHTNESS: f32 = 0.55;
 /// frame is not a mid gray between the cover and the near-black page.
 const LIGHT_BACKDROP_BRIGHTNESS: f32 = 0.30;
 
-/// How a poster frame fades its blurred copy (canvas 2026-11-28): a
+/// How a poster frame fades its blurred copy (mockup 2026-11-28): a
 /// light cover's frame leans toward the page, every other cover's is
 /// the same in every theme.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -664,7 +664,7 @@ pub fn upload_tile<'a, Message: Clone + 'a>(
 mod tests {
     use super::*;
 
-    /// Canvas 2026-11-28: only a light cover's frame follows the theme.
+    /// Mockup 2026-11-28: only a light cover's frame follows the theme.
     #[test]
     fn a_light_covers_frame_leans_toward_the_page() {
         assert_eq!(Fade::of(false, false), Fade::Dark);
@@ -709,7 +709,7 @@ mod tests {
         assert_eq!(stops[2].color.into_rgba8(), [0x2C, 0x37, 0x50, 0xFF]);
     }
 
-    /// Light's two shadows (canvas `.cv` and `.cvs`, the tile's offset
+    /// Light's two shadows (mockup `.cv` and `.cvs`, the tile's offset
     /// from the phone): the small one for a cover up to 56 px wide, the
     /// other for every wider cover and for a tile that fills its slot.
     #[test]

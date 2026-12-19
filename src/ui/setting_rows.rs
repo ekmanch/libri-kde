@@ -1,5 +1,5 @@
 //! The rows of one setting in Settings: one outlined group with a line
-//! between the rows and no fill (canvas, Settings notes, "Settings rows",
+//! between the rows and no fill (mockup, Settings notes, "Settings rows",
 //! 2026-11-21). A setting with a single row is that row in its own frame.
 
 use iced::widget::{Column, Row, column, container, text};

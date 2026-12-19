@@ -403,7 +403,7 @@ mod tests {
         (fit.left, fit.types, fit.pick)
     }
 
-    /// The drop order of the canvas's note: Pick something goes first,
+    /// The drop order of the mockup's note: Pick something goes first,
     /// whole; By type shrinks to three rows; What's left only then.
     #[test]
     fn the_sections_drop_in_order_as_the_height_runs_out() {

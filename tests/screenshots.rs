@@ -650,7 +650,7 @@ fn capture_every_screen() {
                 ));
             }),
         ),
-        // Discover: while a check runs (the canvas's numbers) and switched
+        // Discover: while a check runs (the mockup's numbers) and switched
         // off; the Following window on Authors (with those no longer
         // active), on Actors (off until ticked) and searching artists.
         (
@@ -1167,7 +1167,7 @@ fn capture_every_screen() {
                 ))));
             }),
         ),
-        // Your own covers (canvas "Cover: your covers and Upload" and the
+        // Your own covers (mockup "Cover: your covers and Upload" and the
         // boards after it): the picker with the owner's files, a wide
         // upload that offers Adjust, Fit your cover both ways, the
         // folder's other files, a song on its album, the online cover
@@ -1329,7 +1329,7 @@ fn capture_every_screen() {
                 )));
             }),
         ),
-        // A rail for every sort (canvas 2026-11-15, the "Rail: …" demo
+        // A rail for every sort (mockup 2026-11-15, the "Rail: …" demo
         // starts): the artists by count, the albums by artist and by
         // when they were added, the songs by year.
         (
@@ -1398,7 +1398,7 @@ fn capture_every_screen() {
                 let _ = app.update(Message::Entry(entry::Message::ChangeCover));
             }),
         ),
-        // The Coming soon page (canvas "Coming soon" and its states): the
+        // The Coming soon page (mockup "Coming soon" and its states): the
         // three slices, the views, a Discover title open, one type, the
         // type panel's popover and nothing to show.
         (
@@ -1532,7 +1532,7 @@ fn capture_every_screen() {
                 select(app, "music/master-of-puppets-metallica");
             }),
         ),
-        // Album tracks (canvas 2026-11-14): a list that could not be
+        // Album tracks (mockup 2026-11-14): a list that could not be
         // loaded, an album without an online match, the Tracks dialog and
         // the list made in it.
         (
@@ -1988,7 +1988,7 @@ fn capture_every_screen() {
                 add_in_state(app, LookupState::PartialNone)
             }),
         ),
-        // The music lookup (canvas 2026-11-08, "Add: music, …").
+        // The music lookup (mockup 2026-11-08, "Add: music, …").
         (
             Screen::Library,
             ("add-music-albums", |app| {
@@ -2016,7 +2016,7 @@ fn capture_every_screen() {
                 }
             }),
         ),
-        // Extended search (canvas 2026-11-15 and 2026-11-22, "Add: music,
+        // Extended search (mockup 2026-11-15 and 2026-11-22, "Add: music,
         // match not shown (Try extended search)", "… extended search
         // running", "… extended search results").
         (
@@ -2060,7 +2060,7 @@ fn capture_every_screen() {
                 let _ = app.update(Message::Entry(entry::Message::Pick(0)));
             }),
         ),
-        // The music overlap question (canvas: Library › Add: a song from
+        // The music overlap question (mockup: Library › Add: a song from
         // a saved album, Add: an album with saved songs).
         (
             Screen::Library,
@@ -2338,7 +2338,7 @@ fn capture_every_screen() {
             }),
         ),
         // The Artist photos row while the fetch runs, and after Apple
-        // stopped answering (the canvas's numbers).
+        // stopped answering (the mockup's numbers).
         (
             Screen::Settings,
             ("settings-covers-photos", |app| {
@@ -2354,7 +2354,7 @@ fn capture_every_screen() {
             }),
         ),
         // The sharper photos on offer, and while they are fetched (the
-        // canvas's numbers).
+        // mockup's numbers).
         (
             Screen::Settings,
             ("settings-covers-photos-sharper", |app| {

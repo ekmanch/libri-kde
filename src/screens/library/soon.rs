@@ -1,4 +1,4 @@
-//! The Coming soon page (decided 2026-11-07, canvas "Coming soon"): the
+//! The Coming soon page (decided 2026-11-07, mockup "Coming soon"): the
 //! one upcoming list (`crate::upcoming`) in full, in three slices.
 //! Library is what the owner has on the way; Discover what the daily
 //! check found for things the owner has (`crate::discover`); All both,
@@ -1071,7 +1071,7 @@ fn grid_rows(list_width: f32, room: f32) -> rail::GridRows {
     )
 }
 
-/// A grid tile's width at most (the canvas's tiles are at least 140 px
+/// A grid tile's width at most (the mockup's tiles are at least 140 px
 /// and grow; iced's grid shrinks from a largest), and its height: a 2:3
 /// cover and the caption under it.
 const TILE_WIDTH: f32 = 160.0;
@@ -1141,7 +1141,7 @@ impl Look {
 /// The mark as a control: the Want pill, the + Add button or the Restore
 /// link, at `height` px; `plain` draws Want and Restore as words alone
 /// (the text view). At 24 px (a grid tile's caption) the words are a
-/// little smaller. The canvas's + Add is dashed; iced 0.14 draws only
+/// little smaller. The mockup's + Add is dashed; iced 0.14 draws only
 /// solid borders.
 fn mark<'a>(look: &Look, height: f32, plain: bool, tokens: &Tokens) -> Element<'a, AppMessage> {
     let t = *tokens;

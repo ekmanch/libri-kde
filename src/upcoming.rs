@@ -3,7 +3,7 @@
 //! 2026-11-07), so they can never disagree. The rows and their order are
 //! the phone's Library › Coming soon: Library tab, rule for rule
 //! (`lib/features/library/upcoming.dart` and `home_sections.dart`;
-//! owner's decision, 2026-11-07, after the canvas's order put every
+//! owner's decision, 2026-11-07, after the mockup's order put every
 //! year-only date after every month). Each entry is one row: a show or an
 //! anime series its nearest coming season ("Title · Season N"), wanted
 //! when the show or that season is Want; any other entry its own release

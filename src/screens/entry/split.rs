@@ -1,4 +1,4 @@
-//! "Split into" in the Add and Edit dialog (canvas: Edit: anime seasons,
+//! "Split into" in the Add and Edit dialog (mockup: Edit: anime seasons,
 //! Split into and TMDB show; Edit: Split into dialog): the button beside
 //! the Seasons heading, the dialog that compares the ways the sources
 //! split the show with a preview of the seasons each gives, and an anime

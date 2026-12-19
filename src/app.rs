@@ -726,7 +726,7 @@ impl App {
             }
         }
         // `LIBRI_DISCOVER=checking|off`: Settings' Discover section while
-        // a check runs (the canvas's numbers), or switched off.
+        // a check runs (the mockup's numbers), or switched off.
         match var("LIBRI_DISCOVER").as_deref() {
             Some("checking") => app.discover.look_checking(184, 423),
             Some("off") => {

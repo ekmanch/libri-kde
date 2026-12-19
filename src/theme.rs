@@ -1,4 +1,4 @@
-//! Design tokens from the desktop mockup (`design/canvas.html`): the five
+//! Design tokens from the desktop design (`libri-desktop.figcraft`): the five
 //! themes, the type colors, the accent palette and the fonts. Never
 //! hard-code a color or font in a screen; add it here instead.
 
@@ -853,7 +853,7 @@ pub fn cover_edge(theme: &iced::Theme) -> Option<Color> {
     (!theme.extended_palette().is_dark).then_some(Color::from_rgba8(20, 22, 28, 0.10))
 }
 
-/// The color of the soft shadow under a cover on Light (canvas "Light
+/// The color of the soft shadow under a cover on Light (mockup "Light
 /// theme", 2026-11-18); `ui::cover` holds its two sizes.
 pub const COVER_SHADOW: Color = Color::from_rgba8(20, 22, 28, 0.13);
 
@@ -882,7 +882,7 @@ pub fn card_background(tokens: &Tokens) -> Color {
     }
 }
 
-/// A card lifted off the page: Home's active plan (canvas 2026-11-29).
+/// A card lifted off the page: Home's active plan (mockup 2026-11-29).
 pub struct Lifted {
     pub background: Color,
     /// The 1 px hairline around it.
@@ -1648,7 +1648,7 @@ mod tests {
 
     #[test]
     fn cover_colors_match_the_mockups_cover_of() {
-        // coverOf("m1") in the canvas: (109*3 + 49*4) % 8 = 3.
+        // coverOf("m1") in the mockup: (109*3 + 49*4) % 8 = 3.
         assert_eq!(cover_color("m1"), hex(0x6B4B8A));
     }
 }

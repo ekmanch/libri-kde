@@ -87,7 +87,7 @@ fn ring_frames(size: f32) -> (svg::Handle, Vec<svg::Handle>) {
         .clone()
 }
 
-/// The busy ring of a search in progress (canvas 2026-11-22): a 2 px
+/// The busy ring of a search in progress (mockup 2026-11-22): a 2 px
 /// `track` circle with a quarter `arc` going round, turned by `phase` (0
 /// to 1 is one turn; `App::ring_phase` makes a turn in 0.8 s).
 pub fn ring<'a, Message: 'a>(

@@ -1,4 +1,4 @@
-//! Home's Just released (decided 2026-12-05; the canvas boards "Home:
+//! Home's Just released (decided 2026-12-05; the mockup boards "Home:
 //! just released …"): the titles of `just_released` in `settings.json`
 //! (`shared`, counted by `just_released`), in Home's right panel under
 //! the Active plan and above Recently added, in Recently added's rows:

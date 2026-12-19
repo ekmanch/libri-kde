@@ -700,7 +700,7 @@ pub const NO_YEAR: &str = "?";
 pub const VARIOUS_SECTION: &str = "VA";
 
 /// The section `entry` is in under `sort`, at `step` of the sort's ladder
-/// (decided 2026-11-15, the canvas's "Rail for every sort"). By title or
+/// (decided 2026-11-15, the mockup's "Rail for every sort"). By title or
 /// by artist: the first letter, "#" for a digit (Various Artists on its
 /// own as "VA"). By year: the year, then the decade ("2010s"), "?" with
 /// no year. Newest added: the month ("Nov 26"), then the year. By rating:

@@ -475,7 +475,7 @@ impl Season {
     /// status count; any In progress is In progress; else any DNF is DNF;
     /// all Done is Done; anything else (Done and Want together, all Want,
     /// nothing set) is Want. Only a season set to In progress makes the
-    /// show In progress (canvas revision of 2026-11-08).
+    /// show In progress (mockup revision of 2026-11-08).
     pub fn show_status(seasons: &[Season], today: Date) -> EntryStatus {
         if let [only] = seasons {
             return only.status.unwrap_or(EntryStatus::Want);

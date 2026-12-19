@@ -311,7 +311,7 @@ pub fn picked_from(
 }
 
 /// A state of Settings' Artist photos row forced for a look, with the
-/// canvas's numbers.
+/// mockup's numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Look {
     Fetching,
@@ -995,7 +995,7 @@ mod tests {
             Row::of(&State::default(), totals, 8, false, Sharp::default()),
             Row::Done(totals)
         );
-        // The canvas's numbers for a look.
+        // The mockup's numbers for a look.
         state.look = Some(Look::Fetching);
         assert!(
             Row::of(&state, totals, 0, false, Sharp::default())
@@ -1240,7 +1240,7 @@ mod tests {
             Row::of(&state, totals, 0, true, left),
             Row::Paused { done: 1, of: 3 }
         );
-        // The canvas's numbers.
+        // The mockup's numbers.
         state.look = Some(Look::Sharper);
         assert_eq!(
             Row::of(&state, totals, 0, true, left).detail(),

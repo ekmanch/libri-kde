@@ -19,7 +19,7 @@ const SIDE: u32 = 64;
 const RADIUS: usize = 5;
 const PASSES: usize = 3;
 
-/// From this edge brightness up a cover is light (canvas 2026-11-28).
+/// From this edge brightness up a cover is light (mockup 2026-11-28).
 const LIGHT: f32 = 0.6;
 
 /// A cover's blurred copy, and how bright the cover's top and bottom
