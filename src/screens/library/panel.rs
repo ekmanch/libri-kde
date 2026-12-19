@@ -671,7 +671,7 @@ fn tag_chip_width(tag: &str, n: usize) -> f32 {
 fn glance<'a>(app: &'a App, height: f32) -> Element<'a, AppMessage> {
     let tokens = app.tokens();
     let state = &app.library;
-    let listing = state.listing(app.repo.library(), app.today);
+    let listing = super::listed(app, state);
     let glance = gather(app, &listing);
     let covers = state.view_mode() != View::Text;
     let row_h = if covers { COVER_ROW_H } else { TEXT_ROW_H };

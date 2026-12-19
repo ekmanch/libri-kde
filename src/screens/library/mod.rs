@@ -604,7 +604,7 @@ pub fn wanted(app: &App, wants: &mut Wants) {
     // a track on. `Artwork` fetches the ones not on this computer a few
     // at a time.
     if state.songs_tab_shown() {
-        let listing = state.listing(library, app.today);
+        let listing = listed(app, state);
         let albums = listing
             .shown
             .iter()
@@ -616,7 +616,7 @@ pub fn wanted(app: &App, wants: &mut Wants) {
     }
     // The glance's covers, while the pinned panel shows it.
     if !state.pane_open() && panel(app) == Panel::Pinned {
-        let listing = state.listing(library, app.today);
+        let listing = listed(app, state);
         wants.covers.extend(panel::glance_covers(app, &listing));
     }
     list_covers(app, state, state.scroll, COVERS_AT_A_TIME, wants);
@@ -631,7 +631,7 @@ fn list_covers(app: &App, state: &State, scroll: Scroll, limit: usize, wants: &m
         && state.artist.is_none()
         && state.music_tab == MusicTab::Artists
     {
-        let listing = state.listing(library, app.today);
+        let listing = listed(app, state);
         let artists = crate::music::artists(&listing.shown, state.current_sort());
         for i in covers_on_screen(artists.len(), scroll)
             .into_iter()
@@ -641,7 +641,7 @@ fn list_covers(app: &App, state: &State, scroll: Scroll, limit: usize, wants: &m
         }
         return;
     }
-    let order = state.cover_order(library, app.today, &app.artwork);
+    let order = state.cover_order_of(&listed(app, state), library, app.today, &app.artwork);
     wants.covers.extend(
         covers_on_screen(order.len(), scroll)
             .into_iter()
@@ -1664,8 +1664,18 @@ impl State {
     /// its album's cover, so the scroll position maps onto the tiles
     /// drawn.
     pub fn cover_order(&self, library: &Library, today: Date, artwork: &Artwork) -> Vec<String> {
+        self.cover_order_of(&self.listing(library, today), library, today, artwork)
+    }
+
+    /// `cover_order` from the listing already made.
+    pub fn cover_order_of(
+        &self,
+        listing: &Listing<'_>,
+        library: &Library,
+        today: Date,
+        artwork: &Artwork,
+    ) -> Vec<String> {
         if self.songs_tab_shown() {
-            let listing = self.listing(library, today);
             return self
                 .songs(&listing.shown, artwork)
                 .iter()
@@ -1676,7 +1686,6 @@ impl State {
             && !self.is_overview()
             && self.single().is_some_and(|m| m != MediaType::Music)
         {
-            let listing = self.listing(library, today);
             return listing
                 .rows
                 .iter()
@@ -1686,7 +1695,7 @@ impl State {
                 })
                 .collect();
         }
-        self.display_order(library, today)
+        self.display_order_of(listing, library, today)
     }
 
     /// The ids in the order the list shows them, for the arrow keys: one
@@ -1696,7 +1705,19 @@ impl State {
         if self.soon {
             return soon::entry_order(self, library, today);
         }
-        let listing = self.listing(library, today);
+        self.display_order_of(&self.listing(library, today), library, today)
+    }
+
+    /// `display_order` from the listing already made.
+    fn display_order_of(
+        &self,
+        listing: &Listing<'_>,
+        library: &Library,
+        today: Date,
+    ) -> Vec<String> {
+        if self.soon {
+            return soon::entry_order(self, library, today);
+        }
         if self.is_overview() {
             return Vec::new();
         }
@@ -1749,41 +1770,18 @@ impl State {
     /// The entries the library shows: `base` is the type, the filter and
     /// the search; `shown` adds the status and the sort.
     pub fn listing<'a>(&self, library: &'a Library, today: Date) -> Listing<'a> {
-        // A search looks at seasonal-only entries too, as on the phone.
-        let filter = if self.query.trim().is_empty() {
-            self.filter.clone()
-        } else {
-            Filter {
-                include_seasonal: true,
-                ..self.filter.clone()
-            }
-        };
-        let of_type = |e: &&Entry| self.types.is_empty() || self.types.contains(&e.media);
-        // The Songs tab also keeps every album: the words may be in a
-        // track only its fetched list holds.
-        let tracks = music_tabs_shown(self);
-        let wide: Vec<&Entry> = library
-            .entries
-            .iter()
-            .filter(of_type)
-            .filter(|e| {
-                filter.matches_by(e, today, &self.picked)
-                    && (browse::matches_search(e, &self.query)
-                        || tracks && crate::music::may_list_tracks(e, &self.query))
-            })
-            .collect();
-        let base: Vec<&Entry> = if !tracks || self.music_tab == MusicTab::Songs {
-            wide.clone()
-        } else {
-            self.without_track_albums(&wide)
-        };
-        let mut shown: Vec<&Entry> = base
-            .iter()
-            .copied()
-            .filter(|e| self.status.is_none_or(|s| e.status == s))
-            .collect();
-        self.current_sort().apply(&mut shown);
-        let in_type = library.entries.iter().filter(of_type).count();
+        self.laid_out(Inputs::of(self).lists(library, today))
+    }
+
+    /// The lists as the view lays them out: a series as one row in a
+    /// long list.
+    fn laid_out<'a>(&self, lists: Lists<'a>) -> Listing<'a> {
+        let Lists {
+            wide,
+            base,
+            shown,
+            in_type,
+        } = lists;
         let rows = if self.groups_series(shown.len(), self.view_mode()) {
             browse::group_series(&shown)
         } else {
@@ -1797,6 +1795,202 @@ impl State {
             in_type,
         }
     }
+}
+
+/// Everything the filtered and sorted lists are made from, besides the
+/// library and the day: the lists are worked out from these alone
+/// (`Inputs::lists`), so two states with the same inputs have the same
+/// lists, which `Listings` goes by.
+#[derive(Debug, Clone, PartialEq)]
+struct Inputs {
+    types: BTreeSet<MediaType>,
+    filter: Filter,
+    query: String,
+    picked: crate::movie_dates::Picked,
+    status: Option<EntryStatus>,
+    sort: Sort,
+    /// Music's tabs are on show, where a search also looks at the tracks.
+    tracks: bool,
+    /// And the tab is Songs, which lists from every album it finds.
+    songs: bool,
+}
+
+impl Inputs {
+    fn of(state: &State) -> Inputs {
+        let tracks = music_tabs_shown(state);
+        Inputs {
+            types: state.types.clone(),
+            filter: state.filter.clone(),
+            query: state.query.clone(),
+            picked: state.picked.clone(),
+            status: state.status,
+            sort: state.current_sort(),
+            tracks,
+            songs: tracks && state.music_tab == MusicTab::Songs,
+        }
+    }
+
+    /// Whether these are `state`'s, without making its own to compare.
+    fn are_of(&self, state: &State) -> bool {
+        let tracks = music_tabs_shown(state);
+        self.tracks == tracks
+            && self.songs == (tracks && state.music_tab == MusicTab::Songs)
+            && self.status == state.status
+            && self.sort == state.current_sort()
+            && self.types == state.types
+            && self.query == state.query
+            && self.filter == state.filter
+            && self.picked == state.picked
+    }
+
+    fn lists<'a>(&self, library: &'a Library, today: Date) -> Lists<'a> {
+        // A search looks at seasonal-only entries too, as on the phone.
+        let filter = if self.query.trim().is_empty() {
+            self.filter.clone()
+        } else {
+            Filter {
+                include_seasonal: true,
+                ..self.filter.clone()
+            }
+        };
+        let of_type = |e: &&Entry| self.types.is_empty() || self.types.contains(&e.media);
+        // The Songs tab also keeps every album: the words may be in a
+        // track only its fetched list holds.
+        let wide: Vec<&Entry> = library
+            .entries
+            .iter()
+            .filter(of_type)
+            .filter(|e| {
+                filter.matches_by(e, today, &self.picked)
+                    && (browse::matches_search(e, &self.query)
+                        || self.tracks && crate::music::may_list_tracks(e, &self.query))
+            })
+            .collect();
+        let base: Vec<&Entry> = if !self.tracks || self.songs {
+            wide.clone()
+        } else {
+            // Without the albums only the Songs tab lists from.
+            wide.iter()
+                .copied()
+                .filter(|e| browse::matches_search(e, &self.query))
+                .collect()
+        };
+        let mut shown: Vec<&Entry> = base
+            .iter()
+            .copied()
+            .filter(|e| self.status.is_none_or(|s| e.status == s))
+            .collect();
+        self.sort.apply(&mut shown);
+        let in_type = library.entries.iter().filter(of_type).count();
+        Lists {
+            wide,
+            base,
+            shown,
+            in_type,
+        }
+    }
+}
+
+/// `Listing` before it is laid out in rows.
+struct Lists<'a> {
+    wide: Vec<&'a Entry>,
+    base: Vec<&'a Entry>,
+    shown: Vec<&'a Entry>,
+    in_type: usize,
+}
+
+/// The lists made last, kept by the app so that a message works them out
+/// once and not once for the covers to fetch, once for the pictures to
+/// keep, once for each of Music's tabs beside and once more for the
+/// view: each with the library's revision (`LibraryRepository::revision`),
+/// the day and the inputs it was made from, as places in the library's
+/// entries. A few are kept, the newest first.
+#[derive(Debug, Default)]
+pub struct Listings(std::cell::RefCell<Vec<Listed>>);
+
+#[derive(Debug)]
+struct Listed {
+    revision: u64,
+    today: Date,
+    inputs: Inputs,
+    wide: Vec<u32>,
+    base: Vec<u32>,
+    shown: Vec<u32>,
+    in_type: usize,
+}
+
+impl Listings {
+    /// The current list, Music's two other tabs, and a few to go back to.
+    const KEPT: usize = 8;
+
+    fn lists<'a>(
+        &self,
+        state: &State,
+        library: &'a Library,
+        revision: u64,
+        today: Date,
+    ) -> Lists<'a> {
+        let mut kept = self.0.borrow_mut();
+        let entries = &library.entries;
+        let found = kept.iter().position(|listed| {
+            listed.revision == revision && listed.today == today && listed.inputs.are_of(state)
+        });
+        if let Some(place) = found {
+            let listed = kept.remove(place);
+            let of = |places: &[u32]| -> Option<Vec<&'a Entry>> {
+                places.iter().map(|&i| entries.get(i as usize)).collect()
+            };
+            // The places are this library's, by its revision; were one
+            // ever not, the lists are simply made again.
+            if let (Some(wide), Some(base), Some(shown)) =
+                (of(&listed.wide), of(&listed.base), of(&listed.shown))
+            {
+                let in_type = listed.in_type;
+                kept.insert(0, listed);
+                return Lists {
+                    wide,
+                    base,
+                    shown,
+                    in_type,
+                };
+            }
+        }
+        let inputs = Inputs::of(state);
+        let lists = inputs.lists(library, today);
+        let start = entries.as_ptr() as usize;
+        let places = |list: &[&Entry]| -> Vec<u32> {
+            list.iter()
+                .map(|&e| {
+                    ((std::ptr::from_ref(e) as usize - start) / std::mem::size_of::<Entry>()) as u32
+                })
+                .collect()
+        };
+        kept.insert(
+            0,
+            Listed {
+                revision,
+                today,
+                inputs,
+                wide: places(&lists.wide),
+                base: places(&lists.base),
+                shown: places(&lists.shown),
+                in_type: lists.in_type,
+            },
+        );
+        kept.truncate(Self::KEPT);
+        lists
+    }
+}
+
+/// `state.listing` for the app's library, from the lists made before
+/// when the library, the day and what `state` asks for are the same
+/// (`Listings`). `state` is the library's own, or a copy on another of
+/// Music's tabs.
+pub fn listed<'a>(app: &'a App, state: &State) -> Listing<'a> {
+    let lists = app
+        .listings
+        .lists(state, app.repo.library(), app.repo.revision(), app.today);
+    state.laid_out(lists)
 }
 
 pub struct Listing<'a> {
@@ -1815,12 +2009,11 @@ pub struct Listing<'a> {
 pub fn view<'a>(app: &'a App) -> Element<'a, AppMessage> {
     let tokens = app.tokens();
     let state = &app.library;
-    let library = app.repo.library();
     // The filtered, sorted library: the lists, Home's toolbar and the tag
     // picker want it, a page and Coming soon do not, and it is not cheap
     // on a large library to make on every frame of a slide.
     let listing = std::cell::OnceCell::new();
-    let listing = || listing.get_or_init(|| state.listing(library, app.today));
+    let listing = || listing.get_or_init(|| listed(app, state));
 
     let mode = panel(app);
     // The toolbar and the chips (or a page's back row) span the content's
@@ -1950,6 +2143,73 @@ mod tests {
 
     fn today() -> Date {
         Date::parse("2026-10-19").unwrap()
+    }
+
+    /// The lists kept from before are the lists made anew, whatever the
+    /// state asks for and whenever the library changes.
+    #[test]
+    fn the_lists_kept_are_the_lists_made_anew() {
+        use crate::repo::Operation;
+        let same = |app: &App, state: &State| {
+            let ids = |list: &[&Entry]| list.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+            let fresh = state.listing(app.repo.library(), app.today);
+            for _ in 0..2 {
+                let kept = listed(app, state);
+                assert_eq!(ids(&kept.wide), ids(&fresh.wide));
+                assert_eq!(ids(&kept.base), ids(&fresh.base));
+                assert_eq!(ids(&kept.shown), ids(&fresh.shown));
+                assert_eq!(kept.rows, fresh.rows);
+                assert_eq!(kept.in_type, fresh.in_type);
+            }
+        };
+        let states = |app: &App| {
+            let mut states = vec![app.library.clone()];
+            let with = |change: &dyn Fn(&mut State)| {
+                let mut state = app.library.clone();
+                change(&mut state);
+                state
+            };
+            for media in MediaType::ALL {
+                states.push(with(&|s| s.types = BTreeSet::from([media])));
+            }
+            for tab in MusicTab::ALL {
+                states.push(with(&|s| {
+                    s.types = BTreeSet::from([MediaType::Music]);
+                    s.music_tab = tab;
+                    s.query = "blue".into();
+                }));
+            }
+            states.push(with(&|s| s.status = Some(EntryStatus::Done)));
+            states.push(with(&|s| s.sort = Sort::TitleAz));
+            states.push(with(&|s| s.query = "the".into()));
+            states.push(with(&|s| s.filter.rating = Some((8, 10))));
+            states.push(with(&|s| {
+                s.types = BTreeSet::from([MediaType::Movies]);
+                s.force_long = true;
+            }));
+            states
+        };
+        let mut app = App::new(crate::screens::Screen::Library);
+        // More states than are kept, twice over, and in both orders.
+        for state in states(&app).iter().chain(states(&app).iter().rev()) {
+            same(&app, state);
+        }
+        // A change to the library: every list is made again.
+        let id = app.repo.library().entries[0].id.clone();
+        app.apply(Operation::DeleteEntry { id: id.clone() });
+        for state in &states(&app) {
+            same(&app, state);
+            assert!(listed(&app, state).wide.iter().all(|e| e.id != id));
+        }
+        // Another day, and another repository in its place.
+        app.today = Date::parse("2031-01-01").unwrap();
+        for state in &states(&app) {
+            same(&app, state);
+        }
+        app.repo = Box::new(crate::repo::FixtureLibraryRepository::load().unwrap());
+        for state in &states(&app) {
+            same(&app, state);
+        }
     }
 
     #[test]

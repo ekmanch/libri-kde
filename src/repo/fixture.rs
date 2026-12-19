@@ -8,12 +8,14 @@ use super::{LibraryRepository, Operation, RepoError};
 #[derive(Debug, Clone)]
 pub struct FixtureLibraryRepository {
     library: Library,
+    revision: u64,
 }
 
 impl FixtureLibraryRepository {
     pub fn load() -> Result<Self, serde_json::Error> {
         Ok(FixtureLibraryRepository {
             library: codec::decode(fixtures::LIBRARY_JSON)?,
+            revision: super::next_revision(),
         })
     }
 }
@@ -23,7 +25,10 @@ impl FixtureLibraryRepository {
     /// one, which its states change and nothing writes.
     #[cfg(debug_assertions)]
     pub fn of(library: Library) -> Self {
-        FixtureLibraryRepository { library }
+        FixtureLibraryRepository {
+            library,
+            revision: super::next_revision(),
+        }
     }
 }
 
@@ -37,16 +42,23 @@ impl LibraryRepository for FixtureLibraryRepository {
         let mut next = self.library.clone();
         operation.apply_to(&mut next)?;
         self.library = next;
+        self.revision = super::next_revision();
         Ok(&self.library)
     }
 
     fn delete(&mut self) -> std::io::Result<()> {
         self.library = Library::default();
+        self.revision = super::next_revision();
         Ok(())
     }
 
     fn replace(&mut self, library: Library) {
         self.library = library;
+        self.revision = super::next_revision();
+    }
+
+    fn revision(&self) -> u64 {
+        self.revision
     }
 }
 

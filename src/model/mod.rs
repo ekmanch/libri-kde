@@ -31,6 +31,37 @@ pub struct Library {
     pub entries: Vec<Entry>,
     #[serde(default)]
     pub plans: Vec<Plan>,
+    /// Where each entry is, by id (`Library::entry`). Not part of the
+    /// file, and no part of what makes two libraries equal.
+    #[serde(skip)]
+    index: Index,
+}
+
+/// Where each entry of a library is in `entries`, by id, made the first
+/// time an entry is asked for. A copy of a library starts without one,
+/// and every change is made on a copy (`repo`), so the index is that of
+/// the entries as they are; an answer is checked against the entry all
+/// the same, so entries changed in place are still found, by looking
+/// through them.
+#[derive(Default)]
+struct Index(std::sync::OnceLock<std::collections::HashMap<String, usize>>);
+
+impl Clone for Index {
+    fn clone(&self) -> Self {
+        Index::default()
+    }
+}
+
+impl PartialEq for Index {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Index {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Index")
+    }
 }
 
 impl Default for Library {
@@ -40,6 +71,7 @@ impl Default for Library {
             tags: BTreeMap::new(),
             entries: Vec::new(),
             plans: Vec::new(),
+            index: Index::default(),
         }
     }
 }
@@ -50,7 +82,18 @@ impl Library {
     }
 
     pub fn entry(&self, id: &str) -> Option<&Entry> {
-        self.entries.iter().find(|entry| entry.id == id)
+        let index = self.index.0.get_or_init(|| {
+            let mut places = std::collections::HashMap::with_capacity(self.entries.len());
+            for (place, entry) in self.entries.iter().enumerate() {
+                places.entry(entry.id.clone()).or_insert(place);
+            }
+            places
+        });
+        let found = index.get(id).and_then(|&place| self.entries.get(place));
+        match found {
+            Some(entry) if entry.id == id => Some(entry),
+            _ => self.entries.iter().find(|entry| entry.id == id),
+        }
     }
 
     pub fn plan(&self, id: &str) -> Option<&Plan> {
@@ -194,6 +237,32 @@ impl Library {
 mod tests {
     use super::*;
     use crate::fixtures;
+
+    #[test]
+    fn an_entry_is_found_by_its_id_also_after_the_entries_changed_in_place() {
+        let mut library = codec::decode(fixtures::LIBRARY_JSON).unwrap();
+        let (first, last) = (
+            library.entries[0].id.clone(),
+            library.entries.last().unwrap().id.clone(),
+        );
+        assert_eq!(library.entry(&first).map(|e| &e.id), Some(&first));
+        assert_eq!(library.entry("movies/nope"), None);
+        // The places are remembered now; entries moved, removed and added
+        // in place are found all the same.
+        library.entries.remove(0);
+        assert_eq!(library.entry(&first), None);
+        assert_eq!(library.entry(&last).map(|e| &e.id), Some(&last));
+        let mut added = library.entries[0].clone();
+        added.id = "movies/new".into();
+        library.entries.insert(0, added);
+        assert_eq!(
+            library.entry("movies/new").map(|e| e.id.as_str()),
+            Some("movies/new")
+        );
+        assert_eq!(library.entry(&last).map(|e| &e.id), Some(&last));
+        // A copy is equal whatever either remembers.
+        assert_eq!(library.clone(), library);
+    }
 
     #[test]
     fn the_fixture_decodes_into_the_model() {

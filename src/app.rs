@@ -228,6 +228,8 @@ pub struct App {
     /// The pictures kept decoded for the list on show and the lists
     /// beside it (`keep`).
     pub kept: keep::Kept,
+    /// The library's lists as last worked out (`library::Listings`).
+    pub listings: library::Listings,
     /// The owner's own covers in the library repo: the files GitHub
     /// lists under `covers/`, and the copies on this computer.
     pub covers: Covers,
@@ -874,6 +876,7 @@ impl App {
             lookups: Arc::new(Service::fake()),
             artwork: Artwork::default(),
             kept: keep::Kept::default(),
+            listings: library::Listings::default(),
             covers: Covers::default(),
             photos_dropped: Vec::new(),
             dropped: Vec::new(),

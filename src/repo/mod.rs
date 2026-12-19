@@ -16,6 +16,13 @@ use crate::model::{
     Track,
 };
 
+/// The next revision: one count for every repository, so the library of
+/// another repository put in a repository's place never has its number.
+pub fn next_revision() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub trait LibraryRepository {
     /// The current library.
     fn library(&self) -> &Library;
@@ -41,6 +48,11 @@ pub trait LibraryRepository {
     fn canonical_sha(&self) -> String {
         crate::github::blob_sha(crate::model::codec::encode(self.library()).as_bytes())
     }
+
+    /// A number that is another one after every change to the library,
+    /// and for every repository: what was worked out from the library
+    /// (the lists, `screens::library::Listings`) is good while it stays.
+    fn revision(&self) -> u64;
 }
 
 /// Every change to the library. Each is small and named, with a readable

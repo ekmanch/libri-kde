@@ -25,6 +25,7 @@ pub struct LocalLibraryRepository {
     /// The blob sha of the canonical form, once asked for; forgotten
     /// with every change.
     sha: std::cell::OnceCell<String>,
+    revision: u64,
 }
 
 /// Why the library at a path could not be opened.
@@ -67,6 +68,7 @@ impl LocalLibraryRepository {
                         written: Some(text),
                         canonical: false,
                         sha: std::cell::OnceCell::new(),
+                        revision: super::next_revision(),
                     });
                 }
                 Err(error) => {
@@ -92,6 +94,7 @@ impl LocalLibraryRepository {
             written: Some(text),
             canonical: true,
             sha: std::cell::OnceCell::new(),
+            revision: super::next_revision(),
         })
     }
 
@@ -105,6 +108,7 @@ impl LocalLibraryRepository {
     /// for before it (`storage::write_later`), where a failure is logged;
     /// the next change writes the file whole again.
     fn write(&mut self) {
+        self.revision = super::next_revision();
         self.sha = std::cell::OnceCell::new();
         let text = codec::encode(&self.library);
         self.canonical = true;
@@ -137,12 +141,17 @@ impl LibraryRepository for LocalLibraryRepository {
         self.written = None;
         self.canonical = false;
         self.sha = std::cell::OnceCell::new();
+        self.revision = super::next_revision();
         storage::remove_if_exists(&self.path)
     }
 
     fn replace(&mut self, library: Library) {
         self.library = library;
         self.write();
+    }
+
+    fn revision(&self) -> u64 {
+        self.revision
     }
 
     fn canonical_sha(&self) -> String {
@@ -168,13 +177,13 @@ mod tests {
     }
 
     #[test]
-    fn the_sha_follows_every_change() {
+    fn the_sha_and_the_revision_follow_every_change() {
         let sha = |repo: &LocalLibraryRepository| {
             crate::github::blob_sha(codec::encode(repo.library()).as_bytes())
         };
         let dir = TempDir::new("local");
         let mut repo = open(&dir);
-        let first = repo.canonical_sha();
+        let (first, revision) = (repo.canonical_sha(), repo.revision());
         assert_eq!(first, sha(&repo));
         assert_eq!(repo.canonical_sha(), first);
         repo.apply(Operation::SetStatus {
@@ -182,9 +191,12 @@ mod tests {
             status: EntryStatus::Want,
         })
         .unwrap();
+        assert_ne!(repo.revision(), revision);
         assert_ne!(repo.canonical_sha(), first);
         assert_eq!(repo.canonical_sha(), sha(&repo));
+        let revision = repo.revision();
         repo.replace(codec::decode(fixtures::LIBRARY_JSON).unwrap());
+        assert_ne!(repo.revision(), revision);
         assert_eq!(repo.canonical_sha(), first);
         // A file written by hand, not in the canonical form: the sha is
         // the canonical form's all the same.
@@ -193,6 +205,8 @@ mod tests {
         let repo = open(&dir);
         assert_eq!(repo.canonical_sha(), first);
         assert_ne!(first, crate::github::blob_sha(loose.as_bytes()));
+        // Another repository never has a number this one had.
+        assert_ne!(open(&dir).revision(), repo.revision());
     }
 
     #[test]
