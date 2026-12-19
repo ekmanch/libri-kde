@@ -1001,18 +1001,20 @@ mod tests {
             .of(entry)
             .expect("a rating from the fake");
         let label = place(&app, "RATING").expect("the Rating label");
-        let source = place(&app, "TMDB").expect("the source under it");
-        let score = place(&app, &rating.score_text()).expect("the score");
-        assert!(place(&app, "/ 10").is_some());
-        // The star, 12 px, and the gap of 4 before the source.
-        assert_eq!(source.x, label.x + 16.0);
-        assert!(score.x > source.x + source.width);
-        assert!((source.y - (label.y + label.height) - 3.0).abs() < 0.5);
+        let score = place(&app, &rating.score_text()).expect("the score under it");
+        let scale = place(&app, "/ 10").expect("the scale");
+        // The source is in the tooltip, never on the line.
+        assert_eq!(rating.source_text(), "TMDB");
+        assert_eq!(place(&app, "TMDB"), None);
+        // The star, 12 px, and the gap of 4 before the score.
+        assert_eq!(score.x, label.x + 16.0);
+        assert_eq!(scale.x, score.x + score.width + 4.0);
+        assert!((score.y - (label.y + label.height) - 3.0).abs() < 0.5);
         let status = place(&app, "STATUS").expect("the Status label");
 
         // No rating from any source: the label alone, and nothing moved.
         app.public_ratings = crate::public_rating::Store::default();
-        assert_eq!(place(&app, "TMDB"), None);
+        assert_eq!(place(&app, "/ 10"), None);
         assert_eq!(place(&app, "STATUS"), Some(status));
         let alone = place(&app, "RATING").expect("the Rating label");
         assert_eq!(alone.x, label.x);

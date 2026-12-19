@@ -1485,6 +1485,15 @@ fn capture_every_screen() {
         ),
         (Screen::Library, ("edit-tag-picker", edit_baby_tags)),
         (Screen::Library, ("details-tag-picker", details_baby_tags)),
+        // The public rating's line with its tooltip (the loop below points
+        // at the line of a "-tooltip" capture).
+        (
+            Screen::Library,
+            ("details-rating-tooltip", |app| {
+                show_type(app, MediaType::Movies);
+                select(app, "movies/die-hard-1988");
+            }),
+        ),
         (
             Screen::Library,
             ("details-new-tag", |app| {
@@ -2548,6 +2557,19 @@ fn capture_every_screen() {
                 // once, wait, then take the capture.
                 let _ = ui.snapshot(&iced_theme).unwrap();
                 std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+            if name.ends_with("-tooltip") {
+                // A tooltip opens half a second after the pointer comes.
+                let line = ui.find("/ 10").expect("the public rating").bounds();
+                let moved = || {
+                    [iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+                        position: line.center(),
+                    })]
+                };
+                ui.point_at(line.center());
+                let _ = ui.simulate(moved());
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                let _ = ui.simulate(moved());
             }
             let snapshot = ui.snapshot(&iced_theme).unwrap();
 

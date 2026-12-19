@@ -180,17 +180,45 @@ pub fn tooltip<'a, Message: 'a>(
     label: String,
     tokens: &Tokens,
 ) -> Element<'a, Message> {
-    let tokens = *tokens;
-    iced::widget::tooltip(
+    tooltip_at(
         content,
-        text(label).size(12.5),
+        label,
         iced::widget::tooltip::Position::FollowCursor,
+        12.0,
+        tokens,
     )
-    .padding(8)
-    .gap(12)
-    .delay(std::time::Duration::from_millis(500))
-    .style(move |_| panel_style(&tokens, 6.0))
-    .into()
+}
+
+/// The same tooltip under `content` instead of by the pointer, for a
+/// line that should stay readable while it shows (the public rating).
+pub fn tooltip_below<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    label: String,
+    tokens: &Tokens,
+) -> Element<'a, Message> {
+    tooltip_at(
+        content,
+        label,
+        iced::widget::tooltip::Position::Bottom,
+        4.0,
+        tokens,
+    )
+}
+
+fn tooltip_at<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    label: String,
+    position: iced::widget::tooltip::Position,
+    gap: f32,
+    tokens: &Tokens,
+) -> Element<'a, Message> {
+    let tokens = *tokens;
+    iced::widget::tooltip(content, text(label).size(12.5), position)
+        .padding(8)
+        .gap(gap)
+        .delay(std::time::Duration::from_millis(500))
+        .style(move |_| panel_style(&tokens, 6.0))
+        .into()
 }
 
 /// The mockup's thin scrollbar.

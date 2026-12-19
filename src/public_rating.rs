@@ -116,6 +116,16 @@ impl PublicRating {
         format!("/ {}", self.provider.scale())
     }
 
+    /// What the line's tooltip says: the source that answered, and for
+    /// Steam what its number is, "Steam, 98% positive", since that one is
+    /// a share of reviews and not an average.
+    pub fn source_text(&self) -> String {
+        match self.provider {
+            Provider::Steam => format!("Steam, {}% positive", self.score_text()),
+            provider => provider.name().to_owned(),
+        }
+    }
+
     fn from_json(json: &Value) -> Option<PublicRating> {
         let provider = Provider::from_key(json["source"].as_str()?)?;
         PublicRating::new(provider, json["score"].as_f64()?)
@@ -377,6 +387,21 @@ mod tests {
             ),
             ("Apple Books", "4.0".into(), "/ 5".into())
         );
+    }
+
+    #[test]
+    fn the_tooltip_names_the_source_and_what_a_steam_score_is() {
+        let text = |provider, score| {
+            PublicRating::new(provider, score)
+                .expect("a score")
+                .source_text()
+        };
+        assert_eq!(text(Provider::Tmdb, 7.6), "TMDB");
+        assert_eq!(text(Provider::Igdb, 84.0), "IGDB");
+        assert_eq!(text(Provider::AppleBooks, 4.3), "Apple Books");
+        assert_eq!(text(Provider::Steam, 97.6), "Steam, 98% positive");
+        assert_eq!(text(Provider::AniList, 8.6), "AniList");
+        assert_eq!(text(Provider::OpenLibrary, 4.1), "Open Library");
     }
 
     #[test]
