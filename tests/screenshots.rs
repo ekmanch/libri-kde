@@ -2567,7 +2567,9 @@ fn capture_every_screen() {
 
 /// The accent picker's picks: Home and Settings › Appearance in Light and
 /// Graphite with Pastel Mauve, Vivid Amber and Mono, to
-/// `screenshots/accents/`; with `LIBRI_SHOT_ACCENTS=all` every accent, on Home only.
+/// `screenshots/accents/`; with `LIBRI_SHOT_ACCENTS=all` every accent instead,
+/// on Home, the movies (the grid with a title open) and the music (the
+/// albums with one open).
 #[test]
 #[ignore = "writes PNGs; run with --ignored"]
 fn capture_the_accents() {
@@ -2590,17 +2592,41 @@ fn capture_the_accents() {
             Accent::Mono,
         ]
     };
-    for (screen, what) in [(Screen::Library, "home"), (Screen::Settings, "appearance")] {
-        // Every accent is for judging the colors, which Home shows.
-        if all && screen == Screen::Settings {
-            continue;
-        }
+    let pages: Vec<(Screen, Variant)> = if all {
+        // Every accent is for judging the colors in use: Home and two types
+        // with a title open in the panel.
+        vec![
+            (Screen::Library, ("home", nothing)),
+            (
+                Screen::Library,
+                ("movies", |app| {
+                    show_type(app, MediaType::Movies);
+                    let _ = app.update(Message::Library(library::Message::SetView(View::Grid)));
+                    select(app, "movies/die-hard-1988");
+                }),
+            ),
+            (
+                Screen::Library,
+                ("music", |app| {
+                    albums(app, View::List);
+                    select(app, KIND_OF_BLUE);
+                }),
+            ),
+        ]
+    } else {
+        vec![
+            (Screen::Library, ("home", nothing)),
+            (Screen::Settings, ("appearance", nothing)),
+        ]
+    };
+    for (screen, (what, change)) in pages {
         for (theme, look) in [(Theme::Light, "light"), (Theme::Graphite, "dark")] {
             for accent in accents.iter().copied() {
                 let mut app = App::new(screen);
                 app.settings.theme = ThemeChoice::Fixed(theme);
                 app.settings.accent = accent;
                 app.today = Date::parse("2026-10-19").unwrap();
+                change(&mut app);
                 // A little taller for Settings, so the picker is whole.
                 let size = if screen == Screen::Settings {
                     iced::Size::new(app::WINDOW_SIZE.width, 1000.0)
