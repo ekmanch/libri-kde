@@ -189,9 +189,10 @@ pub fn tooltip<'a, Message: 'a>(
     )
 }
 
-/// The same tooltip under `content` instead of by the pointer, for a
+/// The same tooltip over `content` instead of by the pointer, for a
 /// line that should stay readable while it shows (the public rating).
-pub fn tooltip_below<'a, Message: 'a>(
+/// Over it and not under, where the pointer's arrow would cover the label.
+pub fn tooltip_above<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
     label: String,
     tokens: &Tokens,
@@ -199,7 +200,7 @@ pub fn tooltip_below<'a, Message: 'a>(
     tooltip_at(
         content,
         label,
-        iced::widget::tooltip::Position::Bottom,
+        iced::widget::tooltip::Position::Top,
         4.0,
         tokens,
     )

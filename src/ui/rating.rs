@@ -4,7 +4,7 @@
 use iced::widget::{Column, button, container, row, text};
 use iced::{Background, Border, Center, Element, Fill};
 
-use super::{Align, FocusExt, Icon, Popover, icon, panel_style, row_style, tooltip_below};
+use super::{Align, FocusExt, Icon, Popover, icon, panel_style, row_style, tooltip_above};
 use crate::public_rating::PublicRating;
 use crate::theme::{Tokens, font, size};
 
@@ -27,7 +27,7 @@ pub fn public_rating<'a, Message: 'a>(
     ]
     .spacing(4)
     .align_y(Center);
-    tooltip_below(line, rating.source_text(), tokens)
+    tooltip_above(line, rating.source_text(), tokens)
 }
 
 /// `align` says which edge of the button the picker lines up with: the

@@ -468,6 +468,7 @@ Artist photos from Apple Music, kept in the library repo (owner's decisions of 2
 - [ ] Phone: `_byYear` in `lib/features/library/library_sort.dart` orders the titles of one year A to Z; order them by the whole release date as the desktop does (`Released::order`).
 - [x] Public rating under the details' Rating label (FigCraft 2026-12-19, "Row: RATING" and "Public rating rules (desktop)"): "☆ TMDB 7.6 / 10", one score from one source (TMDB for movies, shows and anime with AniList behind it for anime; IGDB with Steam behind it for games; Apple Books with Open Library behind it for books; none for music), asked when the details open and kept a week in `public_ratings.json` in the cache; no line when no source has a rating. Done 2026-12-19 (DESIGN.md "Public rating"; `src/public_rating.rs`, `src/lookup/steam.rs`); `cargo test --test lookup_live the_public_ratings -- --ignored`
 - [x] Public rating: the source off the line and into a hover tooltip (FigCraft 2026-12-19, "Row: RATING" and "Rating tooltip (dark|light)"): "☆ 7.6 / 10", and on hover "TMDB", or "Steam, 98% positive" for Steam's share, in the app's own tooltip (`ui::tooltip`). Done 2026-12-19 (DESIGN.md "Public rating")
+- [x] Public rating: the tooltip opens over the line, not under it, where the pointer's arrow covered it (`ui::tooltip_above`). Done 2026-12-19 (DESIGN.md "Public rating")
 
 ### Plans
 
