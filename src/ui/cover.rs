@@ -575,8 +575,8 @@ fn pill<'a, Message: 'a>(words: String, action: Option<(&'a str, Color)>) -> Ele
 }
 
 /// A choice tile with a chip across its cover's foot: "Not 2:3 · " and
-/// the action after it ("Adjust") in the accent, a button of its own
-/// over the tile's.
+/// the action after it ("Adjust") in `accent/link` as the dark themes
+/// draw it (`Tokens::badge_link`), a button of its own over the tile's.
 pub fn with_chip<'a, Message: Clone + 'a>(
     tile: Element<'a, Message>,
     width: f32,
@@ -590,7 +590,7 @@ pub fn with_chip<'a, Message: Clone + 'a>(
     use iced::widget::button;
 
     let cover_height = height_for(width - 2.0 * RING, square) + 2.0 * RING;
-    let chip = button(pill(words, Some((action, tokens.accent))))
+    let chip = button(pill(words, Some((action, tokens.badge_link))))
         .padding(0)
         .on_press(on_press)
         .style(|_, _| button::Style::default())

@@ -233,9 +233,9 @@ pub fn row_style(
     )
 }
 
-/// A row of the sidebar: the picked fill when `selected` (the selection
-/// gray on the dark themes, the accent on Light, where the row's content
-/// is drawn in `Tokens::on_selected`). Light's
+/// A row of the sidebar: `Tokens::nav_selected` when `selected` (on
+/// Light the pick at most at Pastel, where the row's content is drawn in
+/// `Tokens::on_selected`; on the dark themes a dark tint of it). Light's
 /// two-tone chrome is the hover gray itself, so the hover there is the
 /// selection gray.
 pub fn sidebar_row_style(
@@ -248,7 +248,12 @@ pub fn sidebar_row_style(
     } else {
         tokens.hover
     };
-    row_fills(tokens, selected.then_some(tokens.selected), hover, radius)
+    row_fills(
+        tokens,
+        selected.then_some(tokens.nav_selected),
+        hover,
+        radius,
+    )
 }
 
 /// The sidebar's Settings gear: marked with the selection gray in every
@@ -268,8 +273,8 @@ pub fn sidebar_gear_style(
 }
 
 /// A row of a list of pages inside a dialog (the Following window's
-/// kinds): selected as the sidebar's row is, with the plain hover, since
-/// a dialog is never the chrome.
+/// kinds): `Tokens::selected` when picked, with the plain hover, since a
+/// dialog is never the chrome.
 pub fn nav_row_style(
     tokens: &Tokens,
     selected: bool,

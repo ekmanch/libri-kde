@@ -227,13 +227,18 @@ fn sidebar<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, Message> {
         ]
         .spacing(6)
         .align_y(iced::alignment::Vertical::Bottom);
-        // On Plans the bars take each plan's own color. On Light the
-        // open plan's row is filled with the accent, where a bar in the
-        // accent would not show: it is drawn in the row's text color.
-        let (track, fill) = if selected && tokens.light {
-            (tokens.on_selected.scale_alpha(0.18), tokens.on_selected)
+        // On Plans the bars take each plan's own color, the season's or
+        // the accent's bar; on the other screens always the accent's, so
+        // a season never tints them. The open plan's row is filled, so
+        // its track is the one that shows on the fill, and a plain plan's
+        // bar the one that reads on it; a season's color stays.
+        let color = plans::plan_progress(app, plan, tokens);
+        let (track, fill) = if selected {
+            let seasonal = plans::shown_season(app, plan).is_some();
+            let bar = if seasonal { color } else { tokens.nav_progress };
+            (tokens.nav_track, bar)
         } else if on_plans {
-            (tokens.track, plans::plan_progress(app, plan, tokens))
+            (tokens.track, color)
         } else {
             (tokens.line, tokens.progress)
         };

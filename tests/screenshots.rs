@@ -2565,9 +2565,9 @@ fn capture_every_screen() {
     }
 }
 
-/// The accent picker's picks: Home and Settings › Appearance in Light and
-/// Graphite with Pastel Mauve, Vivid Amber and Mono, to
-/// `screenshots/accents/`; with `LIBRI_SHOT_ACCENTS=all` every accent instead,
+/// The accent picker's picks: Home, Settings › Appearance and a plan open
+/// (a plain one and a seasonal one) in Light and Graphite with Soft Green,
+/// Pastel Mauve, Vivid Amber and Mono, to `screenshots/accents/`; with `LIBRI_SHOT_ACCENTS=all` every accent instead,
 /// on Home, the movies (the grid with a title open) and the music (the
 /// albums with one open).
 #[test]
@@ -2587,6 +2587,7 @@ fn capture_the_accents() {
             .collect()
     } else {
         vec![
+            Accent::Color(Strength::Soft, Hue::Green),
             Accent::DEFAULT,
             Accent::Color(Strength::Vivid, Hue::Peach),
             Accent::Mono,
@@ -2614,9 +2615,28 @@ fn capture_the_accents() {
             ),
         ]
     } else {
+        // The sidebar's open plan row too: a plain plan (the seasonal
+        // touches off) and a seasonal one.
         vec![
             (Screen::Library, ("home", nothing)),
             (Screen::Settings, ("appearance", nothing)),
+            (
+                Screen::Plans,
+                ("plan", |app| {
+                    app.settings.seasonal = false;
+                    let _ = app.update(Message::Plans(plans::Message::ShowPlan(
+                        "halloween-2026".into(),
+                    )));
+                }),
+            ),
+            (
+                Screen::Plans,
+                ("plan-seasonal", |app| {
+                    let _ = app.update(Message::Plans(plans::Message::ShowPlan(
+                        "christmas-2026".into(),
+                    )));
+                }),
+            ),
         ]
     };
     for (screen, (what, change)) in pages {

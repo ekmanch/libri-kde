@@ -120,7 +120,9 @@ impl Preferences {
             version: VERSION,
             theme: theme_key(settings.theme).to_owned(),
             flat: settings.flat,
-            accent: accent_key(settings.accent),
+            // The pick as the theme shows it: a Soft pick is kept as its
+            // Pastel while a dark theme is on (`Accent::shown`).
+            accent: accent_key(settings.accent.shown(app.theme().is_light())),
             timeline: None,
             seasonal: None,
             platform: None,
@@ -416,7 +418,7 @@ mod tests {
         let mut app = App::new(Screen::Library);
         app.settings.theme = ThemeChoice::Fixed(Theme::Mocha);
         app.settings.flat = true;
-        app.settings.accent = Accent::Color(Strength::Soft, Hue::Cyan);
+        app.settings.accent = Accent::Color(Strength::Vivid, Hue::Cyan);
         app.library.sidebar_tags = SidebarTags::MostUsed;
         app.library.pins = vec!["horror".into(), "classic".into()];
         app.library.type_boxes = true;
@@ -447,7 +449,7 @@ mod tests {
             },
         );
         let preferences = Preferences::of(&app);
-        assert_eq!(preferences.accent, "soft:cyan");
+        assert_eq!(preferences.accent, "vivid:cyan");
         assert_eq!(preferences.version, 2);
         assert_eq!(preferences.theme, "mocha");
         let text = preferences.to_json();
@@ -475,6 +477,48 @@ mod tests {
         let old = Preferences::from_json("{\"version\": 1}").unwrap();
         assert!(old.just_released_on_home);
         assert_eq!(again.plans.styles, app.plans.styles);
+    }
+
+    /// A Soft pick made in Light is the Pastel of its color on a dark
+    /// theme, and that is what is saved there. Back in Light the Soft
+    /// returns while Libri runs; a Libri started since has the Pastel.
+    #[test]
+    fn a_soft_pick_is_kept_as_its_pastel_on_a_dark_theme() {
+        let soft = Accent::Color(Strength::Soft, Hue::Cyan);
+        let pastel = Accent::Color(Strength::Pastel, Hue::Cyan);
+        let mut app = App::new(Screen::Library);
+        app.settings.theme = ThemeChoice::Fixed(Theme::Light);
+        app.settings.accent = soft;
+        assert_eq!(Preferences::of(&app).accent, "soft:cyan");
+        assert_eq!(app.tokens().accent, soft.shade(true).accent);
+
+        app.settings.theme = ThemeChoice::Fixed(Theme::Graphite);
+        let dark = Preferences::of(&app);
+        assert_eq!(dark.accent, "pastel:cyan");
+        assert_eq!(app.tokens().accent, pastel.shade(false).accent);
+
+        // The same session, back in Light: Soft again.
+        app.settings.theme = ThemeChoice::Fixed(Theme::Light);
+        assert_eq!(Preferences::of(&app).accent, "soft:cyan");
+        assert_eq!(app.tokens().accent, soft.shade(true).accent);
+
+        // A restart on the dark theme, then Light: what dark had.
+        let mut restarted = App::new(Screen::Library);
+        Preferences::from_json(&dark.to_json())
+            .unwrap()
+            .apply_to(&mut restarted);
+        assert_eq!(restarted.settings.accent, pastel);
+        restarted.settings.theme = ThemeChoice::Fixed(Theme::Light);
+        assert_eq!(Preferences::of(&restarted).accent, "pastel:cyan");
+
+        // Pastel, Vivid and Mono are the same pick on every theme.
+        for accent in [
+            pastel,
+            Accent::Color(Strength::Vivid, Hue::Cyan),
+            Accent::Mono,
+        ] {
+            assert_eq!((accent.shown(true), accent.shown(false)), (accent, accent));
+        }
     }
 
     /// The accent of a file from before the picker's rows (version 1):

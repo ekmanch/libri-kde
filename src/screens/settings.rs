@@ -734,15 +734,23 @@ fn miniature<'a>(t: Tokens, part: Part) -> Element<'a, AppMessage> {
 /// of the picked one, 5 px outside the swatch.
 fn accent_picker<'a>(app: &App, tokens: &Tokens) -> Element<'a, AppMessage> {
     const CELL: f32 = 38.0;
-    let current = app.settings.accent;
+    // The dark themes have no Soft: a Soft pick shows as its Pastel, and
+    // the Soft row stays where it is but cannot be picked.
+    let current = app.settings.accent.shown(tokens.light);
     let rows = Column::with_children(theme::Strength::ALL.map(|strength| {
+        let off = strength == theme::Strength::Soft && !tokens.light;
         let label = text(strength.label())
             .size(theme::size::SECTION)
             .font(font::SEMIBOLD)
-            .color(tokens.text)
+            .color(if off { theme::LABEL_OFF } else { tokens.text })
             .width(59);
-        let swatches =
-            theme::Hue::ALL.map(|hue| accent_swatch(Accent::Color(strength, hue), current, tokens));
+        let swatches = theme::Hue::ALL.map(|hue| {
+            if off {
+                swatch_off(tokens)
+            } else {
+                accent_swatch(Accent::Color(strength, hue), current, tokens)
+            }
+        });
         row![label, Row::with_children(swatches).spacing(2)]
             .align_y(Center)
             .into()
@@ -765,13 +773,30 @@ fn accent_picker<'a>(app: &App, tokens: &Tokens) -> Element<'a, AppMessage> {
         .into()
 }
 
-/// One swatch of the picker, in Light's value on every theme, with its
-/// name as the tooltip ("Pastel Rose"). Soft swatches have an outline, so
-/// they show on white; the picked one has a 2 px ring in the text color.
+/// What a Soft swatch says on a dark theme.
+const SOFT_OFF: &str = "Soft colors are only available in light theme";
+
+/// A Soft swatch on a dark theme, in the place it has on Light: gray
+/// with the outline, not a button (nothing to press or to focus), the
+/// not-allowed pointer over it and `SOFT_OFF` as its tooltip.
+fn swatch_off<'a>(tokens: &Tokens) -> Element<'a, AppMessage> {
+    let line = tokens.line;
+    let disc = container(space()).width(28).height(28).style(move |_| {
+        container::background(theme::SWATCH_OFF)
+            .border(Border::default().rounded(14).width(1).color(line))
+    });
+    let cell = iced::widget::mouse_area(container(disc).center_x(38).center_y(38))
+        .interaction(iced::mouse::Interaction::NotAllowed);
+    ui::tooltip(cell, SOFT_OFF.into(), tokens)
+}
+
+/// One swatch of the picker, in the fill its theme draws, with its name
+/// as the tooltip ("Pastel Rose"). Soft swatches have an outline, so they
+/// show on white; the picked one has a 2 px ring in the text color.
 fn accent_swatch<'a>(accent: Accent, current: Accent, tokens: &Tokens) -> Element<'a, AppMessage> {
     let tokens = *tokens;
     let on = accent == current;
-    let color = accent.swatch();
+    let color = accent.swatch(tokens.light);
     let outlined = matches!(accent, Accent::Color(theme::Strength::Soft, _));
     let disc = container(space()).width(28).height(28).style(move |_| {
         let mut border = Border::default().rounded(14);

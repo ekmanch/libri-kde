@@ -248,9 +248,84 @@ impl Accent {
         }
     }
 
-    /// The picker's swatch: Light's value on every theme.
-    pub fn swatch(self) -> Color {
-        self.shade(true).accent
+    /// The picker's swatch: the fill the theme draws for the pick. (The
+    /// dark themes' Soft row is not drawn from this: it cannot be picked
+    /// there, `SWATCH_OFF`.)
+    pub fn swatch(self, light: bool) -> Color {
+        self.shade(light).accent
+    }
+
+    /// The pick as a theme shows it: the dark themes have no Soft, so a
+    /// Soft pick is the Pastel of its color there. The picker rings this
+    /// one and the preferences keep it, so Soft comes back with Light
+    /// only while Libri runs; after a restart Light has what dark had.
+    pub fn shown(self, light: bool) -> Accent {
+        match self {
+            Accent::Color(Strength::Soft, hue) if !light => Accent::Color(Strength::Pastel, hue),
+            other => other,
+        }
+    }
+
+    /// `surface/nav-selected` on the dark themes ("Accent rules
+    /// (desktop)", 2026-12-19): a dark tint of the color's Pastel, a
+    /// quarter of it over the design's #151515 (`NAV_BASE`).
+    const fn nav_tint(hue: Hue) -> u32 {
+        match hue {
+            Hue::Mauve => 0x423A4C,
+            Hue::Magenta => 0x4B3B4A,
+            Hue::Rose => 0x4B3B41,
+            Hue::Peach => 0x4D4038,
+            Hue::Green => 0x3A4839,
+            Hue::Cyan => 0x34464A,
+            Hue::Blue => 0x35404C,
+        }
+    }
+
+    /// The fill of the sidebar's selected row. Light: the pick's own
+    /// strength, capped at Pastel (a Vivid pick takes its color's
+    /// Pastel; Vivid stays on buttons and chips). The dark themes: the
+    /// tint of the color's Pastel, a Vivid pick's too, carried from the
+    /// design's #151515 to this theme's `chrome`, and on Glass the Pastel
+    /// as a veil of the same strength. None is the theme's selection
+    /// gray: Mono on the dark themes.
+    fn nav_fill(self, light: bool, glass: bool, chrome: Color) -> Option<Color> {
+        match self {
+            Accent::Mono => light.then(|| self.shade(true).accent),
+            Accent::Color(strength, hue) if light => {
+                let capped = match strength {
+                    Strength::Soft => Strength::Soft,
+                    Strength::Pastel | Strength::Vivid => Strength::Pastel,
+                };
+                Some(Accent::Color(capped, hue).shade(true).accent)
+            }
+            Accent::Color(_, hue) if glass => {
+                let pastel = Accent::Color(Strength::Pastel, hue).shade(false).accent;
+                Some(pastel.scale_alpha(NAV_TINT))
+            }
+            Accent::Color(_, hue) => {
+                let tint = hex(Accent::nav_tint(hue));
+                let carry = |tint: f32, chrome: f32, base: f32| {
+                    (tint + (1.0 - NAV_TINT) * (chrome - base)).clamp(0.0, 1.0)
+                };
+                Some(Color::from_rgb(
+                    carry(tint.r, chrome.r, NAV_BASE.r),
+                    carry(tint.g, chrome.g, NAV_BASE.g),
+                    carry(tint.b, chrome.b, NAV_BASE.b),
+                ))
+            }
+        }
+    }
+
+    /// A plain plan's bar on the sidebar's selected row. Light: the
+    /// Vivid bar of the pick's color, whatever its strength, which reads
+    /// on the row's fill; Mono and the dark themes: the pick's own bar.
+    fn nav_bar(self, light: bool) -> Color {
+        match self {
+            Accent::Color(_, hue) if light => {
+                Accent::Color(Strength::Vivid, hue).shade(true).progress
+            }
+            _ => self.shade(light).progress,
+        }
     }
 
     /// "Pastel Rose", "Vivid Amber", "Mono".
@@ -301,6 +376,16 @@ impl Accent {
         Accent::Color(Strength::Pastel, hue)
     }
 }
+
+/// The sidebar's selected row on the dark themes: how much of the Pastel
+/// its tint holds, and the background the design's values stand on.
+const NAV_TINT: f32 = 0.25;
+const NAV_BASE: Color = hex(0x151515);
+
+/// The accent picker's Soft row on the dark themes, where Soft cannot be
+/// picked: its swatches and its label.
+pub const SWATCH_OFF: Color = hex(0x3A3A3A);
+pub const LABEL_OFF: Color = hex(0x5E5E5E);
 
 /// Seasonal accents, used only inside a plan with a seasonal theme.
 pub const HALLOWEEN: Color = hex(0xF08A3C);
@@ -447,12 +532,28 @@ pub struct Tokens {
     /// The "#" of a tag in the sidebar: the accent on the dark themes, a
     /// mid gray on Light.
     pub mark: Color,
-    /// The fill of what is picked among its like: the sidebar's row, the
-    /// Following window's kind, an active filter chip. The accent on
-    /// Light, the selection gray on the dark themes.
+    /// The fill of what is picked among its like: the Following window's
+    /// kind, an active filter chip. The accent on Light, the selection
+    /// gray on the dark themes.
     pub selected: Color,
-    /// Text and icons on `selected`.
+    /// Text and icons on `selected`, and on `nav_selected`.
     pub on_selected: Color,
+    /// `surface/nav-selected`: the sidebar's selected row
+    /// (`Accent::nav_fill`). Light: the pick at its own strength, at most
+    /// Pastel, with the dark text. The dark themes: a dark tint of the
+    /// pick's Pastel with the light text, the selection gray for Mono.
+    /// Always the pick's, never a season's.
+    pub nav_selected: Color,
+    /// On the sidebar's selected row, the open plan's: the track of its
+    /// progress bar (white on Light, the chrome on the dark themes) and
+    /// a plain plan's bar (`Accent::nav_bar`). A seasonal plan's bar
+    /// keeps its season's color there as everywhere.
+    pub nav_track: Color,
+    pub nav_progress: Color,
+    /// `accent/link` on the dark pill across a cover's foot ("Not 2:3 ·
+    /// Adjust", `COVER_BADGE`): the dark themes' link color on every
+    /// theme, since the pill is dark on Light too.
+    pub badge_link: Color,
     /// The green of a connected state, and its faint card fill (Light
     /// alone fills the Connected row; see `connected_frame`).
     pub success: Color,
@@ -601,6 +702,10 @@ impl Tokens {
             mark: shade.accent,
             selected: selection,
             on_selected: text,
+            nav_selected: accent.nav_fill(light, glass, chrome).unwrap_or(selection),
+            nav_track: pick(hex(0xFFFFFF), Color { a: 1.0, ..chrome }),
+            nav_progress: accent.nav_bar(light),
+            badge_link: accent.shade(false).accent,
         }
         .with_shade(shade)
     }
@@ -1034,8 +1139,9 @@ mod tests {
                     "{}",
                     accent.name()
                 );
-                // The swatch is Light's value, whatever the theme.
-                assert_eq!(accent.swatch(), hex(fills[light]));
+                // The swatch is the theme's fill.
+                assert_eq!(accent.swatch(true), hex(fills[light]));
+                assert_eq!(accent.swatch(false), hex(fills[dark]));
             }
             // The dark Vivid's bar is its fill.
             assert_eq!(fills[4], bars[4], "{hue:?}");
@@ -1390,6 +1496,95 @@ mod tests {
             assert_eq!(light.type_text(media), light.text);
         }
         assert_eq!(light.type_color(MediaType::Games), hex(0xFF5A4F));
+    }
+
+    /// The sidebar's selected row ("Accent rules (desktop)", 2026-12-19),
+    /// for every pick. Light: the pick's own strength, at most Pastel,
+    /// with the dark text, while chips keep the pick itself. The dark
+    /// themes: the design's tint of the color's Pastel with the light
+    /// text, the selection gray for Mono. The open plan's row: a white
+    /// track and the Vivid bar on Light, the chrome as the track on dark.
+    #[test]
+    fn the_sidebars_selected_row_follows_the_pick() {
+        let tints = [
+            0x423A4C, 0x4B3B4A, 0x4B3B41, 0x4D4038, 0x3A4839, 0x34464A, 0x35404C,
+        ];
+        let light = |accent| Tokens::new(Theme::Light, accent);
+        // The design's dark theme: flat Charcoal, #151515.
+        let charcoal = |accent| Tokens::styled(Theme::Charcoal, accent, true);
+        let near = |a: Color, b: Color| {
+            [a.r - b.r, a.g - b.g, a.b - b.b]
+                .iter()
+                .all(|d| d.abs() <= 3.0 / 255.0)
+        };
+        for (hue, tint) in Hue::ALL.into_iter().zip(tints) {
+            let [soft, pastel, vivid] = Strength::ALL.map(|s| Accent::Color(s, hue));
+            assert_eq!(light(soft).nav_selected, soft.shade(true).accent);
+            assert_eq!(light(pastel).nav_selected, pastel.shade(true).accent);
+            assert_eq!(light(vivid).nav_selected, pastel.shade(true).accent);
+            // Vivid stays on buttons and chips.
+            assert_eq!(light(vivid).selected, vivid.shade(true).accent);
+            assert_eq!(light(vivid).accent, vivid.shade(true).accent);
+            for accent in [soft, pastel, vivid] {
+                let name = accent.name();
+                let t = light(accent);
+                assert_eq!(t.on_selected, ON_LIGHT, "{name}");
+                assert!(contrast(ON_LIGHT, t.nav_selected) >= 4.5, "{name}");
+                assert_eq!(t.nav_track, hex(0xFFFFFF), "{name}");
+                assert_eq!(t.nav_progress, vivid.shade(true).progress, "{name}");
+
+                let d = charcoal(accent);
+                assert_eq!(d.nav_selected, hex(tint), "{name}");
+                assert_eq!(d.on_selected, d.text, "{name}");
+                assert!(contrast(d.text, d.nav_selected) >= 4.5, "{name}");
+                // The count, secondary text, is a little under AA on the
+                // tint (3.8 to 4.3), as the design draws it.
+                assert!(contrast(d.sub, d.nav_selected) >= 3.8, "{name}");
+                assert_eq!(d.nav_track, hex(0x151515), "{name}");
+                assert_eq!(d.nav_progress, d.progress, "{name}");
+                // The rest of what is picked keeps the gray.
+                assert_eq!(d.selected, d.selection, "{name}");
+                // "Adjust" on a cover's dark pill: the dark link color.
+                assert_eq!(t.badge_link, accent.shade(false).accent, "{name}");
+                assert_eq!(d.badge_link, d.ink, "{name}");
+
+                // Another chrome: the same quarter of the Pastel over it.
+                let fill = pastel.shade(false).accent;
+                for (theme, flat) in [
+                    (Theme::Graphite, false),
+                    (Theme::Graphite, true),
+                    (Theme::Charcoal, false),
+                    (Theme::Mocha, false),
+                    (Theme::Mocha, true),
+                ] {
+                    let t = Tokens::styled(theme, accent, flat);
+                    let mix = |c: f32, f: f32| 0.75 * c + 0.25 * f;
+                    let mixed = Color::from_rgb(
+                        mix(t.chrome.r, fill.r),
+                        mix(t.chrome.g, fill.g),
+                        mix(t.chrome.b, fill.b),
+                    );
+                    assert!(near(t.nav_selected, mixed), "{name} on {theme:?}");
+                    assert_eq!(t.nav_track, t.chrome);
+                    assert!(contrast(t.text, t.nav_selected) >= 4.5);
+                }
+                // Glass: the Pastel as a veil, the track solid.
+                let glass = Tokens::new(Theme::Glass, accent);
+                assert_eq!(glass.nav_selected, fill.scale_alpha(0.25), "{name}");
+                assert_eq!(glass.nav_track, hex(0x151515));
+            }
+        }
+        let mono = light(Accent::Mono);
+        assert_eq!(
+            [mono.nav_selected, mono.nav_progress],
+            [hex(0xDCDCDC), hex(0x8A8A8A)]
+        );
+        assert_eq!(charcoal(Accent::Mono).nav_selected, hex(0x363636));
+        for theme in [Theme::Graphite, Theme::Charcoal, Theme::Mocha, Theme::Glass] {
+            let t = Tokens::new(theme, Accent::Mono);
+            assert_eq!(t.nav_selected, t.selection);
+            assert_eq!(t.nav_progress, hex(0xE6E6E6));
+        }
     }
 
     /// A seasonal plan's color replaces the accent, bars and all, with
