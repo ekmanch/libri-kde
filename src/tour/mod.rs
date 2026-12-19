@@ -278,6 +278,7 @@ impl Base {
         app.apple = self.apple.clone();
         app.discover = discover::State::at(Some(&self.cache));
         app.movie_dates = movie_dates::Store::at(Some(&self.cache));
+        app.public_ratings = crate::public_rating::Store::at(Some(&self.cache));
         app.season_parts = season_parts::read(Some(&self.cache));
         app.shared = shared::Store::at(&self.data);
         app.shared_changed();
@@ -508,6 +509,8 @@ impl Tour {
 fn busy(app: &App) -> Option<&'static str> {
     if app.artwork.busy() {
         Some("fetching covers or lists")
+    } else if app.public_ratings.busy() {
+        Some("asking for a public rating")
     } else if app.kept.waiting() {
         Some("decoding pictures")
     } else if app.lookup_running() || entry::is_busy(app) {

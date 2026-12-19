@@ -39,6 +39,7 @@ use super::tmdb::Tmdb;
 use super::{ComingSeasonPart, Episode, Failure, Hits, Match, Reply, ShowSeasons, Source};
 use crate::clock::Timestamp;
 use crate::model::{Date, EntryKind, MediaType, Released, Season};
+use crate::public_rating::{Ask, Provider, PublicRating};
 
 const API: &str = "https://graphql.anilist.co";
 /// How long a "no TMDB match" is believed before TMDB is asked again.
@@ -83,6 +84,8 @@ fn chain_query() -> String {
          }} }} }} }} }}"
     )
 }
+
+const RATING_QUERY: &str = "query ($id: Int) { Media(id: $id, type: ANIME) { averageScore } }";
 
 const SCHEDULE_QUERY: &str = "query ($id: Int, $page: Int, $perPage: Int) { \
     Media(id: $id, type: ANIME) { airingSchedule(page: $page, perPage: $perPage) { \
@@ -288,6 +291,12 @@ impl AniList {
         Ok(objects_at(&data["Page"], "media")
             .filter_map(AniList::hit)
             .collect())
+    }
+
+    /// The answer to [`RATING_QUERY`] as a score out of 10.
+    pub fn rating_from(data: &Value) -> Option<PublicRating> {
+        let score = data["Media"]["averageScore"].as_f64()?;
+        PublicRating::new(Provider::AniList, score / 10.0)
     }
 
     fn parse(source: &str) -> Reply<i64> {
@@ -1142,6 +1151,25 @@ impl Source for AniList {
         matches!(from, None | Some(split::ANILIST))
     }
 
+    /// `averageScore` (out of 100) as a score out of 10, the anime's
+    /// rating when TMDB has none: the entry's own, else the one a search
+    /// by title and year finds.
+    fn public_rating(&self, ask: &Ask) -> Reply<Option<PublicRating>> {
+        let linked = ask
+            .source_from("anilist")
+            .and_then(|s| AniList::parse(s).ok());
+        let id = match linked {
+            Some(id) => id,
+            None if !ask.is_clear() => return Ok(None),
+            None => match self.match_title(&ask.title, ask.media, ask.year, None)? {
+                Some(hit) => AniList::parse(&hit.source)?,
+                None => return Ok(None),
+            },
+        };
+        let data = self.query(RATING_QUERY, json!({"id": id}))?;
+        Ok(AniList::rating_from(&data))
+    }
+
     fn cover_url(&self, source: &str, _media: MediaType) -> Reply<Option<String>> {
         let data = self.query(&by_id_query(), json!({"id": AniList::parse(source)?}))?;
         let cover = &data["Media"]["coverImage"];
@@ -1154,6 +1182,21 @@ impl Source for AniList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_average_score_is_shown_out_of_ten() {
+        let rating =
+            AniList::rating_from(&json!({"Media": {"averageScore": 86}})).expect("a rating");
+        assert_eq!(
+            (rating.provider, rating.score_text(), rating.scale_text()),
+            (Provider::AniList, "8.6".into(), "/ 10".into())
+        );
+        assert_eq!(
+            AniList::rating_from(&json!({"Media": {"averageScore": null}})),
+            None
+        );
+        assert_eq!(AniList::rating_from(&json!({"Media": null})), None);
+    }
 
     #[test]
     fn a_media_record_becomes_a_match_with_its_kind_and_language() {

@@ -33,13 +33,15 @@ pub enum Icon {
     Settings,
     Sliders,
     Stack,
+    /// The outlined star before a public rating.
+    Star,
     ViewGrid,
     ViewList,
     ViewTable,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 27] = [
+    pub const ALL: [Icon; 28] = [
         Icon::Calendar,
         Icon::Check,
         Icon::ChevronDown,
@@ -64,6 +66,7 @@ impl Icon {
         Icon::Settings,
         Icon::Sliders,
         Icon::Stack,
+        Icon::Star,
         Icon::ViewGrid,
         Icon::ViewList,
         Icon::ViewTable,
@@ -100,6 +103,7 @@ impl Icon {
             Icon::Settings => file!("settings"),
             Icon::Sliders => file!("sliders"),
             Icon::Stack => file!("stack"),
+            Icon::Star => file!("star"),
             Icon::ViewGrid => file!("view-grid"),
             Icon::ViewList => file!("view-list"),
             Icon::ViewTable => file!("view-table"),

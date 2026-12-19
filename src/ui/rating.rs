@@ -5,7 +5,33 @@ use iced::widget::{Column, button, container, row, text};
 use iced::{Background, Border, Center, Element, Fill};
 
 use super::{Align, FocusExt, Icon, Popover, icon, panel_style, row_style};
-use crate::theme::{Tokens, font};
+use crate::public_rating::PublicRating;
+use crate::theme::{Tokens, font, size};
+
+/// A title's public rating as one line, "☆ TMDB 7.6 / 10": the outlined
+/// star, the source and the scale in the secondary gray, the score in
+/// the text color, semibold.
+pub fn public_rating<'a, Message: 'a>(
+    rating: PublicRating,
+    tokens: &Tokens,
+) -> Element<'a, Message> {
+    row![
+        icon(Icon::Star, 12.0, tokens.sub),
+        text(rating.provider.name())
+            .size(size::SMALL)
+            .color(tokens.sub),
+        text(rating.score_text())
+            .size(size::SMALL)
+            .font(font::SEMIBOLD)
+            .color(tokens.text),
+        text(rating.scale_text())
+            .size(size::SMALL)
+            .color(tokens.sub),
+    ]
+    .spacing(4)
+    .align_y(Center)
+    .into()
+}
 
 /// `align` says which edge of the button the picker lines up with: the
 /// left in the form, the right in details, where the button sits at the

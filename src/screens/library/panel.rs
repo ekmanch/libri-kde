@@ -985,6 +985,58 @@ mod tests {
     }
 
     #[test]
+    fn the_public_rating_sits_under_the_rating_label_and_the_row_keeps_its_place() {
+        let mut app = app();
+        let ids = movies(&mut app);
+        let _ = app.update(msg(Message::Select(ids[0].clone())));
+        let size = app.window;
+        let place = |app: &App, label: &str| {
+            let mut ui = iced_test::Simulator::with_size(crate::app::settings(), size, app.view());
+            ui.find(label).ok().map(|target| target.bounds())
+        };
+        // Asked when the details opened; the fake answers at once.
+        let entry = app.repo.library().entry(&ids[0]).unwrap();
+        let rating = app
+            .public_ratings
+            .of(entry)
+            .expect("a rating from the fake");
+        let label = place(&app, "RATING").expect("the Rating label");
+        let source = place(&app, "TMDB").expect("the source under it");
+        let score = place(&app, &rating.score_text()).expect("the score");
+        assert!(place(&app, "/ 10").is_some());
+        // The star, 12 px, and the gap of 4 before the source.
+        assert_eq!(source.x, label.x + 16.0);
+        assert!(score.x > source.x + source.width);
+        assert!((source.y - (label.y + label.height) - 3.0).abs() < 0.5);
+        let status = place(&app, "STATUS").expect("the Status label");
+
+        // No rating from any source: the label alone, and nothing moved.
+        app.public_ratings = crate::public_rating::Store::default();
+        assert_eq!(place(&app, "TMDB"), None);
+        assert_eq!(place(&app, "STATUS"), Some(status));
+        let alone = place(&app, "RATING").expect("the Rating label");
+        assert_eq!(alone.x, label.x);
+        assert!(alone.y > label.y, "centered in the row again");
+    }
+
+    #[test]
+    fn music_has_no_public_rating() {
+        let mut app = app();
+        let _ = app.update(msg(Message::ShowType(Some(MediaType::Music))));
+        let album = app
+            .repo
+            .library()
+            .entries
+            .iter()
+            .find(|e| e.media == MediaType::Music)
+            .unwrap()
+            .clone();
+        let _ = app.update(msg(Message::Select(album.id.clone())));
+        assert_eq!(app.public_ratings.of(&album), None);
+        assert!(!app.public_ratings.busy());
+    }
+
+    #[test]
     fn the_panel_is_pinned_per_view_and_home_always_has_it() {
         let mut app = app();
         assert_eq!(panel(&app), Panel::Home);

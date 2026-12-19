@@ -27,6 +27,7 @@ use crate::lookup::{self, Service};
 use crate::model::{Date, codec};
 use crate::movie_dates;
 use crate::preferences::{Preferences, PreferencesFile};
+use crate::public_rating;
 use crate::repo::Operation;
 use crate::repo::{FixtureLibraryRepository, LibraryRepository, LocalLibraryRepository};
 use crate::screens::{self, Screen, entry, following, library, plans, setup, token};
@@ -251,6 +252,9 @@ pub struct App {
     /// The movies' release dates by kind, which Settings › Movies ›
     /// Release dates picks from (`movie_dates.json` in the cache).
     pub movie_dates: movie_dates::Store,
+    /// The titles' public ratings as last asked (`public_ratings.json`
+    /// in the cache), which the details show under Rating.
+    pub public_ratings: public_rating::Store,
     /// The later parts of seasons still to come, as the daily check
     /// recorded them (`season_parts.json` in the cache).
     pub season_parts: Vec<season_parts::ComingPart>,
@@ -345,6 +349,8 @@ pub enum Message {
     SharedFetched(Box<github::Reply<Option<github::RawFile>>>, u64, u64),
     /// The daily look at the movies' dates by kind came back.
     MovieDates(Box<movie_dates::Checked>),
+    /// A title's public rating came back, or could not be had.
+    PublicRating(Box<public_rating::Answer>),
     Following(following::Message),
     /// The owner's own covers: GitHub's list of them, and a file fetched.
     Covers(CoversMessage),
@@ -614,6 +620,7 @@ impl App {
             app.lookups = Arc::new(Service::real(&keys, cache.as_deref()));
             app.discover = discover::State::at(cache.as_deref());
             app.movie_dates = movie_dates::Store::at(cache.as_deref());
+            app.public_ratings = public_rating::Store::at(cache.as_deref());
             app.season_parts = season_parts::read(cache.as_deref());
             app.today = Timestamp::now().local_date();
             if let Some(dir) = storage::data_dir() {
@@ -863,6 +870,7 @@ impl App {
             discover: discover::State::default(),
             shared: shared::Store::default(),
             movie_dates: movie_dates::Store::default(),
+            public_ratings: public_rating::Store::default(),
             season_parts: Vec::new(),
             resplit: BTreeSet::new(),
             follows: Follows::default(),
@@ -2701,7 +2709,51 @@ impl App {
             .artwork
             .refresh(&wants, self.repo.library(), &self.lookups)
             .map(Message::Lookup);
-        Task::batch([lookups, self.fetch_covers()])
+        Task::batch([
+            lookups,
+            self.fetch_covers(),
+            self.ask_public_ratings(&wants.ratings),
+        ])
+    }
+
+    /// Asks for the public rating of each of `ids` (the entries whose
+    /// details show) that has none yet or an old one (`public_rating`):
+    /// at once on the fake, else on the blocking pool, so the details
+    /// never wait for it.
+    fn ask_public_ratings(&mut self, ids: &[String]) -> Task<Message> {
+        let mut tasks = Vec::new();
+        for id in ids {
+            let library = self.repo.library();
+            let Some(ask) = library.entry(id).and_then(public_rating::Ask::of) else {
+                continue;
+            };
+            if !self.public_ratings.start(&ask, self.today) {
+                continue;
+            }
+            let service = self.lookups.clone();
+            let failed = public_rating::Answer {
+                id: ask.id.clone(),
+                key: ask.key(),
+                rating: None,
+            };
+            if service.is_instant() {
+                let rating = service.public_rating(&ask).ok();
+                let answer = public_rating::Answer { rating, ..failed };
+                self.public_ratings.take(answer, self.today);
+                continue;
+            }
+            let asked = failed.clone();
+            tasks.push(Task::perform(
+                blocking(move || {
+                    let rating = service.public_rating(&ask).ok();
+                    Ok(public_rating::Answer { rating, ..asked })
+                }),
+                move |answer| {
+                    Message::PublicRating(Box::new(answer.unwrap_or_else(|_| failed.clone())))
+                },
+            ));
+        }
+        Task::batch(tasks)
     }
 
     /// Holds the pictures the screens want kept decoded (`screens::kept`)
@@ -3433,6 +3485,7 @@ impl App {
                 return Task::batch([self.check_movie_dates(), self.check_discover(false)]);
             }
             Message::MovieDates(checked) => self.movie_dates_checked(*checked),
+            Message::PublicRating(answer) => self.public_ratings.take(*answer, self.today),
             Message::Discover(discover::Message::Now) => return self.check_discover(true),
             Message::Discover(discover::Message::Stop) => self.discover.stop(),
             // Only there so the row is drawn again as the run counts on.

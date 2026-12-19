@@ -63,6 +63,8 @@ const TITLE_LINE: f32 = 1.1;
 /// The Status row and the Rating button.
 const STATUS_H: f32 = 32.0;
 const RATING_H: f32 = 36.0;
+/// Between the Rating label and the public rating under it.
+const PUBLIC_RATING_GAP: f32 = 3.0;
 /// A season's or a series part's row, and the gap between rows.
 const ROW_H: f32 = 50.0;
 const ROW_GAP: f32 = 2.0;
@@ -391,7 +393,22 @@ fn build<'a>(
         Align::End,
         &tokens,
     );
-    sections = sections.push(labeled_row("Rating", rating, RATING_H, &tokens));
+    // The public's score in a line under the label, when a source has
+    // one; the row keeps its height.
+    let rating_label: Element<'a, AppMessage> = match app.public_ratings.of(entry) {
+        Some(public) => column![
+            ui::section_header("Rating", &tokens),
+            ui::public_rating(public, &tokens)
+        ]
+        .spacing(PUBLIC_RATING_GAP)
+        .into(),
+        None => ui::section_header("Rating", &tokens),
+    };
+    sections = sections.push(
+        row![rating_label, space::horizontal(), rating]
+            .align_y(Center)
+            .height(RATING_H),
+    );
     fixed += GAP + RATING_H;
 
     // Seasons or Series: measured with three rows, built after the fit,

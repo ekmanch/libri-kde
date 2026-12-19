@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::http::{Http, int_at, objects_at, str_at};
+use super::steam::Steam;
 use super::store::JsonFile;
 use super::text::pick_by_title_and_year;
 use super::{
@@ -19,6 +20,7 @@ use super::{
 };
 use crate::clock::Timestamp;
 use crate::model::{Date, MediaType, Released, Series, text};
+use crate::public_rating::{Ask, Provider, PublicRating};
 
 const API: &str = "https://api.igdb.com/v4/";
 const TOKEN_URL: &str = "https://id.twitch.tv/oauth2/token";
@@ -45,6 +47,12 @@ const SEARCH_FIELDS: &str = "name,first_release_date,summary,cover.image_id,plat
 /// The collections a game is in, with their games: the series and its
 /// parts. `game_type` tells main games and remakes from bundles, DLC,
 /// remasters and ports.
+/// A game's rating, and its records on other sites, for its Steam app.
+const RATING_FIELDS: &str =
+    "total_rating,rating,external_games.uid,external_games.external_game_source";
+/// `external_game_source` of a game's record on Steam.
+const STEAM_SOURCE: i64 = 1;
+
 const COLLECTION_FIELDS: &str = "name,parent_game,collections.name,collections.games.name,\
     collections.games.first_release_date,collections.games.game_type,\
     collections.games.version_parent,collections.games.cover.image_id";
@@ -95,6 +103,8 @@ pub struct Igdb {
     platforms_file: Option<JsonFile>,
     token: Mutex<Option<String>>,
     platforms: Mutex<Option<Vec<GamePlatform>>>,
+    /// Asked for a game's rating when IGDB has none.
+    steam: Steam,
 }
 
 impl Igdb {
@@ -107,6 +117,7 @@ impl Igdb {
             platforms_file: cache.map(|dir| JsonFile(dir.join("igdb_platforms.json"))),
             token: Mutex::new(None),
             platforms: Mutex::new(None),
+            steam: Steam::new(),
         }
     }
 
@@ -565,6 +576,22 @@ impl Igdb {
             .next())
     }
 
+    /// A game's `total_rating` (critics and users together), else its
+    /// users' `rating`, out of 100.
+    pub fn rating_from(game: &Value) -> Option<PublicRating> {
+        ["total_rating", "rating"]
+            .into_iter()
+            .filter_map(|key| game.get(key)?.as_f64())
+            .find_map(|score| PublicRating::new(Provider::Igdb, score))
+    }
+
+    /// The game's app id on Steam, as IGDB records it.
+    pub fn steam_app(game: &Value) -> Option<u64> {
+        objects_at(game, "external_games")
+            .filter(|record| int_at(record, "external_game_source") == Some(STEAM_SOURCE))
+            .find_map(|record| str_at(record, "uid")?.parse().ok())
+    }
+
     fn parse(source: &str) -> Reply<i64> {
         source
             .strip_prefix("igdb:")
@@ -724,6 +751,34 @@ impl Source for Igdb {
         Ok(games.iter().filter_map(Igdb::hit).collect())
     }
 
+    /// IGDB's rating of the game (the entry's own, else the one a search
+    /// by title and year finds), and Steam's share of positive reviews
+    /// when IGDB has none.
+    fn public_rating(&self, ask: &Ask) -> Reply<Option<PublicRating>> {
+        let linked = ask.source_from("igdb").and_then(|s| Igdb::parse(s).ok());
+        let id = match linked {
+            Some(id) => id,
+            None if !ask.is_clear() => return Ok(None),
+            None => match self.match_title(&ask.title, ask.media, ask.year, None)? {
+                Some(hit) => Igdb::parse(&hit.source)?,
+                None => return Ok(None),
+            },
+        };
+        let games = self.games(&format!(
+            "fields {RATING_FIELDS}; where id = {id}; limit 1;"
+        ))?;
+        let Some(game) = games.first() else {
+            return Ok(None);
+        };
+        if let Some(rating) = Igdb::rating_from(game) {
+            return Ok(Some(rating));
+        }
+        match Igdb::steam_app(game) {
+            Some(app) => self.steam.rating(app),
+            None => Ok(None),
+        }
+    }
+
     fn match_title(
         &self,
         title: &str,
@@ -811,6 +866,31 @@ impl Igdb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_games_rating_is_the_total_else_the_users_and_steam_is_found_by_its_app() {
+        let both = game(
+            1942,
+            "The Witcher 3",
+            r#", "total_rating": 92.749, "rating": 93.7"#,
+        );
+        assert_eq!(Igdb::rating_from(&both).unwrap().score_text(), "93");
+        let users = game(1, "Users only", r#", "rating": 71.2"#);
+        let rating = Igdb::rating_from(&users).unwrap();
+        assert_eq!(
+            (rating.provider, rating.score_text()),
+            (Provider::Igdb, "71".into())
+        );
+        let unrated = game(
+            2,
+            "Unrated",
+            r#", "external_games": [{"uid": "1207664663", "external_game_source": 5},
+                {"uid": "292030", "external_game_source": 1}]"#,
+        );
+        assert_eq!(Igdb::rating_from(&unrated), None);
+        assert_eq!(Igdb::steam_app(&unrated), Some(292030));
+        assert_eq!(Igdb::steam_app(&users), None);
+    }
 
     fn game(id: i64, name: &str, extra: &str) -> Value {
         serde_json::from_str(&format!(r#"{{"id": {id}, "name": "{name}"{extra}}}"#)).unwrap()

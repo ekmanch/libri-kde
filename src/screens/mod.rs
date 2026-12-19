@@ -115,6 +115,7 @@ pub fn details_wants(app: &App, id: &str, wants: &mut Wants) {
         return;
     };
     wants.covers.push(entry.id.clone());
+    wants.ratings.push(entry.id.clone());
     if app.library.cover_warm.as_deref() == Some(id)
         && let Some(url) = app.artwork.cover_url(entry)
     {

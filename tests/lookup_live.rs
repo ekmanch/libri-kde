@@ -758,3 +758,115 @@ fn what_the_season_check_would_change() {
         println!("  {id}: {split}");
     }
 }
+
+#[test]
+#[ignore = "asks the real providers; run with --ignored"]
+fn the_public_ratings_come_from_the_real_providers() {
+    use libri::public_rating::{Ask, Provider};
+
+    let keys = Keys::load();
+    let service = Service::real(&keys, None);
+    let ask = |media, title: &str, year, creator: Option<&str>, source: Option<&str>| Ask {
+        id: title.to_owned(),
+        media,
+        movie: false,
+        title: title.to_owned(),
+        year,
+        creator: creator.map(str::to_owned),
+        source: source.map(str::to_owned),
+        tmdb: None,
+    };
+    let frieren = Ask {
+        tmdb: Some("tmdb:tv:209867".into()),
+        ..ask(
+            MediaType::Anime,
+            "Frieren: Beyond Journey's End",
+            Some(2023),
+            None,
+            Some("anilist:154587"),
+        )
+    };
+    // Each by its lookup id, then by a search; the expected source is the
+    // type's preferred one, which all of these have a rating at.
+    let cases = [
+        (
+            ask(
+                MediaType::Movies,
+                "The Shining",
+                Some(1980),
+                None,
+                Some("tmdb:movie:694"),
+            ),
+            Provider::Tmdb,
+        ),
+        (
+            ask(MediaType::Movies, "The Shining", Some(1980), None, None),
+            Provider::Tmdb,
+        ),
+        (
+            ask(MediaType::Shows, "Breaking Bad", Some(2008), None, None),
+            Provider::Tmdb,
+        ),
+        (frieren, Provider::Tmdb),
+        (
+            ask(
+                MediaType::Anime,
+                "Mushishi",
+                Some(2005),
+                None,
+                Some("anilist:457"),
+            ),
+            // No TMDB show on the entry: TMDB by the title, else AniList.
+            Provider::AniList,
+        ),
+        (
+            ask(
+                MediaType::Games,
+                "The Witcher 3: Wild Hunt",
+                Some(2015),
+                None,
+                Some("igdb:1942"),
+            ),
+            Provider::Igdb,
+        ),
+        (
+            ask(
+                MediaType::Books,
+                "Dracula",
+                Some(1897),
+                Some("Bram Stoker"),
+                None,
+            ),
+            Provider::AppleBooks,
+        ),
+    ];
+    for (ask, expected) in cases {
+        if service.sources_for(ask.media).is_empty() {
+            println!("{:?}: not set up, skipped", ask.media);
+            continue;
+        }
+        let rating = service
+            .public_rating(&ask)
+            .unwrap_or_else(|failure| panic!("{}: {failure}", ask.title))
+            .unwrap_or_else(|| panic!("{}: no rating", ask.title));
+        println!(
+            "{:?} \"{}\" ({}): {} {} {}",
+            ask.media,
+            ask.title,
+            ask.source.as_deref().unwrap_or("by title"),
+            rating.provider.name(),
+            rating.score_text(),
+            rating.scale_text()
+        );
+        // Mushishi may be found on TMDB by its title, which is as good.
+        assert!(
+            rating.provider == expected || rating.provider == Provider::Tmdb,
+            "{}: {:?}",
+            ask.title,
+            rating.provider
+        );
+    }
+    // A title with no year is not searched for: nothing rather than a guess.
+    let vague = ask(MediaType::Movies, "The Shining", None, None, None);
+    assert_eq!(service.public_rating(&vague), Ok(None));
+}

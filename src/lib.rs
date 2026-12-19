@@ -24,6 +24,7 @@ pub mod movie_dates;
 pub mod music;
 pub mod plans;
 pub mod preferences;
+pub mod public_rating;
 pub mod repo;
 pub mod screens;
 pub mod season_parts;

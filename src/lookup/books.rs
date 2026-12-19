@@ -31,6 +31,7 @@ use super::{
     SeriesParts, Source, is_new_work, is_recent_or_ahead,
 };
 use crate::model::{Date, MediaType, Released, Series};
+use crate::public_rating::{Ask, Provider, PublicRating};
 
 const OPEN_LIBRARY: &str = "https://openlibrary.org";
 const COVERS: &str = "https://covers.openlibrary.org";
@@ -224,6 +225,23 @@ impl OpenLibrary {
         Ok(hit)
     }
 
+    /// The readers' average for the work `source`, out of 5; `None` for
+    /// a work nobody rated, or one Open Library does not have.
+    fn rating(&self, source: &str) -> Reply<Option<PublicRating>> {
+        let path = format!("/works/{}/ratings.json", work_id(source)?);
+        let json = super::none_if_missing(self.get(&path, &[]))?;
+        Ok(json.as_ref().and_then(OpenLibrary::rating_from))
+    }
+
+    /// A work's `ratings.json` as a score.
+    pub fn rating_from(json: &Value) -> Option<PublicRating> {
+        let summary = &json["summary"];
+        if int_at(summary, "count").unwrap_or(0) <= 0 {
+            return None;
+        }
+        PublicRating::new(Provider::OpenLibrary, summary["average"].as_f64()?)
+    }
+
     /// The search index's own record of the work `source`.
     fn by_key(&self, source: &str) -> Reply<Option<Match>> {
         let key = format!("key:/works/{}", work_id(source)?);
@@ -414,6 +432,48 @@ impl ITunes {
             }
         }
         Ok(out)
+    }
+
+    /// A result's `averageUserRating`, out of 5; a book nobody rated
+    /// carries none.
+    pub fn rating_from(item: &Value) -> Option<PublicRating> {
+        if int_at(item, "userRatingCount") == Some(0) {
+            return None;
+        }
+        PublicRating::new(
+            Provider::AppleBooks,
+            item.get("averageUserRating")?.as_f64()?,
+        )
+    }
+
+    /// The rating of the book with the Apple id `source`.
+    fn rating_of(&self, source: &str) -> Reply<Option<PublicRating>> {
+        let id = source.strip_prefix("itunes:").unwrap_or_default();
+        let items = self.objects("/lookup", &[("id", id), ("entity", "ebook")])?;
+        Ok(items.iter().find_map(ITunes::rating_from))
+    }
+
+    /// The rating of the first rated edition among Apple's hits for the
+    /// title that `same` takes for the very book.
+    fn rating_by_title(
+        &self,
+        title: &str,
+        author: Option<&str>,
+        same: impl Fn(&Match) -> bool,
+    ) -> Reply<Option<PublicRating>> {
+        let items = self.objects(
+            "/search",
+            &[
+                ("term", &ITunes::term(title, author)),
+                ("entity", "ebook"),
+                ("media", "ebook"),
+                ("limit", "10"),
+            ],
+        )?;
+        Ok(items
+            .iter()
+            .filter(|item| ITunes::hit(item).is_some_and(|hit| same(&hit)))
+            .find_map(ITunes::rating_from))
     }
 
     fn term(title: &str, author: Option<&str>) -> String {
@@ -1112,6 +1172,43 @@ impl Source for Books {
 
     /// No match while one source failed is not a miss: the failure is
     /// returned, so the cover is asked for again rather than given up on.
+    /// Apple Books' rating of the book (the entry's own edition, else a
+    /// rated edition of the same title by the same author), and Open
+    /// Library's when Apple has none. Without an author a search trusts
+    /// only the same title from the same year.
+    fn public_rating(&self, ask: &Ask) -> Reply<Option<PublicRating>> {
+        let author = ask.creator.as_deref();
+        let same = |hit: &Match| {
+            same_title(&hit.title, &ask.title)
+                && match author {
+                    Some(author) => share_author(hit.creator.as_deref(), Some(author)),
+                    None => ask.year.is_some() && hit.year() == ask.year,
+                }
+        };
+        let apple = match ask.source_from("itunes") {
+            Some(source) => self.apple.rating_of(source)?,
+            None if ask.is_clear() => self.apple.rating_by_title(&ask.title, author, same)?,
+            None => None,
+        };
+        if apple.is_some() {
+            return Ok(apple);
+        }
+        let work = match ask.source_from("openlibrary") {
+            Some(source) => Some(source.to_owned()),
+            None if ask.is_clear() => self
+                .open_library
+                .search_title(&ask.title, author, 5)?
+                .into_iter()
+                .find(|hit| same(hit))
+                .map(|hit| hit.source),
+            None => None,
+        };
+        match work {
+            Some(work) => self.open_library.rating(&work),
+            None => Ok(None),
+        }
+    }
+
     fn match_title(
         &self,
         title: &str,
@@ -1409,6 +1506,32 @@ impl ITunes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_books_rating_is_apples_average_or_open_librarys_when_anyone_rated_it() {
+        let apple =
+            serde_json::json!({"trackId": 1, "averageUserRating": 4.5, "userRatingCount": 9224});
+        let rating = ITunes::rating_from(&apple).expect("a rating");
+        assert_eq!(
+            (rating.provider, rating.score_text(), rating.scale_text()),
+            (Provider::AppleBooks, "4.5".into(), "/ 5".into())
+        );
+        assert_eq!(
+            ITunes::rating_from(&serde_json::json!({"trackId": 2})),
+            None
+        );
+        let nobody = serde_json::json!({"averageUserRating": 0.0, "userRatingCount": 0});
+        assert_eq!(ITunes::rating_from(&nobody), None);
+
+        let work = serde_json::json!({"summary": {"average": 4.0114, "count": 263}});
+        let rating = OpenLibrary::rating_from(&work).expect("a rating");
+        assert_eq!(
+            (rating.provider, rating.score_text()),
+            (Provider::OpenLibrary, "4.0".into())
+        );
+        let unrated = serde_json::json!({"summary": {"average": null, "count": 0}});
+        assert_eq!(OpenLibrary::rating_from(&unrated), None);
+    }
 
     #[test]
     fn an_author_is_the_one_of_that_name_with_the_death_open_library_records() {

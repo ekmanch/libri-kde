@@ -25,6 +25,7 @@ use super::{
 use crate::clock::Timestamp;
 use crate::model::{Date, MediaType, Released, Season, Series};
 use crate::movie_dates::MovieDates;
+use crate::public_rating::{Ask, Provider, PublicRating};
 
 const API: &str = "https://api.themoviedb.org/3/";
 const IMAGES: &str = "https://image.tmdb.org/t/p/";
@@ -520,6 +521,15 @@ impl Tmdb {
     /// setting): in cinemas the earliest theatrical date (type 3), else
     /// the earliest limited one (2); digital the earliest digital date
     /// (4; a streaming premiere is recorded so).
+    /// A movie's or a show's `vote_average`, out of 10. One nobody
+    /// voted on has no rating, whatever average it carries.
+    pub fn rating_from(json: &Value) -> Option<PublicRating> {
+        if int_at(json, "vote_count").unwrap_or(0) <= 0 {
+            return None;
+        }
+        PublicRating::new(Provider::Tmdb, json.get("vote_average")?.as_f64()?)
+    }
+
     fn movie_dates_from(json: &Value) -> MovieDates {
         let earlier = |a: Option<Released>, b: Released| match a {
             Some(a) if a.available_from() <= b.available_from() => Some(a),
@@ -1058,6 +1068,41 @@ impl Source for Tmdb {
         Ok(Some(Tmdb::movie_dates_from(&json)))
     }
 
+    /// `vote_average` of the movie or the show: the entry's own, an
+    /// anime's TMDB show, else the one a search by title and year finds.
+    fn public_rating(&self, ask: &Ask) -> Reply<Option<PublicRating>> {
+        let linked = match ask.media {
+            MediaType::Anime => ask.tmdb.as_deref().or(ask.source.as_deref()),
+            _ => ask.source.as_deref(),
+        };
+        let found;
+        let (kind, id) = match linked.and_then(|source| Tmdb::parse(source).ok()) {
+            Some(linked) => linked,
+            None => {
+                if !ask.is_clear() {
+                    return Ok(None);
+                }
+                let tv =
+                    ask.media == MediaType::Shows || (ask.media == MediaType::Anime && !ask.movie);
+                let media = if tv {
+                    MediaType::Shows
+                } else {
+                    MediaType::Movies
+                };
+                let hits = self.search_hits(&ask.title, media)?;
+                let hit =
+                    pick_by_title_and_year(&hits, &ask.title, ask.year, |m| &m.title, Match::year);
+                let Some(hit) = hit else {
+                    return Ok(None);
+                };
+                found = hits[hit].source.clone();
+                Tmdb::parse(&found)?
+            }
+        };
+        let json = super::none_if_missing(self.get(&format!("{kind}/{id}"), &[]))?;
+        Ok(json.as_ref().and_then(Tmdb::rating_from))
+    }
+
     fn cover_url(&self, source: &str, _media: MediaType) -> Reply<Option<String>> {
         let (kind, id) = Tmdb::parse(source)?;
         let json = self.get(&format!("{kind}/{id}"), &[])?;
@@ -1088,6 +1133,18 @@ impl Tmdb {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_rating_is_the_vote_average_unless_nobody_voted() {
+        let rated = json!({"id": 694, "vote_average": 8.199, "vote_count": 19882});
+        let rating = Tmdb::rating_from(&rated).expect("a rating");
+        assert_eq!(rating.provider, Provider::Tmdb);
+        assert_eq!(rating.score_text(), "8.2");
+        // An average with no votes behind it is no rating.
+        let unvoted = json!({"id": 1, "vote_average": 6.0, "vote_count": 0});
+        assert_eq!(Tmdb::rating_from(&unvoted), None);
+        assert_eq!(Tmdb::rating_from(&json!({"id": 1})), None);
+    }
 
     #[test]
     fn a_search_hit_becomes_a_match_with_its_posters() {

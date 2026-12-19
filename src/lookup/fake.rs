@@ -10,6 +10,7 @@ use super::{
     TrackInfo,
 };
 use crate::model::{Date, Entry, EntryKind, MediaType, Released, Season, Series, text};
+use crate::public_rating::{Ask, Provider, PublicRating};
 
 /// One match of the catalog, as a constant.
 struct Row {
@@ -1304,6 +1305,19 @@ pub fn extended_music(query: &str, scope: MusicScope) -> Vec<Match> {
 }
 
 /// The fake as a source.
+/// A made-up score for every title but music, from the source its type
+/// prefers and the same on every run: 6.0 to 8.9 from TMDB, 62 to 91 from
+/// IGDB, 3.6 to 4.8 from Apple Books.
+pub fn public_rating(ask: &Ask) -> Option<PublicRating> {
+    let n = ask.title.bytes().map(f64::from).sum::<f64>() % 30.0;
+    match ask.media {
+        MediaType::Music => None,
+        MediaType::Games => PublicRating::new(Provider::Igdb, 62.0 + n),
+        MediaType::Books => PublicRating::new(Provider::AppleBooks, 3.6 + (n % 13.0) / 10.0),
+        _ => PublicRating::new(Provider::Tmdb, 6.0 + n / 10.0),
+    }
+}
+
 pub struct Fake;
 
 impl Source for Fake {
@@ -1471,6 +1485,10 @@ impl Source for Fake {
 
     fn extended_music(&self, query: &str, scope: MusicScope) -> Option<Reply<Vec<Match>>> {
         Some(Ok(extended_music(query, scope)))
+    }
+
+    fn public_rating(&self, ask: &Ask) -> Reply<Option<PublicRating>> {
+        Ok(public_rating(ask))
     }
 
     fn album_released(&self, album_source: &str) -> Reply<Option<Released>> {

@@ -97,6 +97,9 @@ pub struct Wants {
     pub episodes: Vec<(String, u32)>,
     pub tracks: Vec<String>,
     pub platforms: bool,
+    /// The entries whose details show, for their public rating
+    /// (`public_rating`, which `App` asks for; nothing of `Artwork`'s).
+    pub ratings: Vec<String>,
 }
 
 /// One remembered answer: the URL, or a miss (no URL), with when it was

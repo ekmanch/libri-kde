@@ -55,7 +55,7 @@ pub use measure::{clamp, fold, line_count, one_line, text_width, wrapped_rows};
 pub use menu::radio_menu;
 pub use picture::picture;
 pub use popover::{Align, Edge, Placement, Popover};
-pub use rating::{rating, track_rating};
+pub use rating::{public_rating, rating, track_rating};
 pub use search::search_field;
 pub use season::{season_pill, status_pill};
 pub use section_rail::{RailLabel, SectionRail};

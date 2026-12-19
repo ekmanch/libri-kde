@@ -20,6 +20,7 @@ mod keys;
 #[cfg(test)]
 pub mod recorded;
 pub mod split;
+mod steam;
 pub mod store;
 pub mod text;
 mod tmdb;
@@ -33,6 +34,7 @@ pub use keys::Keys;
 
 use crate::model::{Date, EntryKind, MediaType, Released, Season, Series, TagCategory};
 use crate::movie_dates::MovieDates;
+use crate::public_rating::{Ask, PublicRating};
 
 /// A creator followed for new releases (the phone's `FollowKind`): the
 /// shows and series have their own checks.
@@ -816,6 +818,15 @@ pub trait Source: Send + Sync {
         Ok(None)
     }
 
+    /// The public's score for the title `ask` names, from this source or
+    /// the one that stands in for it (`public_rating`): by the entry's
+    /// lookup id, else by a search that finds the very title. `None` when
+    /// the source has no such title or no rating for it; a failure only
+    /// when it could not say.
+    fn public_rating(&self, _ask: &Ask) -> Reply<Option<PublicRating>> {
+        Ok(None)
+    }
+
     /// Which of `names` are no longer active, with why, for a source that
     /// knows; `None` from the others.
     fn inactive_of(
@@ -824,6 +835,15 @@ pub trait Source: Send + Sync {
         _names: &[String],
     ) -> Reply<Option<HashMap<String, String>>> {
         Ok(None)
+    }
+}
+
+/// `reply` with a 404 read as "the provider has no such thing".
+pub(crate) fn none_if_missing<T>(reply: Reply<T>) -> Reply<Option<T>> {
+    match reply {
+        Ok(value) => Ok(Some(value)),
+        Err(failure) if failure.status == Some(404) => Ok(None),
+        Err(failure) => Err(failure),
     }
 }
 
@@ -1015,6 +1035,31 @@ impl Service {
             .iter()
             .map(|s| s.as_ref())
             .find(|s| s.issued(id))
+    }
+
+    /// A title's public rating (`public_rating`): the type's preferred
+    /// source first, and the next only when that one has no such title or
+    /// no rating for it. TMDB comes first for an anime. A source that
+    /// could not say ends the ask, so a fallback never answers for a
+    /// source that was merely out of reach.
+    pub fn public_rating(&self, ask: &Ask) -> Reply<Option<PublicRating>> {
+        let mut sources: Vec<&dyn Source> = Vec::new();
+        if ask.media == MediaType::Anime
+            && let Some(tmdb) = self.source_of("tmdb:tv:0").filter(|s| s.is_configured())
+        {
+            sources.push(tmdb);
+        }
+        for source in self.sources_for(ask.media) {
+            if !sources.iter().any(|known| known.id() == source.id()) {
+                sources.push(source);
+            }
+        }
+        for source in sources {
+            if let Some(rating) = source.public_rating(ask)? {
+                return Ok(Some(rating));
+            }
+        }
+        Ok(None)
     }
 
     /// The music source, when one is configured.
@@ -1411,6 +1456,122 @@ pub fn sharpest(widths: &[Option<u32>]) -> Vec<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::public_rating::Provider;
+
+    /// A source that only answers for a public rating.
+    struct Rated {
+        id: &'static str,
+        types: &'static [MediaType],
+        answer: Reply<Option<PublicRating>>,
+    }
+
+    impl Source for Rated {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+
+        fn name(&self) -> &'static str {
+            self.id
+        }
+
+        fn types(&self) -> &'static [MediaType] {
+            self.types
+        }
+
+        fn search(&self, _: &str, _: MediaType, _: usize) -> Reply<Hits> {
+            Ok(Hits::of(Vec::new()))
+        }
+
+        fn match_title(
+            &self,
+            _: &str,
+            _: MediaType,
+            _: Option<u16>,
+            _: Option<&str>,
+        ) -> Reply<Option<Match>> {
+            Ok(None)
+        }
+
+        fn cover_url(&self, _: &str, _: MediaType) -> Reply<Option<String>> {
+            Ok(None)
+        }
+
+        fn public_rating(&self, _: &Ask) -> Reply<Option<PublicRating>> {
+            self.answer.clone()
+        }
+    }
+
+    fn anime_service(tmdb: Reply<Option<PublicRating>>) -> Service {
+        // AniList is listed first, as in the real service: TMDB is still
+        // asked first about an anime.
+        Service::with(
+            vec![
+                Arc::new(Rated {
+                    id: "anilist",
+                    types: &[MediaType::Anime],
+                    answer: Ok(PublicRating::new(Provider::AniList, 8.6)),
+                }),
+                Arc::new(Rated {
+                    id: "tmdb",
+                    types: &[MediaType::Movies, MediaType::Shows],
+                    answer: tmdb,
+                }),
+            ],
+            true,
+        )
+    }
+
+    fn anime() -> Ask {
+        Ask {
+            id: "anime/frieren".into(),
+            media: MediaType::Anime,
+            movie: false,
+            title: "Frieren".into(),
+            year: Some(2023),
+            creator: None,
+            source: Some("anilist:154587".into()),
+            tmdb: Some("tmdb:tv:209867".into()),
+        }
+    }
+
+    #[test]
+    fn an_animes_rating_is_tmdbs_and_anilists_only_when_tmdb_has_none() {
+        let tmdb = PublicRating::new(Provider::Tmdb, 8.8);
+        assert_eq!(anime_service(Ok(tmdb)).public_rating(&anime()), Ok(tmdb));
+        assert_eq!(
+            anime_service(Ok(None)).public_rating(&anime()),
+            Ok(PublicRating::new(Provider::AniList, 8.6))
+        );
+        // TMDB out of reach is no reason to show AniList's instead.
+        let offline = Failure::new(FailureKind::Offline, "no network");
+        assert_eq!(
+            anime_service(Err(offline.clone())).public_rating(&anime()),
+            Err(offline)
+        );
+    }
+
+    #[test]
+    fn the_fake_rates_every_type_but_music_from_its_preferred_source() {
+        let service = Service::fake();
+        let ask = |media| Ask {
+            media,
+            source: None,
+            tmdb: None,
+            ..anime()
+        };
+        let provider = |media| {
+            service
+                .public_rating(&ask(media))
+                .unwrap()
+                .map(|r| r.provider)
+        };
+        assert_eq!(provider(MediaType::Movies), Some(Provider::Tmdb));
+        assert_eq!(provider(MediaType::Shows), Some(Provider::Tmdb));
+        assert_eq!(provider(MediaType::Anime), Some(Provider::Tmdb));
+        assert_eq!(provider(MediaType::Games), Some(Provider::Igdb));
+        assert_eq!(provider(MediaType::Books), Some(Provider::AppleBooks));
+        assert_eq!(provider(MediaType::Music), None);
+    }
 
     #[test]
     fn the_sharpest_choice_is_clearly_the_widest() {
