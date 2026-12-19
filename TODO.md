@@ -457,6 +457,8 @@ Artist photos from Apple Music, kept in the library repo (owner's decisions of 2
 - [ ] Canvas: the Settings board still draws the old accent picker (Vivid and Catppuccin groups), the Light boards the pale tints and the plan bars the fill color; the Figcraft file has the picker, the colors and the bar colors.
 - [ ] Accent, to decide (2026-12-10): a Soft accent as a focus outline or a field's focused line barely shows on white. (White on Light's Vivid and Mono's gray as a link over Glass were settled by the colors of 2026-12-19.)
 - [ ] Accent, to decide (2026-12-19): on Light the open plan's sidebar row is filled with the accent and its bar is drawn in the row's text color (`screens::shell`); whether the new bar color should be drawn there instead.
+- [x] The year sorts ordered a year's titles A to Z, not by date (reported 2026-12-19: Carrie and East of Eden, out in October 2026, before Harry Potter of December 25 under Year, newest first). Done 2026-12-19: both year orders go by the whole release date, a show's by its first season's; a date with no day after the dated ones of its month, one with no month after those of its year, the same date by title (`Released::order`, `Sort::apply`); a series' unnumbered parts tie by date too (`browse::in_series_order`).
+- [ ] Phone: `_byYear` in `lib/features/library/library_sort.dart` orders the titles of one year A to Z; order them by the whole release date as the desktop does (`Released::order`).
 
 ### Plans
 

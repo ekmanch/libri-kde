@@ -217,6 +217,18 @@ impl Released {
     pub fn is_released_on(self, today: Date) -> bool {
         today >= self.available_from()
     }
+
+    /// Where the date sits in an order by release: the year, the month,
+    /// then the day. A date without its day or month goes after the dated
+    /// ones of its month or year, as a period that has to end first, and
+    /// never leaves its year.
+    pub fn order(self) -> (u16, u8, u8) {
+        (
+            self.year,
+            self.month.unwrap_or(u8::MAX),
+            self.day.unwrap_or(u8::MAX),
+        )
+    }
 }
 
 impl Released {

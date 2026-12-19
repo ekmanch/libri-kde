@@ -6,7 +6,8 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::model::{
-    Date, Entry, EntryKind, EntryStatus, Library, MediaType, Plan, Series, TagCategory, tag_label,
+    Date, Entry, EntryKind, EntryStatus, Library, MediaType, Plan, Released, Series, TagCategory,
+    tag_label,
 };
 use crate::movie_dates::Picked;
 
@@ -430,13 +431,18 @@ impl Sort {
             .collect();
         let by_title = |a: &&Entry, b: &&Entry| a.title.to_lowercase().cmp(&b.title.to_lowercase());
         // Missing values go last in every order.
-        let last = |a: Option<u16>, b: Option<u16>, newest: bool| match (a, b) {
-            (Some(a), Some(b)) if newest => b.cmp(&a),
-            (Some(a), Some(b)) => a.cmp(&b),
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => Ordering::Equal,
-        };
+        fn last<T: Ord>(a: Option<T>, b: Option<T>, newest: bool) -> Ordering {
+            match (a, b) {
+                (Some(a), Some(b)) if newest => b.cmp(&a),
+                (Some(a), Some(b)) => a.cmp(&b),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
+            }
+        }
+        // By the whole release date, not the year alone: the titles of
+        // one year in the order they came out.
+        let released = |e: &Entry| e.first_released().map(Released::order);
         match self {
             // Entries added the same day: the later in the library first.
             Sort::NewestAdded => entries.sort_by(|a, b| {
@@ -454,13 +460,13 @@ impl Sort {
                 artist(a).cmp(&artist(b)).then(by_title(a, b))
             }),
             Sort::YearNewest => {
-                entries.sort_by(|a, b| last(a.year(), b.year(), true).then(by_title(a, b)))
+                entries.sort_by(|a, b| last(released(a), released(b), true).then(by_title(a, b)))
             }
             Sort::YearOldest => {
-                entries.sort_by(|a, b| last(a.year(), b.year(), false).then(by_title(a, b)))
+                entries.sort_by(|a, b| last(released(a), released(b), false).then(by_title(a, b)))
             }
             Sort::RatingHighest => entries.sort_by(|a, b| {
-                let rating = |e: &Entry| e.rating.map(u16::from);
+                let rating = |e: &Entry| e.rating;
                 last(rating(a), rating(b), true).then(by_title(a, b))
             }),
         }
@@ -603,7 +609,7 @@ pub fn group_series<'a>(sorted: &[&'a Entry]) -> Vec<Row<'a>> {
 }
 
 /// `parts` by their number in the series, unnumbered ones last, ties by
-/// year and title.
+/// release date and title.
 pub fn in_series_order(mut parts: Vec<&Entry>) -> Vec<&Entry> {
     parts.sort_by(|a, b| {
         let number = |e: &Entry| e.series.as_ref().and_then(|s| s.number);
@@ -612,8 +618,9 @@ pub fn in_series_order(mut parts: Vec<&Entry>) -> Vec<&Entry> {
             (None, Some(_)) => Ordering::Greater,
             (Some(_), None) => Ordering::Less,
             _ => a
-                .year()
-                .cmp(&b.year())
+                .first_released()
+                .map(Released::order)
+                .cmp(&b.first_released().map(Released::order))
                 .then(a.title.to_lowercase().cmp(&b.title.to_lowercase())),
         }
     });
@@ -1463,6 +1470,55 @@ mod tests {
     }
 
     #[test]
+    fn the_year_sorts_go_by_the_whole_date_within_a_year() {
+        let library = library();
+        let dated = |title: &str, released: &str| {
+            let mut entry = library.entries[0].clone();
+            entry.id = format!("shows/{title}");
+            entry.title = title.into();
+            entry.released = Released::parse(released);
+            entry.seasons = None;
+            entry
+        };
+        let made = [
+            dated("Carrie", "2026-10-20"),
+            dated("East of Eden", "2026-10-01"),
+            dated("Harry Potter", "2026-12-25"),
+            dated("Sometime", "2026"),
+            dated("Autumn", "2026-10"),
+            dated("Also October first", "2026-10-01"),
+            dated("Last year", "2025-12-31"),
+        ];
+        let mut entries: Vec<&Entry> = made.iter().collect();
+        Sort::YearNewest.apply(&mut entries);
+        assert_eq!(
+            titles(&entries),
+            [
+                "Sometime",
+                "Harry Potter",
+                "Autumn",
+                "Carrie",
+                "Also October first",
+                "East of Eden",
+                "Last year"
+            ]
+        );
+        Sort::YearOldest.apply(&mut entries);
+        assert_eq!(
+            titles(&entries),
+            [
+                "Last year",
+                "Also October first",
+                "East of Eden",
+                "Carrie",
+                "Autumn",
+                "Harry Potter",
+                "Sometime"
+            ]
+        );
+    }
+
+    #[test]
     fn title_sort_ignores_case_and_year_sorts_put_undated_last() {
         let library = library();
         let mut entries: Vec<&Entry> = library.entries.iter().collect();
@@ -1480,13 +1536,16 @@ mod tests {
         Sort::YearOldest.apply(&mut entries);
         let dated: Vec<u16> = entries.iter().filter_map(|e| e.year()).collect();
         assert!(dated.windows(2).all(|w| w[0] <= w[1]), "{dated:?}");
-        // Same year: titles A to Z.
+        // Same year: by the date, and the same date by title A to Z.
         let same: Vec<&&Entry> = entries.iter().filter(|e| e.year() == Some(2023)).collect();
         assert!(same.len() >= 2, "the fixture has several 2023 entries");
-        assert!(
-            same.windows(2)
-                .all(|w| w[0].title.to_lowercase() <= w[1].title.to_lowercase())
-        );
+        let key = |e: &Entry| {
+            (
+                e.first_released().map(Released::order),
+                e.title.to_lowercase(),
+            )
+        };
+        assert!(same.windows(2).all(|w| key(w[0]) <= key(w[1])));
     }
 
     #[test]
