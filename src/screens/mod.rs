@@ -92,7 +92,8 @@ pub fn kept(app: &App, beside: bool, known: &[Handle]) -> (Vec<Handle>, Vec<Hand
             .iter()
             .filter_map(|id| library.entry(id))
             .filter_map(|entry| app.artwork.cover(entry));
-        let images = wants.images.iter().filter_map(|url| app.artwork.image(url));
+        // An artist's photo as its disc draws it (`Artwork::disc`).
+        let images = wants.images.iter().filter_map(|url| app.artwork.disc(url));
         covers.chain(images).collect()
     };
     let mut on_show = Wants::default();

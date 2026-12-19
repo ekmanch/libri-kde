@@ -183,6 +183,41 @@ pub fn prepare(bytes: &[u8], long_side: u32) -> Result<Prepared, String> {
     encode(&flatten(&picture))
 }
 
+/// The JPEG quality of an artist's photo at a disc's size.
+const DISC_QUALITY: u8 = 90;
+
+/// Writes the photo at `file` to `copy` scaled down so its shorter side
+/// is `side` pixels (a disc is filled, so neither side may fall short),
+/// for the discs to draw: the file as it is would be decoded and kept in
+/// the renderer whole, 1200 × 1200 for a disc a quarter of that across.
+/// False, with nothing written, when the photo is no larger than that. The copy is written beside its place and
+/// renamed, so a half-written one is never drawn.
+pub fn disc(file: &std::path::Path, copy: &std::path::Path, side: u32) -> Result<bool, String> {
+    let bytes = std::fs::read(file).map_err(|error| error.to_string())?;
+    let picture = decode(&bytes)?;
+    let short = picture.width().min(picture.height());
+    if short <= side {
+        return Ok(false);
+    }
+    let scaled = |length: u32| (u64::from(length) * u64::from(side)).div_ceil(u64::from(short));
+    let (width, height) = (scaled(picture.width()), scaled(picture.height()));
+    let small = flatten(&picture.resize_exact(width as u32, height as u32, FilterType::Lanczos3));
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, DISC_QUALITY)
+        .encode_image(&small)
+        .map_err(|error| error.to_string())?;
+    let mut name = copy.file_name().unwrap_or_default().to_owned();
+    name.push(".tmp");
+    let temp = copy.with_file_name(name);
+    std::fs::write(&temp, &jpeg)
+        .and_then(|()| std::fs::rename(&temp, copy))
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&temp);
+            error.to_string()
+        })?;
+    Ok(true)
+}
+
 /// Fit your cover: the picture in `bytes` in the type's shape, cropped
 /// with the frame `at` along its long side, or whole on a blurred copy
 /// of itself, its longer side at most `long_side`.
@@ -361,5 +396,27 @@ mod tests {
             fitted_size(6000, 4000, true, Fit::Crop, ARTIST_SIDE),
             (1200, 1200)
         );
+    }
+
+    #[test]
+    fn a_disc_copy_is_the_photo_scaled_down_and_never_up() {
+        let dir = crate::storage::TempDir::new("disc");
+        let file = dir.path("massive-attack.abc.jpg");
+        std::fs::write(&file, png(1200, 1200)).unwrap();
+        let copy = dir.path("massive-attack.abc.d300.jpg");
+        assert_eq!(disc(&file, &copy, 300), Ok(true));
+        assert_eq!(size_of(&std::fs::read(&copy).unwrap()), Some((300, 300)));
+        assert!(!dir.path("massive-attack.abc.d300.jpg.tmp").exists());
+        // The shorter side is the disc's: a photo that is not square
+        // still fills it.
+        std::fs::write(&file, png(1200, 1000)).unwrap();
+        assert_eq!(disc(&file, &copy, 300), Ok(true));
+        assert_eq!(size_of(&std::fs::read(&copy).unwrap()), Some((360, 300)));
+        // A photo no larger than the disc is drawn as it is.
+        std::fs::write(&file, png(200, 200)).unwrap();
+        let none = dir.path("small.d300.jpg");
+        assert_eq!(disc(&file, &none, 300), Ok(false));
+        assert!(!none.exists());
+        assert!(disc(&dir.path("gone.jpg"), &none, 300).is_err());
     }
 }

@@ -26,7 +26,7 @@
 //! in the library and has one, whatever the song's own would be.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -311,6 +311,13 @@ pub struct Artwork {
     /// when the image did not decode), and the ones being made.
     backdrops: HashMap<String, Option<crate::blur::Backdrop>>,
     blurring: HashSet<String>,
+    /// The artists' photos at the size of a disc, by URL: small copies
+    /// of the files, which are kept whole for the viewer. `discs_wanted`
+    /// are the photos that came and have no copy yet, `discs_making`
+    /// the ones the app is making.
+    discs: HashMap<String, PathBuf>,
+    discs_wanted: Vec<String>,
+    discs_making: HashSet<String>,
     series: HashMap<String, SeriesState>,
     episodes: HashMap<(String, u32), EpisodesState>,
     tracks: HashMap<String, TracksState>,
@@ -322,6 +329,13 @@ pub struct Artwork {
     dirty: bool,
     changed_at: Option<Instant>,
     pruned: bool,
+}
+
+/// Whether `url` is an artist's photo in the repo (`covers::artists`).
+fn is_artist_photo(url: &str) -> bool {
+    covers::repo_path(url)
+        .and_then(covers::artists::slug_of_path)
+        .is_some()
 }
 
 #[derive(Debug, Clone)]
@@ -379,6 +393,9 @@ impl Artwork {
             sizes: HashMap::new(),
             backdrops: HashMap::new(),
             blurring: HashSet::new(),
+            discs: HashMap::new(),
+            discs_wanted: Vec::new(),
+            discs_making: HashSet::new(),
             series: HashMap::new(),
             episodes: HashMap::new(),
             tracks: HashMap::new(),
@@ -571,6 +588,10 @@ impl Artwork {
     pub fn set_image(&mut self, url: &str, path: PathBuf) {
         self.sizes.remove(url);
         self.backdrops.remove(url);
+        self.discs.remove(url);
+        if is_artist_photo(url) && !self.discs_wanted.iter().any(|wanted| wanted == url) {
+            self.discs_wanted.push(url.to_owned());
+        }
         self.image_states
             .insert(url.to_owned(), ImageState::Ready(path));
     }
@@ -590,6 +611,62 @@ impl Artwork {
         self.image_states.remove(url);
         self.sizes.remove(url);
         self.backdrops.remove(url);
+        self.discs.remove(url);
+    }
+
+    /// An artist's photo as a disc draws it: the small copy once it is
+    /// made, the file itself until then.
+    pub fn disc(&self, url: &str) -> Option<image::Handle> {
+        match self.discs.get(url) {
+            Some(path) => Some(image::Handle::from_path(path)),
+            None => self.image(url),
+        }
+    }
+
+    /// The artists' photos that came since the last call and have no
+    /// small copy yet, each with its file; the app makes the copies.
+    pub fn take_discs_wanted(&mut self) -> Vec<(String, PathBuf)> {
+        let wanted = std::mem::take(&mut self.discs_wanted);
+        let mut photos = Vec::new();
+        for url in wanted {
+            if let Some(path) = self.image_path(&url)
+                && self.discs_making.insert(url.clone())
+            {
+                photos.push((url, path));
+            }
+        }
+        photos
+    }
+
+    /// The small copy of the photo at `url` was made from `file` (none:
+    /// the file is small already, or the copy could not be made). One
+    /// made from a file replaced meanwhile is dropped; the new file's is
+    /// on its way.
+    pub fn set_disc(&mut self, url: &str, file: &Path, disc: Option<PathBuf>) {
+        self.discs_making.remove(url);
+        let current = self.image_path(url).is_some_and(|path| path == file);
+        match disc {
+            Some(disc) if current => {
+                self.discs.insert(url.to_owned(), disc);
+            }
+            _ if !current
+                && self.image_path(url).is_some()
+                && !self.discs_wanted.iter().any(|wanted| wanted == url) =>
+            {
+                self.discs_wanted.push(url.to_owned());
+            }
+            _ => {}
+        }
+    }
+
+    /// Every small copy is made again: the discs' size in pixels changed
+    /// (the window moved to a screen with another scale).
+    pub fn remake_discs(&mut self) {
+        self.discs.clear();
+        self.discs_wanted = (self.image_states.iter())
+            .filter(|(url, state)| matches!(state, ImageState::Ready(_)) && is_artist_photo(url))
+            .map(|(url, _)| url.clone())
+            .collect();
     }
 
     /// Forgets every one of the owner's covers, so each is looked for
@@ -599,6 +676,8 @@ impl Artwork {
         self.image_states.retain(|url, _| !is_repo(url));
         self.sizes.retain(|url, _| !is_repo(url));
         self.backdrops.retain(|url, _| !is_repo(url));
+        self.discs.clear();
+        self.discs_wanted.clear();
     }
 
     /// The lookup id the entry was matched to on this computer, when
@@ -2232,5 +2311,39 @@ mod tests {
             matches!(artwork.series[&id].loaded, Loaded::Ready(_)),
             "another source's answer is dropped"
         );
+    }
+
+    #[test]
+    fn an_artists_photo_is_drawn_from_its_small_copy_once_made() {
+        let mut artwork = Artwork::default();
+        let url = covers::cover_from("artists/massive-attack.jpg");
+        let (file, new) = (PathBuf::from("/a/full.jpg"), PathBuf::from("/a/new.jpg"));
+        artwork.set_image(&url, file.clone());
+        assert_eq!(
+            artwork.disc(&url),
+            artwork.image(&url),
+            "the file until then"
+        );
+        assert_eq!(artwork.take_discs_wanted(), [(url.clone(), file.clone())]);
+        assert!(artwork.take_discs_wanted().is_empty(), "asked for once");
+        // Replaced while its copy was made: that copy is dropped and the
+        // new file's is asked for.
+        artwork.set_image(&url, new.clone());
+        artwork.set_disc(&url, &file, Some("/a/full.d300.jpg".into()));
+        assert_eq!(artwork.disc(&url), artwork.image(&url));
+        assert_eq!(artwork.take_discs_wanted(), [(url.clone(), new.clone())]);
+        artwork.set_disc(&url, &new, Some("/a/new.d300.jpg".into()));
+        assert_eq!(
+            artwork.disc(&url),
+            Some(image::Handle::from_path("/a/new.d300.jpg"))
+        );
+        assert_eq!(artwork.image(&url), Some(image::Handle::from_path(&new)));
+        // Another scale: every copy is made again.
+        artwork.remake_discs();
+        assert_eq!(artwork.take_discs_wanted(), [(url.clone(), new)]);
+        // A title's cover has no disc.
+        let cover = covers::cover_from("movies/the-mummy-1999.jpg");
+        artwork.set_image(&cover, "/a/mummy.jpg".into());
+        assert!(artwork.take_discs_wanted().is_empty());
     }
 }

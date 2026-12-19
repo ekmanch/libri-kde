@@ -515,6 +515,20 @@ impl Covers {
         Some(copy)
     }
 
+    /// Where the small copy of an artist's photo goes, for a disc of
+    /// `side` pixels: beside `shown`, the copy the photo is drawn from,
+    /// and named after it, so it goes with it when the photo is replaced.
+    /// None for a file that is not such a copy (no cache folder: the
+    /// tests, a mock run).
+    pub fn disc_path(&self, shown: &Path, side: u32) -> Option<PathBuf> {
+        let dir = self.shown_dir.as_ref()?;
+        if shown.parent() != Some(dir.as_path()) {
+            return None;
+        }
+        let stem = shown.file_stem()?.to_str()?;
+        Some(dir.join(format!("{stem}.d{side}.jpg")))
+    }
+
     // The artists' photos (`artists`).
 
     /// The artists tried with nothing found, with this computer's queued

@@ -384,6 +384,14 @@ pub enum CoversMessage {
         path: String,
         outcome: Result<String, String>,
     },
+    /// The small copy of the artist's photo at `url` was made from
+    /// `file` (`App::make_discs`), or was not: the file is small
+    /// already, or could not be read.
+    Disc {
+        url: String,
+        file: std::path::PathBuf,
+        copy: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1611,6 +1619,9 @@ impl App {
                     }
                 }
             }
+            CoversMessage::Disc { url, file, copy } => {
+                self.artwork.set_disc(&url, &file, copy);
+            }
             CoversMessage::Fetched { path, outcome } => {
                 self.covers.fetched(&path, &outcome);
                 if path == covers::artists::missing_path() {
@@ -2722,8 +2733,45 @@ impl App {
         Task::batch([
             lookups,
             self.fetch_covers(),
+            self.make_discs(),
             self.ask_public_ratings(&wants.ratings),
         ])
+    }
+
+    /// Has the small copies made of the artists' photos that came: a
+    /// disc draws from a copy at its own size in pixels (the grid's, the
+    /// largest), not from the file, which is kept whole for the viewer.
+    /// A copy made before is taken as it is; the others are made on the
+    /// blocking pool, the disc drawing the file until its copy is there.
+    fn make_discs(&mut self) -> Task<Message> {
+        let side = disc_side(self.scale);
+        let mut tasks = Vec::new();
+        for (url, file) in self.artwork.take_discs_wanted() {
+            let Some(copy) = self.covers.disc_path(&file, side) else {
+                self.artwork.set_disc(&url, &file, None);
+                continue;
+            };
+            if copy.is_file() {
+                self.artwork.set_disc(&url, &file, Some(copy));
+                continue;
+            }
+            let (from, to) = (file.clone(), copy.clone());
+            tasks.push(Task::perform(
+                blocking(move || covers::picture::disc(&from, &to, side)),
+                move |made| {
+                    if let Err(error) = &made {
+                        eprintln!("libri: no small copy of {}: {error}", file.display());
+                    }
+                    let copy = (made == Ok(true)).then(|| copy.clone());
+                    Message::Covers(CoversMessage::Disc {
+                        url: url.clone(),
+                        file: file.clone(),
+                        copy,
+                    })
+                },
+            ));
+        }
+        Task::batch(tasks)
     }
 
     /// Asks for the public rating of each of `ids` (the entries whose
@@ -3095,6 +3143,10 @@ impl App {
             Message::Window(event) => return self.window_event(event),
             Message::ScaleFactor(scale) => {
                 if scale.is_finite() && scale > 0.0 {
+                    // The discs are another size in pixels.
+                    if disc_side(scale) != disc_side(self.scale) {
+                        self.artwork.remake_discs();
+                    }
                     self.scale = scale;
                 }
             }
@@ -3819,6 +3871,12 @@ impl App {
         }
         Task::none()
     }
+}
+
+/// The side of an artist's photo as the discs draw it, in pixels: the
+/// largest disc at the window's scale (300 at 200 %).
+fn disc_side(scale: f32) -> u32 {
+    (crate::ui::music::DISC_LARGEST * scale).ceil() as u32
 }
 
 /// How long after the start the daily check behind Discover runs.

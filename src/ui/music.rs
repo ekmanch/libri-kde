@@ -101,6 +101,10 @@ pub fn artist_list_row<'a, Message: Clone + 'a>(
         .focusable(10.0, tokens)
 }
 
+/// The largest disc an artist's photo is drawn in (the grid's), which
+/// the small copies of the photos are made for (`App::make_discs`).
+pub const DISC_LARGEST: f32 = 150.0;
+
 /// An artist in the grid: a large disc, the name and what is saved,
 /// centered. Fills its grid cell.
 pub fn artist_card<'a, Message: Clone + 'a>(
@@ -112,7 +116,7 @@ pub fn artist_card<'a, Message: Clone + 'a>(
     on_press: Message,
 ) -> Element<'a, Message> {
     let content = column![
-        artist_disc(photo, name, 150.0),
+        artist_disc(photo, name, DISC_LARGEST),
         text(name).size(13.5).font(font::SEMIBOLD).center(),
         text(summary).size(12).color(tokens.sub).center(),
     ]

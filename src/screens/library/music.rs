@@ -218,7 +218,7 @@ pub fn artist_shows<'a>(app: &'a App, name: &str) -> ArtistShows<'a> {
 /// The image drawn for the artist, when there is one on this computer.
 pub fn artist_image(app: &App, name: &str) -> Option<iced::widget::image::Handle> {
     match artist_shows(app, name) {
-        ArtistShows::Photo(url) => app.artwork.image(&url),
+        ArtistShows::Photo(url) => app.artwork.disc(&url),
         ArtistShows::Cover(entry) => app.artwork.cover(entry),
         ArtistShows::Initials => None,
     }
