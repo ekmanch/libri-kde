@@ -251,6 +251,17 @@ fn tab_slide(name: &str, library: &Library, view: View) {
             build(&app);
         }),
     );
+    // The wheel turned while the tabs slide: the list on show scrolls.
+    report(
+        "  a scroll step during the slide",
+        timed(40, |run| {
+            if app.library.tab_slide.is_none() {
+                step(&mut app, run);
+            }
+            drop(app.update(scrolled(2400.0 + 40.0 * (1 + run % 5) as f32)));
+            build(&app);
+        }),
+    );
 }
 
 /// The rows of the Coming soon page that are built, and of them the ones
@@ -424,6 +435,17 @@ fn soon(library: &Library, discover: &crate::discover::State, view: View, slice:
                 step(&mut app, if run % 2 == 0 { 1 } else { -1 });
             }
             drop(app.update(Message::Frame(Instant::now())));
+            let _ = build(&app, false);
+        }),
+    );
+    // The wheel turned while the slices slide: the list on show scrolls.
+    report(
+        "  sideways: a scroll step during the slide",
+        timed(40, |run| {
+            if app.library.slide.is_none() {
+                step(&mut app, if run % 2 == 0 { 1 } else { -1 });
+            }
+            drop(app.update(scrolled(40.0 * (1 + run % 5) as f32)));
             let _ = build(&app, false);
         }),
     );

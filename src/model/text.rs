@@ -2,6 +2,9 @@
 //! (`entry_id.dart`, `similar_tags.dart`, `platform_names.dart`,
 //! `library_spellings.dart`), so both apps name things the same way.
 
+use std::borrow::Cow;
+use std::cmp::Ordering;
+
 use super::{Entry, EntryKind, MediaType};
 
 /// Lowercases, drops apostrophes and folds common Latin diacritics to
@@ -96,15 +99,23 @@ pub fn entry_id<'a>(
         .expect("an unused id")
 }
 
-/// A tag is lowercase ASCII letters, digits and hyphens, plus a dot
-/// between two digits ("2.5d") and an "&" between two letters or digits
-/// ("r&b"). Drops a leading "#", folds, and turns every run of other
-/// characters into one hyphen, or into one "&" when the run holds one
-/// ("r & b" is "r&b"); a run at either end is dropped.
+/// A tag is lowercase letters of any script ("saint-saëns"), the digits
+/// 0 to 9 and hyphens, plus a dot between two digits ("2.5d") and an "&"
+/// between two letters or digits ("r&b"). Drops a leading "#", lowercases,
+/// drops apostrophes, and turns every run of other characters into one
+/// hyphen, or into one "&" when the run holds one ("r & b" is "r&b"); a
+/// run at either end is dropped. Accents are kept as typed (since
+/// 2026-12-20); tags are compared without them (`find_similar_tag`,
+/// `tag_contains`, `compare_tags`).
 pub fn normalize_tag(raw: &str) -> String {
     let raw = raw.trim();
-    let folded = fold_to_ascii(raw.strip_prefix('#').unwrap_or(raw));
-    let chars: Vec<char> = folded.chars().collect();
+    let chars: Vec<char> = raw
+        .strip_prefix('#')
+        .unwrap_or(raw)
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter(|c| !matches!(c, '\'' | '’' | '`'))
+        .collect();
     let mut tag = String::with_capacity(chars.len());
     // The run of other characters since the last kept one: a hyphen, or
     // an "&" once the run has held one.
@@ -114,7 +125,7 @@ pub fn normalize_tag(raw: &str) -> String {
             && i > 0
             && chars[i - 1].is_ascii_digit()
             && chars.get(i + 1).is_some_and(char::is_ascii_digit);
-        if c.is_ascii_lowercase() || c.is_ascii_digit() || digit_dot {
+        if c.is_alphabetic() || c.is_ascii_digit() || digit_dot {
             if let Some(separator) = gap.take()
                 && !tag.is_empty()
             {
@@ -130,11 +141,40 @@ pub fn normalize_tag(raw: &str) -> String {
     tag
 }
 
+/// `text` as tags are compared, searched and sorted: folded with
+/// `fold_to_ascii`, so an accent makes no difference. Plain lowercase
+/// ASCII, which most tags are, is handed back as it is.
+fn folded(text: &str) -> Cow<'_, str> {
+    let plain = |b: u8| b.is_ascii() && !b.is_ascii_uppercase() && b != b'\'' && b != b'`';
+    if text.bytes().all(plain) {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(fold_to_ascii(text))
+    }
+}
+
+/// Whether `tag` holds `query`, accents and case aside on both sides:
+/// "saens" finds #saint-saëns, and "saëns" finds a tag spelled
+/// #saint-saens. The one way a tag's name is searched, wherever tags are
+/// listed.
+pub fn tag_contains(tag: &str, query: &str) -> bool {
+    folded(tag).contains(&*folded(query))
+}
+
+/// Tags A to Z with accents aside, so #saint-saëns sorts beside
+/// #saint-saens and not after "z"; two that fold to the same letters are
+/// in the order of their own letters.
+pub fn compare_tags(a: &str, b: &str) -> Ordering {
+    folded(a).cmp(&folded(b)).then_with(|| a.cmp(b))
+}
+
 /// The existing tag most like `candidate`, or none when nothing is close:
-/// the same with hyphens and dots ignored and an "&" read as "and" or as
-/// nothing ("r&b" beside "r-and-b" or "r-b"), a plural of the other, or one
-/// edit apart (two for six letters or more), where swapping two neighbors
-/// is one edit. An exact match is the same tag, not a similar one.
+/// the same with accents, hyphens and dots ignored and an "&" read as
+/// "and" or as nothing ("saint-saens" beside "saint-saëns", "r&b" beside
+/// "r-and-b" or "r-b"), a plural of the other, or one edit apart (two for
+/// six letters or more), where swapping two neighbors is one edit; the
+/// plural and the edits are told with accents aside too. An exact match
+/// is the same tag, not a similar one.
 pub fn find_similar_tag<'a>(
     candidate: &str,
     existing: impl IntoIterator<Item = &'a str>,
@@ -151,8 +191,11 @@ pub fn find_similar_tag<'a>(
         .map(|(_, other)| other)
 }
 
-/// Lower is closer.
+/// Lower is closer. Both are compared folded, so two tags an accent
+/// apart are the closest kind.
 fn similarity_rank(a: &str, b: &str) -> Option<usize> {
+    let (a, b) = (folded(a), folded(b));
+    let (a, b) = (&*a, &*b);
     // Each tag without hyphens and dots, its "&" left out and spelled out.
     let bare = |s: &str| {
         let plain = s.replace(['-', '.'], "");
@@ -165,7 +208,7 @@ fn similarity_rank(a: &str, b: &str) -> Option<usize> {
     if is_plural_of(a, b) || is_plural_of(b, a) {
         return Some(1);
     }
-    let limit = if a.len() >= 6 { 2 } else { 1 };
+    let limit = if a.chars().count() >= 6 { 2 } else { 1 };
     let distance = edit_distance(a, b);
     (distance <= limit).then_some(1 + distance)
 }
@@ -419,6 +462,72 @@ mod tests {
         assert_eq!(normalize_tag("2.5D"), "2.5d");
         assert_eq!(normalize_tag("rock 'n' roll"), "rock-n-roll");
         assert_eq!(normalize_tag("...dark..."), "dark");
+    }
+
+    #[test]
+    fn a_tag_keeps_its_accents_and_the_letters_of_any_script() {
+        assert_eq!(normalize_tag("Saint-Saëns"), "saint-saëns");
+        assert_eq!(normalize_tag("Duruflé"), "duruflé");
+        assert_eq!(normalize_tag("#Jo Nesbø"), "jo-nesbø");
+        assert_eq!(normalize_tag("ÉMILE  Zola"), "émile-zola");
+        assert_eq!(normalize_tag("Straße"), "straße");
+        assert_eq!(normalize_tag("Чайковский"), "чайковский");
+        assert_eq!(normalize_tag("久石 譲"), "久石-譲");
+        assert_eq!(normalize_tag("Sinéad O’Connor"), "sinéad-oconnor");
+        assert_eq!(normalize_tag("café & crème"), "café&crème");
+        // Only the digits 0 to 9 count, and a dot only between them.
+        assert_eq!(normalize_tag("é.5"), "é-5");
+        assert_eq!(normalize_tag("٣ rock"), "rock");
+        assert_eq!(normalize_tag("«noir»"), "noir");
+        // Plain ASCII is cleaned as it always was.
+        assert_eq!(normalize_tag("Saint-Saens"), "saint-saens");
+        assert_eq!(normalize_tag("Rock 'n' Roll 2.5D!"), "rock-n-roll-2.5d");
+    }
+
+    #[test]
+    fn tags_an_accent_apart_are_similar_not_the_same() {
+        assert_eq!(
+            find_similar_tag("saint-saens", ["saint-saëns"]),
+            Some("saint-saëns")
+        );
+        assert_eq!(
+            find_similar_tag("Saint-Saëns", ["saint-saens"]),
+            Some("saint-saens")
+        );
+        assert_eq!(
+            find_similar_tag("saint-saëns", ["saint-saëns"]),
+            None,
+            "the same tag"
+        );
+        // The closest kind: it wins over a plural and over an edit.
+        assert_eq!(
+            find_similar_tag("durufle", ["durufles", "durufla", "duruflé"]),
+            Some("duruflé")
+        );
+        // Plurals and edits are told with accents aside too.
+        assert_eq!(find_similar_tag("cafes", ["café"]), Some("café"));
+        assert_eq!(find_similar_tag("dvorak", ["dvořák"]), Some("dvořák"));
+        assert_eq!(find_similar_tag("dvorac", ["dvořák"]), Some("dvořák"));
+        assert_eq!(find_similar_tag("bartók", ["mozart"]), None);
+    }
+
+    #[test]
+    fn tags_are_searched_and_sorted_with_accents_aside() {
+        assert!(tag_contains("saint-saëns", "saens"));
+        assert!(tag_contains("saint-saëns", "saëns"));
+        assert!(tag_contains("saint-saens", "saëns"));
+        assert!(tag_contains("saint-saëns", "SAËNS"));
+        assert!(tag_contains("horror", "orr"));
+        assert!(tag_contains("r&b", "r&"));
+        assert!(!tag_contains("saint-saëns", "sans"));
+        assert!(tag_contains("straße", "strasse"));
+
+        let mut tags = ["zappa", "saint-saëns", "satie", "saint-saens", "émile"];
+        tags.sort_by(|a, b| compare_tags(a, b));
+        assert_eq!(
+            tags,
+            ["émile", "saint-saens", "saint-saëns", "satie", "zappa"]
+        );
     }
 
     #[test]

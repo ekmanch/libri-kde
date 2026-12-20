@@ -19,8 +19,9 @@ fn msg(message: Message) -> AppMessage {
 }
 
 /// The library's tags by category, in category order, A to Z within each,
-/// with how many entries use them. Only tags matching `query`, when set; a
-/// leading "#" is ignored. A tag in several categories is under each.
+/// with how many entries use them. Only tags matching `query`, when set
+/// (accents aside); a leading "#" is ignored. A tag in several categories
+/// is under each.
 fn groups<'a>(library: &'a Library, query: &str) -> Vec<(TagCategory, Vec<(&'a str, usize)>)> {
     let query = query.trim().trim_start_matches('#').to_lowercase();
     let counts: HashMap<&str, usize> = library.tag_counts().into_iter().collect();
@@ -32,7 +33,7 @@ fn groups<'a>(library: &'a Library, query: &str) -> Vec<(TagCategory, Vec<(&'a s
                 names
                     .iter()
                     .map(String::as_str)
-                    .filter(|n| n.contains(&query)),
+                    .filter(|n| crate::model::text::tag_contains(n, &query)),
             )
             .into_iter()
             .map(|name| (name, counts.get(name).copied().unwrap_or(0)))

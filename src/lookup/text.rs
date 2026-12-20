@@ -342,9 +342,19 @@ const TAG_ALIASES: [(&str, &str); 31] = [
 
 /// A lookup's genre as the library's tag: normalized with any brackets
 /// dropped ("Role-playing (RPG)"), then the library's spelling when the
-/// alias table has one.
+/// alias table has one. A typed tag keeps its accents; a lookup's genre
+/// is folded to ASCII first, as it always was ("Animé" is `anime`), and
+/// a letter the fold leaves alone parts the words like any other sign.
 pub fn canonical_tag(raw: &str) -> String {
-    aliased(text::normalize_tag(&raw.replace(['(', ')', '[', ']'], " ")))
+    let ascii: String = text::fold_to_ascii(raw)
+        .chars()
+        .map(|c| match c {
+            '(' | ')' | '[' | ']' => ' ',
+            c if c.is_ascii() => c,
+            _ => ' ',
+        })
+        .collect();
+    aliased(text::normalize_tag(&ascii))
 }
 
 /// The library's spelling of a normalized name, when the alias table has
@@ -924,6 +934,11 @@ mod tests {
         assert_eq!(canonical_tag("Filmmusik"), "movie-music");
         assert_eq!(canonical_tag("Film Scores"), "movie-music");
         assert_eq!(canonical_tag("Electro"), "electronic");
+        // A lookup's genre is still folded to ASCII, unlike a typed tag.
+        assert_eq!(canonical_tag("Animé"), "anime");
+        assert_eq!(canonical_tag("Comédie dramatique"), "comedie-dramatique");
+        assert_eq!(canonical_tag("#Rock’n’Roll"), "rocknroll");
+        assert_eq!(canonical_tag("Аниме rock"), "rock");
     }
 
     #[test]

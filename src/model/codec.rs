@@ -94,6 +94,34 @@ mod tests {
         assert_eq!(encode(&library).into_bytes(), original);
     }
 
+    /// A tag may hold accented and other non-ASCII letters: nothing
+    /// checks or rewrites a tag's letters on the way in or out.
+    #[test]
+    fn a_tag_with_accents_is_read_and_written_as_it_is() {
+        let text = "{\n  \"version\": 2,\n  \"tags\": {\n    \"Other\": [\n      \"karajan\",\n      \"saint-saëns\",\n      \"чайковский\"\n    ]\n  },\n  \"entries\": [],\n  \"plans\": []\n}\n";
+        let library = decode(text).unwrap();
+        assert_eq!(
+            library.tags[&TagCategory::Other],
+            ["karajan", "saint-saëns", "чайковский"]
+        );
+        assert_eq!(encode(&library), text);
+
+        // On an entry and in a plan too, through a decode and an encode.
+        let mut library = decode(fixtures::LIBRARY_JSON).unwrap();
+        library
+            .tags
+            .entry(TagCategory::Other)
+            .or_default()
+            .push("saint-saëns".into());
+        library.entries[0].tags.push("saint-saëns".into());
+        library.plans[0].tags.push("saint-saëns".into());
+        let encoded = encode(&library);
+        assert_eq!(encoded.matches("\"saint-saëns\"").count(), 3);
+        let again = decode(&encoded).unwrap();
+        assert_eq!(again, library);
+        assert_eq!(encode(&again), encoded);
+    }
+
     #[test]
     fn the_empty_library_is_canonical() {
         assert_eq!(encode(&Library::default()), EMPTY);

@@ -22,6 +22,7 @@ use iced::widget::{Column, Row, button, column, container, mouse_area, row, spac
 use iced::{Center, Element, Fill, Padding};
 
 use super::{FocusExt, Icon, Popover, icon, panel_style, row_style, section_header};
+use crate::model::text::{fold_to_ascii, tag_contains};
 use crate::model::{TagCategory, sort_tags, tag_display_name, tag_sort_key};
 use crate::tags::{DRILL_ID, PickerMessage, PickerState};
 use crate::theme::{Tokens, font, size};
@@ -176,7 +177,7 @@ impl<'a, M: Clone + 'a> Picker<'a, M> {
             let listed: Vec<&str> = all
                 .iter()
                 .map(String::as_str)
-                .filter(|tag| !searching || tag.contains(query))
+                .filter(|tag| !searching || tag_contains(tag, query))
                 .collect();
             let selected = all
                 .iter()
@@ -332,7 +333,7 @@ impl<'a, M: Clone + 'a> Picker<'a, M> {
                 continue;
             }
             for tag in self.all_in(other) {
-                if !tag.contains(query)
+                if !tag_contains(&tag, query)
                     || seen.contains(&tag)
                     || (self.categories_of)(&tag).contains(&category)
                 {
@@ -393,18 +394,22 @@ impl<'a, M: Clone + 'a> Picker<'a, M> {
         ]
         .spacing(8)
         .align_y(Center);
-        let raw = query.trim().to_lowercase();
+        // Accents aside, as every search of the tags: "saens" finds
+        // "Saint Saëns".
+        let raw = fold_to_ascii(query.trim());
         let hyphenated = normalize(query);
         let listed = all.iter().map(String::as_str).filter(|tag| {
             raw.is_empty()
-                || tag_display_name(tag).to_lowercase().contains(&raw)
-                || tag.contains(&hyphenated)
+                || tag_contains(&tag_display_name(tag), &raw)
+                || tag_contains(tag, &hyphenated)
         });
         let mut sections: BTreeMap<char, Vec<&str>> = BTreeMap::new();
         for tag in listed {
+            // Under the letter the tag sorts by: "É" under E.
             let letter = tag_sort_key(tag)
                 .chars()
                 .next()
+                .and_then(|c| fold_to_ascii(c.encode_utf8(&mut [0; 4])).chars().next())
                 .filter(char::is_ascii_alphabetic)
                 .map_or('#', |c| c.to_ascii_uppercase());
             sections.entry(letter).or_default().push(tag);

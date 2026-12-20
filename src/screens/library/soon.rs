@@ -3007,6 +3007,30 @@ mod tests {
         };
         assert_eq!(keys.len(), rows.iter().filter(seen).count());
         assert!(keys.len() < at_rest, "{} of {at_rest}", keys.len());
+        // A scroll during the slide: the view after it has the rows a
+        // screen either side, so no empty strip shows at the list's edge.
+        let narrow = keys.len();
+        let scroll = crate::screens::library::Scroll {
+            offset: 30.0,
+            viewport,
+            content: 4000.0,
+        };
+        let _ = app.update(lib(Message::Scrolled(scroll)));
+        assert!(app.library.slide.is_some(), "still sliding");
+        let wide = built(&app, "scrolled while sliding").len();
+        assert!(wide > narrow, "{wide} of {narrow}");
+        // The scroll area saying again where it is is no scroll.
+        let _ = app.update(AppMessage::Frame(Instant::now()));
+        let _ = app.update(lib(Message::Scrolled(scroll)));
+        assert!(!app.library.slide_scrolled, "the same offset again");
+        // And the slide's next frame is narrow again.
+        let _ = app.update(lib(Message::Scrolled(crate::screens::library::Scroll {
+            offset: 60.0,
+            ..scroll
+        })));
+        let _ = app.update(AppMessage::Frame(Instant::now()));
+        assert!(app.library.slide.is_some(), "still sliding");
+        assert!(!app.library.slide_scrolled, "the next frame");
     }
 
     #[test]

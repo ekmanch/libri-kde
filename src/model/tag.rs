@@ -209,10 +209,12 @@ pub fn tag_sort_key(tag: &str) -> &str {
     tag.strip_prefix("the-").unwrap_or(tag)
 }
 
-/// `tags` A to Z by [`tag_sort_key`], ties by the whole tag.
+/// `tags` A to Z by [`tag_sort_key`] with accents aside
+/// ([`compare_tags`](super::text::compare_tags): #saint-saëns beside
+/// #saint-saens), ties by the whole tag.
 pub fn sort_tags<'a>(tags: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
     let mut list: Vec<&str> = tags.into_iter().collect();
-    list.sort_by(|a, b| tag_sort_key(a).cmp(tag_sort_key(b)).then(a.cmp(b)));
+    list.sort_by(|a, b| super::text::compare_tags(tag_sort_key(a), tag_sort_key(b)).then(a.cmp(b)));
     list
 }
 
@@ -314,6 +316,13 @@ mod tests {
             sort_tags(["the-cramps", "stephen-king", "bram-stoker"]),
             ["bram-stoker", "the-cramps", "stephen-king"]
         );
+        // Accents aside: "é" sorts as "e", not after "z".
+        assert_eq!(
+            sort_tags(["zappa", "saint-saëns", "the-édith", "satie", "saint-saens"]),
+            ["the-édith", "saint-saens", "saint-saëns", "satie", "zappa"]
+        );
+        assert_eq!(tag_display_name("saint-saëns"), "Saint Saëns");
+        assert_eq!(tag_display_name("émile-zola"), "Émile Zola");
         assert_eq!(tag_display_name("ursula-k-le-guin"), "Ursula K Le Guin");
         assert_eq!(tag_display_name("r&b"), "R&B");
         assert_eq!(tag_display_name("simon&garfunkel"), "Simon & Garfunkel");

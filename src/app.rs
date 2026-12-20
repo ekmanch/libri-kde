@@ -2504,6 +2504,12 @@ impl App {
         {
             self.library.tab_slide = None;
         }
+        // A frame of a slide with no scroll before it builds the narrow
+        // window again (`library::State::slide_scrolled`).
+        let sliding = self.library.slide.is_some() || self.library.tab_slide.is_some();
+        if !sliding || matches!(message, Message::Frame(_)) {
+            self.library.slide_scrolled = false;
+        }
         // The search field has the cursor and takes the keys itself.
         if let Message::Library(library::Message::Search(_)) = &message {
             self.typed_at = None;

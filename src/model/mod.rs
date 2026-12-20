@@ -116,14 +116,14 @@ impl Library {
     }
 
     /// Every tag on an entry with the number of entries that have it, most
-    /// used first, ties A to Z.
+    /// used first, ties A to Z (accents aside).
     pub fn tag_counts(&self) -> Vec<(&str, usize)> {
         let mut counts = BTreeMap::<&str, usize>::new();
         for tag in self.entries.iter().flat_map(|entry| &entry.tags) {
             *counts.entry(tag).or_default() += 1;
         }
         let mut counts: Vec<_> = counts.into_iter().collect();
-        counts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        counts.sort_by(|a, b| b.1.cmp(&a.1).then(text::compare_tags(a.0, b.0)));
         counts
     }
 

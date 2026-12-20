@@ -330,6 +330,12 @@ pub struct State {
     pub slide: Option<SliceSlide>,
     /// The list on its way to another of Music's tabs, the same way.
     pub tab_slide: Option<SliceSlide>,
+    /// The list on show was scrolled during a slide, since the slide's
+    /// last frame: the view after it builds the rows a screen either
+    /// side of the view, as at rest, not the row either side a slide's
+    /// frames make do with, so the scroll's next step finds its rows
+    /// there. The next frame of the slide takes it back.
+    pub slide_scrolled: bool,
     /// The tab switch on its way came from a gesture or Shift+arrow, so
     /// the list slides to it; a click on a segment swaps at once.
     pub tab_step: bool,
@@ -1199,6 +1205,12 @@ impl State {
             Message::OpenSeriesCover(media, name) => self.cover_dialog = Some((media, name)),
             Message::CloseSeriesCover => self.cover_dialog = None,
             Message::Scrolled(scroll) => {
+                // The list scrolled while it slides sideways: its next
+                // view builds a screen either side again (`entries::Span`).
+                let sliding = self.slide.is_some() || self.tab_slide.is_some();
+                if sliding && (scroll.offset - self.scroll.offset).abs() > 0.5 {
+                    self.slide_scrolled = true;
+                }
                 self.scroll = scroll;
                 if self.soon {
                     self.slice_seen.insert(self.slice, scroll);

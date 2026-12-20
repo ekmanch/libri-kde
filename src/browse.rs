@@ -1075,14 +1075,18 @@ pub fn holds_all(text: &str, words: &[&str]) -> bool {
 }
 
 /// The entry's own title, creator or tags hold `needle` (one of
-/// `search_words`), leaving its tracks out.
+/// `search_words`), leaving its tracks out. A tag is matched with
+/// accents aside (`text::tag_contains`): "saens" finds #saint-saëns.
 pub fn matches_entry(entry: &Entry, needle: &str) -> bool {
     entry.title.to_lowercase().contains(needle)
         || entry
             .creator
             .as_deref()
             .is_some_and(|creator| creator.to_lowercase().contains(needle))
-        || entry.tags.iter().any(|tag| tag.contains(needle))
+        || entry
+            .tags
+            .iter()
+            .any(|tag| crate::model::text::tag_contains(tag, needle))
 }
 
 /// How many letters a search holds before tags are suggested for it.
@@ -1091,9 +1095,9 @@ pub const SUGGEST_FROM: usize = 2;
 pub const SUGGESTED_TAGS: usize = 5;
 
 /// The tags a search suggests as filters, as on the phone: the tags on
-/// `entries` whose name holds the search (as `search_needle` reads it),
-/// each with how many of the entries carry it, the most used first and
-/// ties A to Z. A tag in `picked` is left out, and a search of fewer
+/// `entries` whose name holds the search (as `search_needle` reads it,
+/// accents aside), each with how many of the entries carry it, the most
+/// used first and ties A to Z. A tag in `picked` is left out, and a search of fewer
 /// than `SUGGEST_FROM` letters suggests nothing.
 pub fn tag_suggestions<'a>(
     entries: impl IntoIterator<Item = &'a Entry>,
@@ -1106,12 +1110,15 @@ pub fn tag_suggestions<'a>(
     }
     let mut counts = BTreeMap::<&str, usize>::new();
     for tag in entries.into_iter().flat_map(|entry| &entry.tags) {
-        if tag.contains(&needle) && !picked.contains(tag) {
+        if crate::model::text::tag_contains(tag, &needle) && !picked.contains(tag) {
             *counts.entry(tag).or_default() += 1;
         }
     }
     let mut counts: Vec<_> = counts.into_iter().collect();
-    counts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    counts.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then(crate::model::text::compare_tags(a.0, b.0))
+    });
     counts
 }
 
@@ -1656,6 +1663,32 @@ mod tests {
         assert!(!matches_search(&album, "r&d"));
         assert_eq!(tag_suggestions([&album], "#r&", &[]), [("r&b", 1)]);
         assert_eq!(tag_suggestions([&album], "&b", &[]), [("r&b", 1)]);
+    }
+
+    #[test]
+    fn a_tag_is_searched_and_suggested_with_accents_aside() {
+        let mut album = library().entries[0].clone();
+        album.media = MediaType::Music;
+        album.tags = vec!["saint-saëns".into(), "classical".into()];
+        let mut other = album.clone();
+        other.tags = vec!["zen".into(), "saint-saens".into(), "éden".into()];
+        assert!(matches_search(&album, "saens"));
+        assert!(matches_search(&album, "#Saint-Saëns"));
+        assert!(matches_search(&other, "saëns"));
+        assert!(!matches_search(&album, "satie"));
+        assert_eq!(
+            tag_suggestions([&album, &other], "saens", &[]),
+            [("saint-saens", 1), ("saint-saëns", 1)]
+        );
+        assert_eq!(
+            tag_suggestions([&album, &other], "SAËNS", &["saint-saens".into()]),
+            [("saint-saëns", 1)]
+        );
+        // Ties A to Z with accents aside: "é" is not after "z".
+        assert_eq!(
+            tag_suggestions([&other], "en", &[]),
+            [("éden", 1), ("saint-saens", 1), ("zen", 1)]
+        );
     }
 
     #[test]

@@ -151,14 +151,17 @@ impl Span {
     /// beside the one on show, where it was left). While Music's tabs
     /// slide it is the view and a row either side (`pitch` px), no more:
     /// two lists are built for every frame then, and neither scrolls.
-    /// The same while Coming soon's slices slide.
+    /// The same while Coming soon's slices slide. A scroll that does
+    /// arrive during a slide gives the list on show its screen either
+    /// side back for the view after it (`State::slide_scrolled`), so no
+    /// empty strip shows at its edge; the copy that slides past stays
+    /// where it was left, and narrow.
     pub(super) fn shown(app: &App, content: f32, still: Option<f32>, pitch: f32) -> Span {
         let (offset, viewport) = scrolled(app, content, still);
-        let beside = if app.library.tab_slide.is_some() || app.library.slide.is_some() {
-            pitch
-        } else {
-            viewport
-        };
+        let state = &app.library;
+        let sliding = state.tab_slide.is_some() || state.slide.is_some();
+        let scrolls = still.is_none() && state.slide_scrolled;
+        let beside = if sliding && !scrolls { pitch } else { viewport };
         Span {
             from: offset - beside,
             to: offset + viewport + beside,
@@ -1574,6 +1577,47 @@ mod tests {
             assert_eq!(bounds.height, lines.cell, "album {index}");
             assert_eq!(bounds.y - first.y, lines.top(index), "album {index}");
         }
+    }
+
+    #[test]
+    fn a_scroll_while_the_tabs_slide_builds_a_screen_either_side_for_its_view() {
+        let mut app = App::new(Screen::Library);
+        app.speed = crate::animation::Speed::NORMAL;
+        let _ = app.update(msg(Message::ShowType(Some(MediaType::Music))));
+        let scroll = |offset| {
+            msg(Message::Scrolled(crate::screens::library::Scroll {
+                offset,
+                viewport: 400.0,
+                content: 10_000.0,
+            }))
+        };
+        let _ = app.update(scroll(1000.0));
+        let span = |app: &App, still| Span::shown(app, 10_000.0, still, 50.0);
+        let at_rest = span(&app, None);
+        assert_eq!((at_rest.from, at_rest.to), (600.0, 1800.0));
+        app.library.tab_step = true;
+        let next = crate::screens::library::MusicTab::ALL[(app.library.music_tab.index() + 1) % 3];
+        let _ = app.update(msg(Message::MusicTab(next)));
+        assert!(app.library.tab_slide.is_some(), "the tabs slide");
+        let offset = app.library.scroll.offset;
+        let sliding = span(&app, None);
+        assert_eq!(sliding.from, offset - 50.0, "a row either side");
+        // The wheel turns: the list on show has its screen either side
+        // for the view after it, the copy sliding past stays narrow.
+        let offset = offset + 520.0;
+        let _ = app.update(scroll(offset));
+        let scrolled = span(&app, None);
+        assert_eq!(
+            (scrolled.from, scrolled.to),
+            (offset - 400.0, offset + 800.0)
+        );
+        let still = span(&app, Some(1000.0));
+        assert_eq!((still.from, still.to), (950.0, 1450.0));
+        // The slide's next frame is narrow again.
+        let _ = app.update(AppMessage::Frame(std::time::Instant::now()));
+        assert!(app.library.tab_slide.is_some(), "still sliding");
+        let after = span(&app, None);
+        assert_eq!((after.from, after.to), (offset - 50.0, offset + 450.0));
     }
 
     #[test]

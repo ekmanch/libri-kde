@@ -602,7 +602,10 @@ fn gather<'a>(app: &'a App, listing: &Listing<'a>) -> Glance<'a> {
         *tags.entry(tag).or_default() += 1;
     }
     let mut tags: Vec<_> = tags.into_iter().collect();
-    tags.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    tags.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then(crate::model::text::compare_tags(a.0, b.0))
+    });
     tags.truncate(TAGS);
     Glance {
         soon,
