@@ -3274,8 +3274,19 @@ impl App {
                     picker.back_on_backspace();
                 }
             }
-            Message::Key(KeyPress::Tab { back: false }) => return operation::focus_next(),
-            Message::Key(KeyPress::Tab { back: true }) => return operation::focus_previous(),
+            // The library's list follows the focus (`library::reveal_focused`).
+            Message::Key(KeyPress::Tab { back }) => {
+                let moved = if back {
+                    operation::focus_previous()
+                } else {
+                    operation::focus_next()
+                };
+                return if self.screen == Screen::Library {
+                    moved.chain(library::reveal_focused())
+                } else {
+                    moved
+                };
+            }
             // The token warning sits over everything; then a dialog; the
             // sidebar's All tags popover also opens on Plans.
             Message::Key(KeyPress::Escape) => match self.screen {

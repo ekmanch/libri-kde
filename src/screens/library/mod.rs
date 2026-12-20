@@ -2123,6 +2123,14 @@ pub fn reveal<T: Send + 'static>(app: &mut App, id: &str) -> iced::Task<T> {
 
 /// Brings the songs of the artist's page on show into view (the menu's
 /// "Show songs"): the page lists the albums first.
+/// Keeps the row or card that has the keyboard focus in view in the
+/// list, after Tab moved the focus: the list follows it, so the rows
+/// after it are built by the time Tab goes on, and the focus leaves the
+/// list after its last row, not after the last one built.
+pub fn reveal_focused<T: Send + 'static>() -> iced::Task<T> {
+    iced::advanced::widget::operate(reveal::Focused::new(LIST_ID))
+}
+
 pub fn reveal_songs<T: Send + 'static>() -> iced::Task<T> {
     iced::advanced::widget::operate(reveal::Reveal::new(LIST_ID, music::SONGS_ID))
 }

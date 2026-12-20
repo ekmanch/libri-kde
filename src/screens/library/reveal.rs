@@ -73,6 +73,85 @@ impl<T: Send + 'static> Operation<T> for Reveal {
     }
 }
 
+/// Scrolls the list just enough to show the widget in it that has the
+/// keyboard focus, if one has.
+pub struct Focused {
+    list: Id,
+    /// The list was just met: what is traversed next is its content.
+    entering: bool,
+    /// Inside the list's content.
+    inside: bool,
+    view: Option<(f32, f32, f32)>,
+    found: Option<(f32, f32)>,
+}
+
+impl Focused {
+    pub fn new(list: &'static str) -> Focused {
+        Focused {
+            list: Id::new(list),
+            entering: false,
+            inside: false,
+            view: None,
+            found: None,
+        }
+    }
+}
+
+impl<T: Send + 'static> Operation<T> for Focused {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+        let outside = self.inside;
+        self.inside |= std::mem::take(&mut self.entering);
+        operate(self);
+        self.inside = outside;
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        content_bounds: Rectangle,
+        translation: Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        self.entering = id == Some(&self.list);
+        if self.entering {
+            self.view = Some((bounds.height, content_bounds.y, translation.y));
+        }
+    }
+
+    fn focusable(
+        &mut self,
+        _id: Option<&Id>,
+        bounds: Rectangle,
+        state: &mut dyn operation::Focusable,
+    ) {
+        self.entering = false;
+        if self.inside && state.is_focused() {
+            self.found = Some((bounds.y, bounds.y + bounds.height));
+        }
+    }
+
+    fn container(&mut self, _id: Option<&Id>, _bounds: Rectangle) {
+        self.entering = false;
+    }
+
+    fn finish(&self) -> Outcome<T> {
+        let (Some((height, content, offset)), Some((top, bottom))) = (self.view, self.found) else {
+            return Outcome::None;
+        };
+        match offset_to_show(top - content, bottom - content, offset, height) {
+            Some(y) => Outcome::Chain(Box::new(operation::scrollable::scroll_to(
+                self.list.clone(),
+                AbsoluteOffset {
+                    x: None,
+                    y: Some(y),
+                },
+            ))),
+            None => Outcome::None,
+        }
+    }
+}
+
 /// Finds where an entry's row is on screen: its top left corner in the
 /// window, or `None` when the list does not show it (scrolled away, or
 /// not in the list at all).
@@ -152,6 +231,112 @@ pub fn offset_to_show(top: f32, bottom: f32, offset: f32, height: f32) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tab walks every row of a list longer than the rows built, the list
+    /// following the focus, and leaves it after its last row.
+    #[test]
+    fn tab_walks_the_whole_list_and_leaves_it_after_its_last_row() {
+        use crate::app::{App, Message as AppMessage};
+        use crate::model::MediaType;
+        use crate::screens::Screen;
+        use crate::screens::library::{LIST_ID, Message, View};
+        use iced::advanced::clipboard::Null;
+        use iced::advanced::renderer::Headless;
+        use iced::advanced::widget::operation::focusable::{focus_next, focus_previous};
+        use iced_test::runtime::user_interface::{Cache, UserInterface};
+
+        let mut renderer = iced_test::futures::futures::executor::block_on(
+            <iced::Renderer as Headless>::new(iced::Font::default(), 14.into(), Some("tiny-skia")),
+        )
+        .expect("a headless renderer");
+        let size = iced::Size::new(1280.0, 560.0);
+        let mut app = App::new(Screen::Library);
+        app.window = size;
+        for message in [
+            Message::ShowType(Some(MediaType::Movies)),
+            Message::ToggleType(MediaType::Games),
+            Message::ToggleType(MediaType::Books),
+            Message::ToggleType(MediaType::Music),
+            Message::SetView(View::Text),
+        ] {
+            let _ = app.update(AppMessage::Library(message));
+        }
+        let rows = app
+            .library
+            .display_order(app.repo.library(), app.today)
+            .len();
+        // An operation and what it chains to, as the runtime runs them.
+        fn run(
+            ui: &mut UserInterface<'_, AppMessage, iced::Theme, iced::Renderer>,
+            renderer: &iced::Renderer,
+            operation: impl Operation<()> + 'static,
+        ) {
+            let mut operation: Box<dyn Operation<()>> = Box::new(operation);
+            loop {
+                ui.operate(renderer, operation.as_mut());
+                match operation.finish() {
+                    Outcome::Chain(next) => operation = next,
+                    _ => break,
+                }
+            }
+        }
+        let redraw = iced::Event::Window(iced::window::Event::RedrawRequested(
+            std::time::Instant::now(),
+        ));
+        // One Tab: the focus moved, the list brought to it, and what the
+        // window then says applied; where the focused row is in the list.
+        let mut cache = Some(Cache::default());
+        let mut tab = |app: &mut App, back: bool| {
+            let mut ui =
+                UserInterface::build(app.view(), size, cache.take().unwrap(), &mut renderer);
+            if back {
+                run(&mut ui, &renderer, focus_previous());
+            } else {
+                run(&mut ui, &renderer, focus_next());
+            }
+            run(&mut ui, &renderer, Focused::new(LIST_ID));
+            let mut messages = Vec::new();
+            let cursor = iced::mouse::Cursor::Unavailable;
+            let _ = ui.update(
+                std::slice::from_ref(&redraw),
+                cursor,
+                &mut renderer,
+                &mut Null,
+                &mut messages,
+            );
+            let mut probe = Focused::new(LIST_ID);
+            ui.operate(&renderer, &mut probe as &mut dyn Operation<()>);
+            cache = Some(ui.into_cache());
+            for message in messages {
+                let _ = app.update(message);
+            }
+            let (height, content, offset) = probe.view.expect("the list");
+            probe.found.map(|(top, bottom)| {
+                let (top, bottom) = (top - content - offset, bottom - content - offset);
+                assert!(top >= 0.0 && bottom <= height, "the focused row is in view");
+                (top + offset).round() as i32
+            })
+        };
+        let mut walk = |app: &mut App, back: bool| {
+            let mut seen = std::collections::BTreeSet::new();
+            for _ in 0..400 {
+                match tab(app, back) {
+                    Some(top) => {
+                        seen.insert(top);
+                    }
+                    None if seen.is_empty() => {}
+                    None => break,
+                }
+            }
+            seen.len()
+        };
+        assert_eq!(walk(&mut app, false), rows, "forward");
+        assert!(
+            rows as f32 * 43.0 > 4.0 * app.library.viewport,
+            "the list is longer than the rows built"
+        );
+        assert_eq!(walk(&mut app, true), rows, "and back");
+    }
 
     #[test]
     fn a_row_is_located_where_the_scrolled_list_shows_it() {
