@@ -50,20 +50,38 @@ fn app_with(library: &Library) -> App {
     app
 }
 
+/// The library's list scrolled to `offset`.
+fn scrolled(offset: f32) -> Message {
+    lib(library::Message::Scrolled(Scroll {
+        offset,
+        viewport: 800.0,
+        content: 40_000.0,
+    }))
+}
+
 /// A scroll step, the view and the view with its layout for the list
 /// `show` leaves on screen.
 fn list(name: &str, library: &Library, show: &[library::Message]) {
+    let show: Vec<Message> = show.iter().cloned().map(lib).collect();
+    screen(name, library, &show, scrolled);
+}
+
+/// `list` for any screen: `show` puts it on screen and `scroll` is the
+/// message its list sends when scrolled to an offset.
+fn screen(name: &str, library: &Library, show: &[Message], scroll: fn(f32) -> Message) {
     let mut app = app_with(library);
+    // The list as measured in the window (`ui::Groups`), which the long
+    // lists' sections and folded series go by.
+    let _ = app.update(lib(library::Message::GroupsMeasured(crate::ui::Measure {
+        tops: Vec::new(),
+        height: 0.0,
+        viewport: 800.0,
+        width: 1100.0,
+    })));
     for message in show {
-        let _ = app.update(lib(message.clone()));
+        let _ = app.update(message.clone());
     }
-    let scroll = |run: usize| {
-        lib(library::Message::Scrolled(Scroll {
-            offset: 40.0 * run as f32,
-            viewport: 800.0,
-            content: 40_000.0,
-        }))
-    };
+    let scroll = |run: usize| scroll(40.0 * run as f32);
     println!("{name}");
     report(
         "  update, a scroll step",
@@ -72,6 +90,10 @@ fn list(name: &str, library: &Library, show: &[library::Message]) {
     report(
         "  update, a spinner tick",
         timed(60, |_| drop(app.update(Message::Tick))),
+    );
+    report(
+        "  the library's listing, as a view asks",
+        timed(30, |_| drop(library::listed(&app, &app.library))),
     );
     report("  view", timed(30, |_| drop(app.view())));
     // As the app does after a message: the interface built again from
@@ -100,6 +122,22 @@ fn list(name: &str, library: &Library, show: &[library::Message]) {
     let first = start.elapsed().as_secs_f64() * 1000.0;
     report("  view and layout, the first time", (first, first));
     report("  view and layout, again", timed(30, |_| build(&app)));
+    // A wheel's steps, each a message and the interface built again.
+    report(
+        "  a scroll step with its view and layout",
+        timed(60, |run| {
+            drop(app.update(scroll(60 + run)));
+            build(&app);
+        }),
+    );
+    // A scrollbar dragged from the top to the bottom in forty jumps.
+    report(
+        "  a jump of 1,000 px with its view and layout",
+        timed(40, |run| {
+            drop(app.update(scroll(25 * run)));
+            build(&app);
+        }),
+    );
 }
 
 fn target() -> Target {
@@ -132,6 +170,23 @@ fn timings() {
         ],
     );
     list(
+        "Movies, text",
+        &library,
+        &[
+            show(MediaType::Movies),
+            library::Message::SetView(View::Text),
+        ],
+    );
+    list(
+        "Movies and games, list",
+        &library,
+        &[
+            show(MediaType::Movies),
+            library::Message::ToggleType(MediaType::Games),
+            library::Message::SetView(View::List),
+        ],
+    );
+    list(
         "Music, artists",
         &library,
         &[
@@ -154,6 +209,14 @@ fn timings() {
             library::Message::ShowType(None),
             library::Message::SetView(View::List),
         ],
+    );
+
+    list("Coming soon", &library, &[library::Message::ShowSoon]);
+    screen(
+        "Plans",
+        &library,
+        &[Message::Show(Screen::Plans)],
+        |offset| Message::Plans(crate::screens::plans::Message::Scrolled(offset)),
     );
 
     // A keystroke in Edit's title field.
