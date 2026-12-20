@@ -168,16 +168,21 @@ fn status_badge<'a, Message: 'a>(status: EntryStatus) -> Option<Element<'a, Mess
     )
 }
 
-/// A list row: a small cover (44 × 66, or 44 × 44 for an album, so the
-/// text starts at the same place), title and creator, then tags, status,
-/// rating and year in fixed columns.
+/// A list row: a cover (56 × 84, or 44 × 44 for an album), title and
+/// creator 16 px after it, then tags, status, rating and year in fixed
+/// columns.
 pub fn entry_list_row<'a, Message: Clone + 'a>(
     look: EntryLook,
     tokens: &Tokens,
     on_press: Message,
 ) -> Element<'a, Message> {
-    let height = cover::height_for(44.0, look.square);
-    let cover = cover::plain_cover(look.image.clone(), look.cover, 44.0, height, 6.0);
+    let width = if look.square {
+        cover::LIST_SQUARE
+    } else {
+        cover::LIST_WIDTH
+    };
+    let height = cover::height_for(width, look.square);
+    let cover = cover::plain_cover(look.image.clone(), look.cover, width, height, 6.0);
     let content = row![
         cover,
         column![

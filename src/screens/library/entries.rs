@@ -79,12 +79,13 @@ pub(super) struct RowSize {
 }
 
 impl RowSize {
-    /// The list view's rows, of posters and of albums: the cover (44 px
-    /// wide, 2:3 or square) and the row's padding above and below it.
+    /// The list view's rows, of posters and of albums: the cover (56 ×
+    /// 84, or an album's 44 × 44) and the row's padding above and below
+    /// it. The posters are 100 px apart, 16 between two covers.
     const LIST: [RowSize; 2] = [
         RowSize {
-            height: 82.0,
-            gap: 2.0,
+            height: 100.0,
+            gap: 0.0,
         },
         RowSize {
             height: 60.0,

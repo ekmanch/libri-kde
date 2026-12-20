@@ -1027,10 +1027,9 @@ const HEADER: f32 = 54.0;
 /// A text row with the rule under it.
 const TEXT_ROW: f32 = 43.0;
 /// A cover row's cover, and what the row has over and under it.
-const ROW_COVER: f32 = 44.0;
+const ROW_COVER: f32 = ui::cover::LIST_WIDTH;
 const ROW_PAD: f32 = 8.0;
-/// Between two cover rows, and over a group's first.
-const COVER_ROW_GAP: f32 = 2.0;
+/// Over a group's first cover row.
 const COVER_ROWS_TOP: f32 = 4.0;
 /// Under a group's last row.
 const ROWS_BOTTOM: f32 = 16.0;
@@ -1053,18 +1052,16 @@ fn row_height(row: &SoonRow<'_>, covers: bool) -> f32 {
 /// The top of each of a group's `rows` from the top of its block, and
 /// how tall the block is.
 fn row_tops(rows: &[SoonRow<'_>], covers: bool) -> (Vec<f32>, f32) {
-    let gap = if covers { COVER_ROW_GAP } else { 0.0 };
     let mut y = if covers { COVER_ROWS_TOP } else { 0.0 };
     let tops = rows
         .iter()
         .map(|row| {
             let top = y;
-            y += row_height(row, covers) + gap;
+            y += row_height(row, covers);
             top
         })
         .collect();
-    let rows_end = if rows.is_empty() { y } else { y - gap };
-    (tops, rows_end + ROWS_BOTTOM)
+    (tops, y + ROWS_BOTTOM)
 }
 
 /// Where the page's rows are without laying them out, so that only the
@@ -1108,7 +1105,7 @@ impl Places {
             content: top + rail::LEFT,
             pitch: match view {
                 View::Grid => lines.pitch,
-                View::List => ROW_COVER * 1.5 + 2.0 * ROW_PAD + COVER_ROW_GAP,
+                View::List => ROW_COVER * 1.5 + 2.0 * ROW_PAD,
                 View::Text => TEXT_ROW,
             },
             lines,
@@ -1472,8 +1469,8 @@ fn text_row<'a>(row: &SoonRow<'a>, look: Look, tokens: &Tokens) -> Element<'a, A
     .into()
 }
 
-/// A cover row: a 44 × 66 cover (44 × 44 for an album), the title and the line with the type
-/// dot, the mark and the date.
+/// A cover row: a 56 × 84 cover (56 × 56 for an album), 16 px after it
+/// the title and the line with the type dot, then the mark and the date.
 fn cover_row<'a>(
     app: &'a App,
     row: &SoonRow<'a>,
@@ -1503,7 +1500,9 @@ fn cover_row<'a>(
     .width(Fill)
     .clip(true);
     let content = row![
-        ui::cover::thumb(image, tint, 44.0, row.media(), 5.0),
+        // 16 px to the words, where the row's other gaps are 14.
+        container(ui::cover::thumb(image, tint, ROW_COVER, row.media(), 5.0))
+            .padding(iced::Padding::new(0.0).right(2)),
         words,
         mark(&look, 28.0, false, tokens),
         container(ui::figure(look.date.clone(), 12.5, tokens.sub).wrapping(text::Wrapping::None))
@@ -2883,7 +2882,7 @@ mod tests {
             let _ = app.update(lib(Message::SetView(view)));
             measured(&mut app);
             let rows = placed(&app);
-            let squares = rows.iter().filter(|row| row.2 == 60.0).count();
+            let squares = rows.iter().filter(|row| row.2 == 72.0).count();
             if view == View::List {
                 assert!(squares > 0 && squares < rows.len(), "albums among posters");
             }
@@ -2960,7 +2959,7 @@ mod tests {
         let mut app = on_page();
         let _ = app.update(lib(Message::SetView(View::List)));
         measured(&mut app);
-        let (viewport, content) = (160.0, 4000.0);
+        let (viewport, content) = (200.0, 4000.0);
         app.library.viewport = viewport;
         app.library.scroll = crate::screens::library::Scroll {
             offset: 0.0,

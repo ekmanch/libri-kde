@@ -216,7 +216,13 @@ pub fn song_list_row<'a, Message: Clone + 'a>(
     on_press: Message,
 ) -> Element<'a, Message> {
     let content = row![
-        cover::plain_cover(look.image.clone(), look.cover, 44.0, 44.0, 6.0),
+        cover::plain_cover(
+            look.image.clone(),
+            look.cover,
+            cover::LIST_SQUARE,
+            cover::LIST_SQUARE,
+            6.0,
+        ),
         column![
             cut_line(look.title, 15.0, font::SEMIBOLD, None, tokens),
             cut_line(

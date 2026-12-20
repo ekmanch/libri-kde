@@ -60,6 +60,13 @@ pub fn is_square(media: MediaType) -> bool {
     media == MediaType::Music
 }
 
+/// A cover in a row of the list view and of Coming soon's: 56 × 84, so
+/// the files' 112 × 168 px at 200 % (the smallest a source gives is
+/// wider: TMDB's w185, Open Library's -M, Google's thumbnail).
+pub const LIST_WIDTH: f32 = 56.0;
+/// An album's in the Music lists, a square.
+pub const LIST_SQUARE: f32 = 44.0;
+
 /// A cover's height for its width: the width for a square, 1.5 times it
 /// for a poster.
 pub fn height_for(width: f32, square: bool) -> f32 {
