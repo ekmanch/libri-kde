@@ -3,7 +3,9 @@
 //! change's before and after. The library file `LIBRI_LIBRARY` names is
 //! only read; the files an edit writes go to a folder of their own under
 //! `LIBRI_TIMINGS_DIR` (the temp dir without it, where a tmpfs makes the
-//! flush to disk free), removed at the end.
+//! flush to disk free), removed at the end. `LIBRI_TIMINGS_DISCOVER` names
+//! a `discover.json` whose rows the Coming soon page is timed with (a copy
+//! of it is read); without it the page has the library's rows alone.
 //!
 //! ```fish
 //! LIBRI_LIBRARY=~/.local/share/libri/library.json LIBRI_TIMINGS_DIR=~/.cache cargo test --release --lib timings -- --ignored --nocapture
@@ -251,6 +253,191 @@ fn tab_slide(name: &str, library: &Library, view: View) {
     );
 }
 
+/// The rows of the Coming soon page that are built, and of them the ones
+/// in the list's view.
+struct SoonRows {
+    ids: Vec<iced::advanced::widget::Id>,
+    offset: f32,
+    view: Option<(f32, f32)>,
+    rows: Vec<(f32, f32)>,
+}
+
+impl iced::advanced::widget::Operation for SoonRows {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&iced::advanced::widget::Id>,
+        bounds: iced::Rectangle,
+        content_bounds: iced::Rectangle,
+        _translation: iced::Vector,
+        _state: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        if id == Some(&iced::advanced::widget::Id::new(library::LIST_ID)) {
+            self.view = Some((content_bounds.y + self.offset, bounds.height));
+        }
+    }
+
+    fn container(&mut self, id: Option<&iced::advanced::widget::Id>, bounds: iced::Rectangle) {
+        if id.is_some_and(|id| self.ids.contains(id)) {
+            self.rows.push((bounds.y, bounds.height));
+        }
+    }
+}
+
+/// The Coming soon page in `view` on `slice`: scrolled up and down (a
+/// wheel's step, a scrollbar's jump), and moved sideways between its
+/// slices (a step with the first frame of its slide, a frame of the
+/// slide, and a click on the segment two over, which swaps at once), each
+/// with its view and layout; and how many of its rows are built against
+/// how many are in view.
+fn soon(library: &Library, discover: &crate::discover::State, view: View, slice: library::Slice) {
+    use iced::advanced::renderer::Headless;
+    use iced_test::runtime::user_interface::{Cache, UserInterface};
+
+    let mut app = app_with(library);
+    app.discover = discover.clone();
+    app.speed = crate::animation::Speed::NORMAL;
+    for message in [
+        library::Message::GroupsMeasured(crate::ui::Measure {
+            tops: Vec::new(),
+            height: 0.0,
+            viewport: 800.0,
+            width: 1100.0,
+        }),
+        library::Message::ShowSoon,
+        library::Message::SetView(view),
+        library::Message::SoonSlice(slice),
+    ] {
+        let _ = app.update(lib(message));
+    }
+    let mut renderer =
+        iced_test::futures::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            crate::theme::font::REGULAR,
+            iced::Pixels(14.0),
+            Some("tiny-skia"),
+        ))
+        .expect("a renderer");
+    let mut cache = Some(Cache::default());
+    // The view built and laid out; with `count`, the rows built and the
+    // ones of them in the list's view.
+    let mut build = |app: &App, count: bool| -> (usize, usize) {
+        let mut ui = UserInterface::build(
+            app.view(),
+            crate::app::WINDOW_SIZE,
+            cache.take().expect("the cache"),
+            &mut renderer,
+        );
+        let mut counted = (0, 0);
+        if count {
+            let lists = library::soon::Lists::of(app);
+            let mut rows = SoonRows {
+                ids: lists
+                    .pool(library::Slice::All)
+                    .iter()
+                    .chain(&lists.hidden)
+                    .map(|row| library::soon::row_key(&row.key()).into())
+                    .collect(),
+                offset: app.library.scroll.offset,
+                view: None,
+                rows: Vec::new(),
+            };
+            ui.operate(&renderer, &mut rows);
+            let (top, height) = rows.view.unwrap_or((0.0, 0.0));
+            let seen = rows
+                .rows
+                .iter()
+                .filter(|(y, h)| y + h > top && *y < top + height)
+                .count();
+            counted = (rows.rows.len(), seen);
+        }
+        cache = Some(ui.into_cache());
+        counted
+    };
+    let rows = {
+        let lists = library::soon::Lists::of(&app);
+        lists.count(slice, &Default::default())
+    };
+    println!("Coming soon, {}, {view:?}: {rows} rows", slice.label());
+    report(
+        "  the page's lists, as a view asks",
+        timed(30, |_| drop(library::soon::Lists::of(&app))),
+    );
+    report(
+        "  update, a scroll step",
+        timed(60, |run| drop(app.update(scrolled(40.0 * run as f32)))),
+    );
+    drop(app.update(scrolled(0.0)));
+    report("  view", timed(30, |_| drop(app.view())));
+    let start = Instant::now();
+    let _ = build(&app, false);
+    let first = start.elapsed().as_secs_f64() * 1000.0;
+    report("  view and layout, the first time", (first, first));
+    report(
+        "  view and layout, again",
+        timed(30, |_| {
+            let _ = build(&app, false);
+        }),
+    );
+    // Up and down.
+    report(
+        "  down: a scroll step, view and layout",
+        timed(60, |run| {
+            drop(app.update(scrolled(40.0 * run as f32)));
+            let _ = build(&app, false);
+        }),
+    );
+    report(
+        "  down: a jump of 1,000 px, view and layout",
+        timed(40, |run| {
+            drop(app.update(scrolled(1000.0 * (run % 8) as f32)));
+            let _ = build(&app, false);
+        }),
+    );
+    for offset in [0.0, 1200.0] {
+        drop(app.update(scrolled(offset)));
+        let (built, seen) = build(&app, true);
+        println!("  at {offset:>5} px: {built} rows built, {seen} in view");
+    }
+    // Sideways.
+    let step = |app: &mut App, by: isize| {
+        app.library.slide = None;
+        let _ = app.update(lib(library::Message::SoonStep(by)));
+        assert!(app.library.slide.is_some(), "the slices slide");
+    };
+    report(
+        "  sideways: a step, its first frame",
+        timed(12, |run| {
+            step(&mut app, if run % 2 == 0 { 1 } else { -1 });
+            let _ = build(&app, false);
+        }),
+    );
+    step(&mut app, 1);
+    let (built, seen) = build(&app, true);
+    println!("  while sliding: {built} rows built in the two lists, {seen} in view");
+    report(
+        "  sideways: a frame of the slide",
+        timed(40, |run| {
+            if app.library.slide.is_none() {
+                step(&mut app, if run % 2 == 0 { 1 } else { -1 });
+            }
+            drop(app.update(Message::Frame(Instant::now())));
+            let _ = build(&app, false);
+        }),
+    );
+    report(
+        "  sideways: a click two slices over",
+        timed(12, |_| {
+            let over = app.library.slice.step(2);
+            drop(app.update(lib(library::Message::SoonSlice(over))));
+            assert!(app.library.slide.is_none(), "a click swaps at once");
+            let _ = build(&app, false);
+        }),
+    );
+}
+
 fn target() -> Target {
     Target {
         repository: "ekmanch/libri-scratch".into(),
@@ -347,6 +534,26 @@ fn timings() {
     );
 
     list("Coming soon", &library, &[library::Message::ShowSoon]);
+    // The Discover rows of `LIBRI_TIMINGS_DISCOVER` (a `discover.json`,
+    // only read: a copy of it is what the page is given).
+    let discover = std::env::var_os("LIBRI_TIMINGS_DISCOVER")
+        .map(|file| {
+            let root = std::env::var_os("LIBRI_TIMINGS_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir);
+            let dir = root.join(format!("libri-timings-discover-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("the discover folder");
+            std::fs::copy(file, dir.join("discover.json")).expect("a copy of discover.json");
+            let state = crate::discover::State::at(Some(&dir));
+            std::fs::remove_dir_all(&dir).expect("the discover folder removed");
+            state
+        })
+        .unwrap_or_default();
+    for view in [View::Text, View::List, View::Grid] {
+        for slice in [library::Slice::Library, library::Slice::All] {
+            soon(&library, &discover, view, slice);
+        }
+    }
     screen(
         "Plans",
         &library,
