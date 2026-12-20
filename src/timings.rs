@@ -95,6 +95,28 @@ fn screen(name: &str, library: &Library, show: &[Message], scroll: fn(f32) -> Me
         "  the library's listing, as a view asks",
         timed(30, |_| drop(library::listed(&app, &app.library))),
     );
+    if app.library.single() == Some(MediaType::Music) {
+        // What Music's tabs make of the listing at every view.
+        let listing = library::listed(&app, &app.library);
+        let state = &app.library;
+        report(
+            "  Music's entries in a tab, as a view asks",
+            timed(30, |_| {
+                drop(state.shown_in_tab(&listing, MusicTab::Artists))
+            }),
+        );
+        let shown = state.shown_in_tab(&listing, MusicTab::Artists);
+        let sort = state.music_sorts.get(MusicTab::Artists);
+        report(
+            "  Music's artists, as a view asks",
+            timed(30, |_| drop(crate::music::artists(&shown, sort))),
+        );
+        let shown = state.shown_in_tab(&listing, MusicTab::Songs);
+        report(
+            "  Music's songs, as a view asks",
+            timed(30, |_| drop(state.songs(&shown, &app.artwork))),
+        );
+    }
     report("  view", timed(30, |_| drop(app.view())));
     // As the app does after a message: the interface built again from
     // the new view over the state the widgets kept, which lays it out.
