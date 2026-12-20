@@ -286,15 +286,28 @@ mod tests {
         // One Tab: the focus moved, the list brought to it, and what the
         // window then says applied; where the focused row is in the list.
         let mut cache = Some(Cache::default());
-        let mut tab = |app: &mut App, back: bool| {
+        let mut frame = |app: &mut App, back: bool, scroll: Option<f32>| {
             let mut ui =
                 UserInterface::build(app.view(), size, cache.take().unwrap(), &mut renderer);
-            if back {
-                run(&mut ui, &renderer, focus_previous());
+            if let Some(y) = scroll {
+                // The wheel, not a Tab: the list moves, the focus stays.
+                let offset = AbsoluteOffset {
+                    x: None,
+                    y: Some(y),
+                };
+                run(
+                    &mut ui,
+                    &renderer,
+                    operation::scrollable::scroll_to(Id::new(LIST_ID), offset),
+                );
             } else {
-                run(&mut ui, &renderer, focus_next());
+                if back {
+                    run(&mut ui, &renderer, focus_previous());
+                } else {
+                    run(&mut ui, &renderer, focus_next());
+                }
+                run(&mut ui, &renderer, Focused::new(LIST_ID));
             }
-            run(&mut ui, &renderer, Focused::new(LIST_ID));
             let mut messages = Vec::new();
             let cursor = iced::mouse::Cursor::Unavailable;
             let _ = ui.update(
@@ -313,10 +326,12 @@ mod tests {
             let (height, content, offset) = probe.view.expect("the list");
             probe.found.map(|(top, bottom)| {
                 let (top, bottom) = (top - content - offset, bottom - content - offset);
-                assert!(top >= 0.0 && bottom <= height, "the focused row is in view");
+                let shown = top >= 0.0 && bottom <= height;
+                assert!(shown || scroll.is_some(), "the focused row is in view");
                 (top + offset).round() as i32
             })
         };
+        let mut tab = |app: &mut App, back: bool| frame(app, back, None);
         let mut walk = |app: &mut App, back: bool| {
             let mut seen = std::collections::BTreeSet::new();
             for _ in 0..400 {
@@ -336,6 +351,32 @@ mod tests {
             "the list is longer than the rows built"
         );
         assert_eq!(walk(&mut app, true), rows, "and back");
+        // The focus on the list's third row, and the list scrolled far
+        // from it by the wheel: its row is still built and still has the
+        // focus, and Tab goes on to the fourth, which comes into view.
+        let mut third = None;
+        for _ in 0..400 {
+            third = tab(&mut app, false);
+            if third.is_some() {
+                break;
+            }
+        }
+        for _ in 0..2 {
+            third = tab(&mut app, false);
+        }
+        let third = third.expect("the focus is in the list");
+        assert!(app.library.focused_row.is_some(), "and the list knows");
+        drop(tab);
+        let far = 20.0 * app.library.viewport;
+        for _ in 0..2 {
+            assert_eq!(frame(&mut app, false, Some(far)), Some(third));
+        }
+        assert!(app.library.scroll.offset > 3.0 * app.library.viewport);
+        let fourth = frame(&mut app, false, None).expect("Tab goes on from it");
+        assert!(
+            fourth > third && fourth - third < 100,
+            "{third} then {fourth}"
+        );
     }
 
     #[test]

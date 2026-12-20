@@ -302,6 +302,9 @@ pub struct State {
     /// width: a grid's cards move when the panel is pinned or unpinned,
     /// and where to is only known by the width.
     pub reveal_measured: Option<String>,
+    /// The entry whose row or card has the keyboard focus, as its row
+    /// last said: it is built wherever the list is scrolled.
+    pub focused_row: Option<String>,
     /// The section last jumped to from the section rail, by its label:
     /// the rail marks it while the list rests where the jump left it.
     pub rail_pick: Option<String>,
@@ -429,6 +432,9 @@ pub enum Message {
     CloseArtist,
     Scrolled(Scroll),
     GroupsMeasured(ui::Measure),
+    /// The keyboard focus came to the row or card of this entry, or left
+    /// it (`ui::focus::Watched`).
+    RowFocus(String, bool),
     /// A press or drag on the type rail: the app scrolls the list to
     /// this offset, in px.
     ScrollList(f32),
@@ -822,7 +828,10 @@ impl State {
         // release never arrive.
         if !matches!(
             message,
-            Message::JumpToSection { .. } | Message::Scrolled(_) | Message::GroupsMeasured(_)
+            Message::JumpToSection { .. }
+                | Message::Scrolled(_)
+                | Message::GroupsMeasured(_)
+                | Message::RowFocus(..)
         ) {
             self.rail_drag = false;
         }
@@ -838,6 +847,7 @@ impl State {
                 | Message::Scrolled(_)
                 | Message::HomeScrolled(_)
                 | Message::GroupsMeasured(_)
+                | Message::RowFocus(..)
                 | Message::Wheel(_)
                 | Message::RailReleased
                 | Message::ReleasedHover(_)
@@ -1213,6 +1223,12 @@ impl State {
                 self.deselect();
             }
             Message::CloseArtist => self.artist = None,
+            Message::RowFocus(id, true) => self.focused_row = Some(id),
+            Message::RowFocus(id, false) => {
+                if self.focused_row.as_deref() == Some(id.as_str()) {
+                    self.focused_row = None;
+                }
+            }
             Message::GroupsMeasured(measure) => {
                 self.group_tops = measure.tops;
                 self.groups_height = measure.height;

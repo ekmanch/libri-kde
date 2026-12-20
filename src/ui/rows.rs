@@ -44,6 +44,9 @@ pub struct Rows<'a, Message, Theme, Renderer> {
     count: usize,
     place: Place,
     first: usize,
+    /// A second run of rows after the first: from this child on, the
+    /// children are the rows from this row on.
+    apart: Option<(usize, usize)>,
     keys: Vec<u64>,
     children: Vec<Element<'a, Message, Theme, Renderer>>,
 }
@@ -63,6 +66,7 @@ impl<'a, Message, Theme, Renderer> Rows<'a, Message, Theme, Renderer> {
             count,
             place: Place::Rows { height, gap },
             first,
+            apart: None,
             keys,
             children,
         }
@@ -86,8 +90,28 @@ impl<'a, Message, Theme, Renderer> Rows<'a, Message, Theme, Renderer> {
                 ratio,
             },
             first,
+            apart: None,
             keys,
             children,
+        }
+    }
+}
+
+impl<Message, Theme, Renderer> Rows<'_, Message, Theme, Renderer> {
+    /// The rows built are two runs, not one: the children from number
+    /// `child` on are the rows from row `row` on (further down than the
+    /// first run ends). For a row kept built away from the view, the one
+    /// that has the keyboard focus.
+    pub fn apart(mut self, child: usize, row: usize) -> Self {
+        self.apart = Some((child, row));
+        self
+    }
+
+    /// Which row child number `child` is.
+    fn row_of(&self, child: usize) -> usize {
+        match self.apart {
+            Some((from, row)) if child >= from => row + child - from,
+            _ => self.first + child,
         }
     }
 }
@@ -151,7 +175,9 @@ where
         limits: &layout::Limits,
     ) -> layout::Node {
         let width = limits.max().width;
-        let first = self.first;
+        let rows: Vec<usize> = (0..self.children.len())
+            .map(|child| self.row_of(child))
+            .collect();
         let (max_width, spacing, ratio) = match self.place {
             Place::Rows { height, gap } => {
                 let pitch = height + gap;
@@ -165,7 +191,7 @@ where
                         child
                             .as_widget_mut()
                             .layout(child_tree, renderer, &child_limits)
-                            .move_to(Point::new(0.0, (first + index) as f32 * pitch))
+                            .move_to(Point::new(0.0, rows[index] as f32 * pitch))
                     })
                     .collect();
                 let height = (self.count as f32 * pitch - gap).max(0.0);
@@ -185,7 +211,7 @@ where
         let child_limits = layout::Limits::new(cell, cell);
         let top_of = |row: usize| (0..row).fold(0.0, |y, _| y + cell_height + spacing);
         let left_of = |column: usize| (0..column).fold(0.0, |x, _| x + cell_width + spacing);
-        let mut row = first / columns;
+        let mut row = rows.first().map_or(0, |at| at / columns);
         let mut y = top_of(row);
         let nodes = self
             .children
@@ -193,10 +219,13 @@ where
             .zip(&mut tree.children)
             .enumerate()
             .map(|(index, (child, child_tree))| {
-                let at = first + index;
-                if at / columns != row {
-                    row = at / columns;
+                let at = rows[index];
+                if at / columns == row + 1 {
+                    row += 1;
                     y += cell_height + spacing;
+                } else if at / columns != row {
+                    row = at / columns;
+                    y = top_of(row);
                 }
                 child
                     .as_widget_mut()
@@ -407,6 +436,43 @@ mod tests {
             let grids = whole.find(name.as_str()).expect("in the grid").bounds();
             assert_eq!(built, grids, "{name}");
         }
+    }
+
+    #[test]
+    fn a_second_run_of_rows_stands_where_its_rows_are() {
+        let row = |index: usize| -> (u64, Row) {
+            let label = text(format!("row {index}")).size(12);
+            (index as u64, button(label).height(30).into())
+        };
+        let size = Size::new(300.0, 2000.0);
+        let rows: Row = Rows::new(20, 30.0, 10.0, 2, [2, 3, 11, 12, 13].map(row))
+            .apart(2, 11)
+            .into();
+        let mut ui = iced_test::Simulator::with_size(crate::app::settings(), size, rows);
+        let top = |ui: &mut iced_test::Simulator<'_, usize>, name: &str| {
+            ui.find(name).expect("built").bounds().y
+        };
+        let second = top(&mut ui, "row 2");
+        assert_eq!(top(&mut ui, "row 3") - second, 40.0);
+        assert_eq!(top(&mut ui, "row 11") - second, 360.0);
+        assert_eq!(top(&mut ui, "row 13") - second, 440.0);
+        // And in a grid, three cells to a row: cell 2 ends the first row,
+        // cells 11 to 13 are in the fourth and the fifth.
+        let cells: Row = Rows::cells(20, (100.0, 0.0, 1.0), 2, [2, 3, 11, 12, 13].map(row))
+            .apart(2, 11)
+            .into();
+        let mut ui = iced_test::Simulator::with_size(crate::app::settings(), size, cells);
+        let at = |ui: &mut iced_test::Simulator<'_, usize>, name: &str| {
+            let bounds = ui.find(name).expect("built").bounds();
+            (
+                (bounds.x / 100.0).floor() as i32,
+                (bounds.y / 100.0).round() as i32,
+            )
+        };
+        assert_eq!(at(&mut ui, "row 2"), (2, 0));
+        assert_eq!(at(&mut ui, "row 3"), (0, 1));
+        assert_eq!(at(&mut ui, "row 11"), (2, 3));
+        assert_eq!(at(&mut ui, "row 13"), (1, 4));
     }
 
     #[test]

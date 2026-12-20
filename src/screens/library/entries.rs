@@ -189,24 +189,53 @@ pub(super) struct Built {
     first: usize,
     count: usize,
     shape: Shape,
+    /// The ones given are two runs: from this one on, they are the
+    /// block's from this number on (`ui::Rows::apart`).
+    apart: Option<(usize, usize)>,
 }
 
 /// `block` of the `items` whose rows (`lines`, of `shape`) touch `span`,
 /// given from the first row's top; as tall as with every row
 /// (`ui::Rows`).
-fn windowed<'a, T>(
+///
+/// The row that has the keyboard focus (`held`) is built wherever the
+/// list is scrolled, with the one before it and the one after: it keeps
+/// the focus out of view, and the next Tab goes on from it.
+fn windowed<'a, T: Clone>(
     items: &[T],
     (shape, lines): (Shape, rail::GridRows),
     span: Span,
+    held: Option<usize>,
     block: impl Fn(&[T], Option<Built>) -> Element<'a, AppMessage>,
 ) -> Element<'a, AppMessage> {
     let built = lines.within(items.len(), span.from, span.to);
-    let place = Built {
-        first: built.start,
+    let held = held
+        .filter(|&at| at < items.len())
+        .map(|at| at.saturating_sub(1)..(at + 2).min(items.len()));
+    let place = |first: usize, apart| Built {
+        first,
         count: items.len(),
         shape,
+        apart,
     };
-    block(&items[built], Some(place))
+    match held {
+        // Away from the rows near the view: a run of its own.
+        Some(held) if held.end < built.start => {
+            let rows = [&items[held.clone()], &items[built.clone()]].concat();
+            let apart = Some((held.len(), built.start));
+            block(&rows, Some(place(held.start, apart)))
+        }
+        Some(held) if held.start > built.end => {
+            let rows = [&items[built.clone()], &items[held.clone()]].concat();
+            let apart = Some((built.len(), held.start));
+            block(&rows, Some(place(built.start, apart)))
+        }
+        Some(held) => {
+            let all = built.start.min(held.start)..built.end.max(held.end);
+            block(&items[all.clone()], Some(place(all.start, None)))
+        }
+        None => block(&items[built.clone()], Some(place(built.start, None))),
+    }
 }
 
 /// How wide the list's scroll area is: as measured, or before any list
@@ -239,6 +268,7 @@ fn sectioned<'a>(
         cell: card_cell(media),
         window: None,
         shape: Some(Shape::of(view, ui::cover::is_square(media))),
+        held: held_among(state, &listing.rows),
     };
     let entries = |rows: &[Row<'a>]| {
         rows.iter()
@@ -305,6 +335,9 @@ pub(super) struct Sectioned<T> {
     /// so any of them is found without being laid out (`row_span`).
     /// `None` builds every row.
     pub shape: Option<Shape>,
+    /// The item that has the keyboard focus, by its place in the list:
+    /// it is built wherever the list is scrolled (`windowed`).
+    pub held: Option<usize>,
 }
 
 impl<T: Clone> Sectioned<T> {
@@ -367,6 +400,7 @@ impl<T: Clone> Sectioned<T> {
             cell,
             window,
             shape,
+            held,
             ..
         } = self;
         if !long || view == View::Grid {
@@ -395,7 +429,7 @@ impl<T: Clone> Sectioned<T> {
                 Some(shape) => {
                     let lines = shape.lines(list_width(app) - SIDE - room);
                     let span = Span::shown(app, TOP + lines.height(items.len()) + SIDE);
-                    windowed(&items, (shape, lines), span.seen_from(TOP), &block)
+                    windowed(&items, (shape, lines), span.seen_from(TOP), held, &block)
                 }
                 None => block(&items, None),
             };
@@ -409,6 +443,7 @@ impl<T: Clone> Sectioned<T> {
             ((shape, lines), Span::shown(app, content))
         });
         let mut top = TOP;
+        let mut before = 0;
         let children = sections
             .iter()
             .map(|section| {
@@ -416,8 +451,11 @@ impl<T: Clone> Sectioned<T> {
                 top += SECTION_HEADER;
                 let rows = match span {
                     Some((shape, span)) => {
-                        let rows = windowed(&section.items, shape, span.seen_from(top), &block);
+                        let held = held.and_then(|at| at.checked_sub(before));
+                        let span = span.seen_from(top);
+                        let rows = windowed(&section.items, shape, span, held, &block);
                         top += shape.1.height(section.items.len());
+                        before += section.items.len();
                         rows
                     }
                     None => block(&section.items, None),
@@ -475,7 +513,8 @@ fn grouped<'a>(
             top += header_of(media);
             let build = |rows: &[Row<'a>], built| block(app, rows, view, tokens, built);
             let shape = shape_of(rows);
-            let shown = windowed(rows, shape, span.seen_from(top), build);
+            let held = held_among(state, rows);
+            let shown = windowed(rows, shape, span.seen_from(top), held, build);
             top += shape.1.height(rows.len());
             group.push(shown).into()
         })
@@ -502,6 +541,12 @@ fn grouped_room(groups: usize) -> f32 {
     } else {
         ui::type_rail::WIDTH
     }
+}
+
+/// Which of `rows` has the keyboard focus, if one has.
+fn held_among(state: &super::State, rows: &[Row<'_>]) -> Option<usize> {
+    let id = state.focused_row.as_deref()?;
+    rows.iter().position(|row| row.lead().id == id)
 }
 
 /// A block is one type: albums get square covers.
@@ -554,6 +599,7 @@ pub(super) fn row_span(app: &App, id: &str) -> Option<((f32, f32), (f32, f32))> 
             cell: card_cell(media),
             window: None,
             shape: None,
+            held: None,
         };
         let room = if list.long(state, view) {
             list.on_rail(state).room()
@@ -848,9 +894,16 @@ pub(super) fn block<'a>(
         };
         ((row_id(&row.lead().id), target), look, on_press)
     });
-    // A right-click on the row or card opens its menu.
+    // A right-click on the row or card opens its menu, and the list is
+    // told when the keyboard focus comes to it or leaves it.
+    let focused = app.library.focused_row.as_deref();
     let found = |(id, target): (String, menu::Target), row: Element<'a, AppMessage>| {
-        container(menu::area(target, row)).id(id).into()
+        let entry = id.strip_prefix(ROW_ID).unwrap_or(&id).to_owned();
+        let expected = focused == Some(entry.as_str());
+        let watched = ui::focus::Watched::new(menu::area(target, row), expected, move |on| {
+            msg(Message::RowFocus(entry.clone(), on))
+        });
+        container(watched).id(id).into()
     };
     // A block is one type: albums get square cells.
     let square = is_square(rows);
@@ -861,17 +914,23 @@ pub(super) fn block<'a>(
             first,
             count,
             shape,
+            apart,
         } = built.unwrap_or(Built {
             first: 0,
             count: rows.len(),
             shape: Shape::of(view, square),
+            apart: None,
         });
-        match shape {
-            Shape::Rows(size) => ui::Rows::new(count, size.height, size.gap, first, rows).into(),
+        let rows = match shape {
+            Shape::Rows(size) => ui::Rows::new(count, size.height, size.gap, first, rows),
             Shape::Cells(cell) => {
                 let cells = (cell.max_width, cell.spacing, cell.ratio);
-                ui::Rows::cells(count, cells, first, rows).into()
+                ui::Rows::cells(count, cells, first, rows)
             }
+        };
+        match apart {
+            Some((child, row)) => rows.apart(child, row).into(),
+            None => rows.into(),
         }
     };
     match view {
@@ -912,8 +971,11 @@ fn row_key(id: &str) -> u64 {
 
 /// The widget id of an entry's row or card in the list.
 pub(super) fn row_id(entry: &str) -> String {
-    format!("library-row:{entry}")
+    format!("{ROW_ID}{entry}")
 }
+
+/// What a row's widget id starts with, before its entry's id.
+const ROW_ID: &str = "library-row:";
 
 /// What the views show of a row, and what a click does: an entry is
 /// selected; a series opens in the details pane. A show's creator gets its season

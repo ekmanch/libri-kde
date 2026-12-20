@@ -317,6 +317,209 @@ where
     }
 }
 
+/// Tells the app when the keyboard focus within `child` is not what the
+/// app takes it to be: `on_change` gets whether a `Focusable` in it has
+/// the focus, whenever that differs from `expected`. The focus lives in
+/// the widgets, moved by Tab and by a click alike; a list that builds
+/// only some of its rows goes by this to keep the focused one built.
+pub struct Watched<'a, Message, Theme = iced::Theme, Renderer = iced::Renderer> {
+    child: Element<'a, Message, Theme, Renderer>,
+    expected: bool,
+    on_change: Box<dyn Fn(bool) -> Message + 'a>,
+}
+
+impl<'a, Message, Theme, Renderer> Watched<'a, Message, Theme, Renderer> {
+    pub fn new(
+        child: impl Into<Element<'a, Message, Theme, Renderer>>,
+        expected: bool,
+        on_change: impl Fn(bool) -> Message + 'a,
+    ) -> Self {
+        Watched {
+            child: child.into(),
+            expected,
+            on_change: Box::new(on_change),
+        }
+    }
+}
+
+/// Whether the first `Focusable` met has the focus; nothing under it is
+/// looked at.
+struct IsFocused(Option<bool>);
+
+impl operation::Operation for IsFocused {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn operation::Operation)) {
+        if self.0.is_none() {
+            operate(self);
+        }
+    }
+
+    fn focusable(
+        &mut self,
+        _id: Option<&widget::Id>,
+        _bounds: Rectangle,
+        state: &mut dyn operation::Focusable,
+    ) {
+        self.0.get_or_insert(state.is_focused());
+    }
+}
+
+impl<Message, Theme, Renderer> Widget<Message, Theme, Renderer>
+    for Watched<'_, Message, Theme, Renderer>
+where
+    Renderer: iced::advanced::Renderer,
+{
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::stateless()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.child)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.child));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.child.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.child.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.child
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.child.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+        // Once a frame is early enough: the focus moves by an operation
+        // or a click, and a frame follows either.
+        if matches!(
+            event,
+            Event::Window(iced::window::Event::RedrawRequested(_))
+        ) {
+            let mut focused = IsFocused(None);
+            self.child.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout,
+                renderer,
+                &mut focused,
+            );
+            let focused = focused.0.unwrap_or(false);
+            if focused != self.expected {
+                shell.publish((self.on_change)(focused));
+            }
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.child.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.child.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn widget::Operation,
+    ) {
+        self.child
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        self.child.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+impl<'a, Message, Theme, Renderer> From<Watched<'a, Message, Theme, Renderer>>
+    for Element<'a, Message, Theme, Renderer>
+where
+    Message: 'a,
+    Theme: 'a,
+    Renderer: iced::advanced::Renderer + 'a,
+{
+    fn from(watched: Watched<'a, Message, Theme, Renderer>) -> Self {
+        Element::new(watched)
+    }
+}
+
 /// The screen under a modal dialog: drawn and laid out as usual, but
 /// while `active`, focus operations and keys stop here, so Tab and Enter
 /// stay in the dialog; only a change of the modifiers passes, so the

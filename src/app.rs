@@ -463,6 +463,7 @@ impl Message {
                 L::Scrolled(_)
                     | L::HomeScrolled(_)
                     | L::GroupsMeasured(_)
+                    | L::RowFocus(..)
                     | L::TogglePanel
                     | L::AnotherPick
                     | L::Toggle(_)
@@ -2624,6 +2625,7 @@ impl App {
                 library::Message::Scrolled(_)
                     | library::Message::Wheel(_)
                     | library::Message::GroupsMeasured(_)
+                    | library::Message::RowFocus(..)
                     | library::Message::Pointer(_)
             )
         );
