@@ -1261,9 +1261,9 @@ fn tracks<'a>(
         );
         let mut line = row![
             container(ui::figure(number, 12.0, tokens.sub)).width(22),
-            container(text(title).size(14).wrapping(text::Wrapping::None))
-                .width(Fill)
-                .clip(true),
+            // Cut with an ellipsis, and whole in a tooltip when it is
+            // cut: the movements of one work start alike.
+            ui::music::cut_line(title, 14.0, font::REGULAR, None, tokens),
         ]
         .spacing(8)
         .align_y(iced::Center)

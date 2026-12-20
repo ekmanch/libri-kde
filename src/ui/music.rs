@@ -78,7 +78,7 @@ pub fn artist_row<'a, Message: Clone + 'a>(
 /// with an ellipsis at the room the row leaves them, and whole in a
 /// tooltip when they are cut. Every row of a list is as tall as the next
 /// (`ui::Rows`), so a long name cannot take a second line.
-fn cut_line<'a, Message: 'a>(
+pub fn cut_line<'a, Message: 'a>(
     words: &str,
     size: f32,
     font: iced::Font,
