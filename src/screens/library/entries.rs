@@ -613,7 +613,7 @@ pub(super) fn row_span(app: &App, id: &str) -> Option<((f32, f32), (f32, f32))> 
     let listing = super::listed(app, state);
     if let Some(media) = state.single() {
         if media == MediaType::Music {
-            return super::music::album_span(app, &listing, id);
+            return super::music::entry_span(app, &listing, id);
         }
         let list = Sectioned {
             sections: browse::row_sections(state.current_sort(), &listing.rows, state.rail_fits()),

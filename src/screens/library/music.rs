@@ -130,24 +130,12 @@ fn tab_list<'a>(
                     super::entries::no_results(query, tokens)
                 };
             }
-            // A track of an album sits where its album sorts, so in its
-            // album's section.
-            let sections = browse::sections(&songs, sort.steps(), fits, |song, step| {
-                browse::section_label(sort, song.entry(), step)
-            });
-            let held = focused
+            let mut list = song_list(&songs, sort, fits);
+            list.still = still;
+            list.held = focused
                 .filter(|key| key.starts_with(SONG_KEY))
                 .and_then(|key| songs.iter().position(|song| song_key(song) == key));
-            Sectioned {
-                entries: songs.len(),
-                sections,
-                alphabet: by_letter(sort),
-                cell: cell(CELL_WIDTH + SONG_CAPTION),
-                square: true,
-                still,
-                held,
-            }
-            .view(app, view, tokens, <[_]>::len, |songs, built| {
+            list.view(app, view, tokens, <[_]>::len, |songs, built| {
                 song_block(app, songs, view, false, tokens, built)
             })
         }
@@ -206,22 +194,54 @@ fn albums<'a>(shown: &[&'a Entry], sort: Sort, fits: usize) -> Option<Sectioned<
     })
 }
 
-/// Where the album `id` is on the Albums tab, built or not, and where
-/// the list is scrolled (`entries::row_span`). `None` on the other tabs,
-/// whose rows are not an entry's, and on an artist's page, whose rows
-/// are all built.
-pub(super) fn album_span(
+/// The Songs tab's list of `songs` in `sort`, for a rail with room for
+/// `fits` labels. A track of an album sits where its album sorts, so in
+/// its album's section.
+fn song_list<'a>(songs: &[Song<'a>], sort: Sort, fits: usize) -> Sectioned<Song<'a>> {
+    let sections = browse::sections(songs, sort.steps(), fits, |song, step| {
+        browse::section_label(sort, song.entry(), step)
+    });
+    Sectioned {
+        entries: songs.len(),
+        sections,
+        alphabet: by_letter(sort),
+        cell: cell(CELL_WIDTH + SONG_CAPTION),
+        square: true,
+        still: None,
+        held: None,
+    }
+}
+
+/// Where the album `id` is on the Albums tab or the song `id` on the
+/// Songs tab (the song entry's own row, not a track's of an album),
+/// built or not, and where the list is scrolled (`entries::row_span`).
+/// `None` on the Artists tab, whose rows are no entry's, and on an
+/// artist's page, whose rows are all built.
+pub(super) fn entry_span(
     app: &App,
     listing: &Listing<'_>,
     id: &str,
 ) -> Option<((f32, f32), (f32, f32))> {
     let state = &app.library;
-    if state.artist.is_some() || state.music_tab != MusicTab::Albums {
+    if state.artist.is_some() {
         return None;
     }
-    let shown = state.shown_in_tab(listing, MusicTab::Albums);
-    let sort = state.music_sorts.get(MusicTab::Albums);
-    albums(&shown, sort, state.rail_fits())?.span_of(app, state.view_mode(), |album| album.id == id)
+    let tab = state.music_tab;
+    let shown = state.shown_in_tab(listing, tab);
+    let (sort, fits, view) = (
+        state.music_sorts.get(tab),
+        state.rail_fits(),
+        state.view_mode(),
+    );
+    match tab {
+        MusicTab::Artists => None,
+        MusicTab::Albums => albums(&shown, sort, fits)?.span_of(app, view, |album| album.id == id),
+        MusicTab::Songs => {
+            let songs = state.songs(&shown, &app.artwork);
+            let is = |song: &Song<'_>| matches!(song, Song::Entry(entry) if entry.id == id);
+            song_list(&songs, sort, fits).span_of(app, view, is)
+        }
+    }
 }
 
 /// What the key of an artist's row starts with, before the name, and a
@@ -705,6 +725,48 @@ mod tests {
         );
         let _ = app.update(msg(Message::RowFocus(key, false)));
         assert!(!built(&app, first));
+    }
+
+    /// A song's row is found by the arithmetic, as an album's is: the
+    /// arrow keys bring it into view though it was not built.
+    #[test]
+    fn the_arrow_keys_bring_a_song_not_built_into_view() {
+        let mut app = App::new(Screen::Library);
+        for message in [
+            Message::ShowType(Some(MediaType::Music)),
+            Message::MusicTab(MusicTab::Songs),
+            Message::SetView(View::List),
+        ] {
+            let _ = app.update(msg(message));
+        }
+        app.library.update(Message::GroupsMeasured(ui::Measure {
+            tops: Vec::new(),
+            height: 0.0,
+            viewport: 200.0,
+            width: 900.0,
+        }));
+        let order = app.library.display_order(app.repo.library(), app.today);
+        assert!(order.len() >= 2, "the fixture's songs");
+        // The list is some screens down, away from the first songs.
+        app.library.update(Message::Scrolled(super::super::Scroll {
+            offset: 700.0,
+            viewport: 200.0,
+            content: 4000.0,
+        }));
+        let far = app.library.scroll.offset;
+        let mut scrolled = false;
+        for id in &order {
+            let _ = app.update(AppMessage::Key(crate::app::KeyPress::Down));
+            assert_eq!(app.library.selected.as_deref(), Some(id.as_str()));
+            let ((top, bottom), (offset, viewport)) =
+                super::super::entries::row_span(&app, id).expect("a song's row");
+            assert!(
+                top >= offset && bottom <= offset + viewport,
+                "{id}: {top} to {bottom} in a view from {offset}"
+            );
+            scrolled |= offset < far;
+        }
+        assert!(scrolled, "the list went up to a song");
     }
 
     /// A row's picture is the artist's, found in the index or not.
