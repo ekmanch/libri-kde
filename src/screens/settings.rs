@@ -1790,7 +1790,7 @@ const LICENSES: [(&str, &str); 12] = [
     ("zbus and tokio", "MIT"),
     ("Figtree", "SIL Open Font License 1.1"),
     ("DejaVu Sans Mono", "Bitstream Vera Fonts license"),
-    ("Libri", "MIT"),
+    ("Libri", "All rights reserved"),
 ];
 
 /// The handle of a logo file, made once a file: `Handle::from_bytes`
