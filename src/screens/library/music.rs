@@ -1,10 +1,10 @@
 //! Music: Artists, Albums and Songs tabs, and one artist's page with
 //! their albums and songs.
 
-use iced::widget::{Column, column, container, grid, row, text};
+use iced::widget::{Column, column, container, row, text};
 use iced::{Element, Fill, Padding};
 
-use super::entries::{Cell, Sectioned};
+use super::entries::{Built, Cell, Sectioned, Shape};
 use super::{Listing, Message, MusicTab, View, menu, rail};
 use crate::app::{App, Message as AppMessage};
 use crate::browse::{self, Sort};
@@ -74,62 +74,44 @@ fn tab_list<'a>(
     let sort = state.music_sorts.get(tab);
     let shown = state.shown_in_tab(listing, tab);
     let fits = state.rail_fits();
-    let cell = |height: f32| Cell {
-        max_width: CELL_MAX_WIDTH,
-        spacing: CELL_SPACING,
-        ratio: CELL_WIDTH / height,
-    };
-    // While the tabs slide, a grid is only its rows in view: the live
-    // list where it is scrolled, a still copy where it was left.
-    let window = (state.tab_slide.is_some() && view == View::Grid).then(|| {
-        let viewport = if state.scroll.viewport > 0.0 {
-            state.scroll.viewport
-        } else {
-            app.window.height
-        };
-        (still.unwrap_or(state.scroll.offset), viewport)
-    });
+    // The row or card that has the keyboard focus, by its place.
+    let focused = state.focused_row.as_deref();
     // Every tab is in the sections of its sort, with the section rail
-    // once the list is long.
+    // once the list is long. Only the rows near the view are built: the
+    // live list's where it is scrolled, a still copy's where it was left.
     let (children, on_rail, room) = match tab {
         MusicTab::Artists => {
             let artists = music::artists(&shown, sort);
             if artists.is_empty() {
                 return empty("No artists here", tokens);
             }
+            let held = focused
+                .and_then(|key| key.strip_prefix(ARTIST_KEY))
+                .and_then(|name| artists.iter().position(|artist| artist.name == name));
             Sectioned {
                 entries: artists.len(),
                 sections: artist_sections(&artists, sort, fits),
                 alphabet: sort == Sort::TitleAz,
                 cell: cell(ARTIST_HEIGHT),
-                window,
-                shape: None,
-                held: None,
+                square: true,
+                still,
+                held,
             }
-            .view(app, view, tokens, <[_]>::len, |artists, _| {
-                artist_block(app, artists.to_vec(), view, tokens)
+            .view(app, view, tokens, <[_]>::len, |artists, built| {
+                artist_block(app, artists.to_vec(), view, tokens, built)
             })
         }
         MusicTab::Albums => {
-            let albums: Vec<&Entry> = shown
-                .iter()
-                .copied()
-                .filter(|e| !music::is_song(e))
-                .collect();
-            if albums.is_empty() {
+            let Some(mut albums) = albums(&shown, sort, fits) else {
                 return empty("No albums here", tokens);
-            }
-            Sectioned {
-                entries: albums.len(),
-                sections: browse::entry_sections(sort, &albums, fits),
-                alphabet: by_letter(sort),
-                cell: super::entries::card_cell(MediaType::Music),
-                window,
-                shape: None,
-                held: None,
-            }
-            .view(app, view, tokens, <[_]>::len, |albums, _| {
-                super::entries::block_entries(app, albums, view, tokens)
+            };
+            albums.still = still;
+            albums.held = focused.and_then(|id| {
+                let all = albums.sections.iter().flat_map(|section| &section.items);
+                all.into_iter().position(|album| album.id == id)
+            });
+            albums.view(app, view, tokens, <[_]>::len, |albums, built| {
+                super::entries::block_entries(app, albums, view, tokens, built)
             })
         }
         MusicTab::Songs => {
@@ -150,17 +132,20 @@ fn tab_list<'a>(
             let sections = browse::sections(&songs, sort.steps(), fits, |song, step| {
                 browse::section_label(sort, song.entry(), step)
             });
+            let held = focused
+                .filter(|key| key.starts_with(SONG_KEY))
+                .and_then(|key| songs.iter().position(|song| song_key(song) == key));
             Sectioned {
                 entries: songs.len(),
                 sections,
                 alphabet: by_letter(sort),
                 cell: cell(CELL_WIDTH + SONG_CAPTION),
-                window,
-                shape: None,
-                held: None,
+                square: true,
+                still,
+                held,
             }
-            .view(app, view, tokens, <[_]>::len, |songs, _| {
-                song_block(app, songs, view, false, tokens)
+            .view(app, view, tokens, <[_]>::len, |songs, built| {
+                song_block(app, songs, view, false, tokens, built)
             })
         }
     };
@@ -178,6 +163,74 @@ fn tab_list<'a>(
         }
         None => super::entries::scrolling(children, None, on_rail, room),
     }
+}
+
+/// A grid cell of artists or songs, `height` px tall at its full width.
+fn cell(height: f32) -> Cell {
+    Cell {
+        max_width: CELL_MAX_WIDTH,
+        spacing: CELL_SPACING,
+        ratio: CELL_WIDTH / height,
+    }
+}
+
+/// What a block of artists or songs is made of in `view`: the rows of
+/// the albums' list and text views (a 44 px disc or square cover), or
+/// cells `card` px tall.
+fn shape(view: View, card: f32) -> Shape {
+    match view {
+        View::Grid => Shape::Cells(cell(card)),
+        _ => Shape::of(view, true),
+    }
+}
+
+/// The Albums tab's list of `shown` in `sort`, for a rail with room for
+/// `fits` labels; `None` with no album.
+fn albums<'a>(shown: &[&'a Entry], sort: Sort, fits: usize) -> Option<Sectioned<&'a Entry>> {
+    let albums: Vec<&Entry> = shown
+        .iter()
+        .copied()
+        .filter(|e| !music::is_song(e))
+        .collect();
+    (!albums.is_empty()).then(|| Sectioned {
+        entries: albums.len(),
+        sections: browse::entry_sections(sort, &albums, fits),
+        alphabet: by_letter(sort),
+        cell: super::entries::card_cell(MediaType::Music),
+        square: true,
+        still: None,
+        held: None,
+    })
+}
+
+/// Where the album `id` is on the Albums tab, built or not, and where
+/// the list is scrolled (`entries::row_span`). `None` on the other tabs,
+/// whose rows are not an entry's, and on an artist's page, whose rows
+/// are all built.
+pub(super) fn album_span(
+    app: &App,
+    listing: &Listing<'_>,
+    id: &str,
+) -> Option<((f32, f32), (f32, f32))> {
+    let state = &app.library;
+    if state.artist.is_some() || state.music_tab != MusicTab::Albums {
+        return None;
+    }
+    let shown = state.shown_in_tab(listing, MusicTab::Albums);
+    let sort = state.music_sorts.get(MusicTab::Albums);
+    albums(&shown, sort, state.rail_fits())?.span_of(app, state.view_mode(), |album| album.id == id)
+}
+
+/// What the key of an artist's row starts with, before the name, and a
+/// song's (`entries::watched`).
+const ARTIST_KEY: &str = "artist:";
+const SONG_KEY: &str = "song:";
+
+/// A song's row among the rows: its entry (a track's album) and which of
+/// the titles kept in memory it shows, since two tracks of an album may
+/// share a title.
+fn song_key(song: &Song<'_>) -> String {
+    format!("{SONG_KEY}{}:{:p}", song.entry().id, song.title().as_ptr())
 }
 
 /// A tab with nothing in it while Music has entries elsewhere.
@@ -268,11 +321,14 @@ fn artist_sections<'a>(
     })
 }
 
+/// Artists in the chosen view: those `built` says of their block, or
+/// with `None` all of it.
 fn artist_block<'a>(
     app: &'a App,
     artists: Vec<music::Artist<'a>>,
     view: View,
     tokens: &Tokens,
+    built: Option<Built>,
 ) -> Element<'a, AppMessage> {
     let rows = artists.into_iter().map(|artist| {
         let open = msg(Message::OpenArtist(artist.name.to_owned()));
@@ -289,27 +345,26 @@ fn artist_block<'a>(
             View::List => ui::music::artist_list_row(photo, name, summary, marked, tokens, open),
             View::Grid => ui::music::artist_card(photo, name, summary, marked, tokens, open),
         };
-        menu::area(menu::Target::Artist(name.to_owned()), row)
+        let key = format!("{ARTIST_KEY}{name}");
+        let row = menu::area(menu::Target::Artist(name.to_owned()), row);
+        (
+            super::entries::row_key(&key),
+            super::entries::watched(app, key, row),
+        )
     });
-    match view {
-        View::Grid => grid(rows)
-            .fluid(CELL_MAX_WIDTH)
-            .spacing(CELL_SPACING)
-            .height(grid::aspect_ratio(CELL_WIDTH, ARTIST_HEIGHT))
-            .into(),
-        View::List => Column::with_children(rows).spacing(2).into(),
-        View::Text => Column::with_children(rows).into(),
-    }
+    super::entries::in_rows(rows.collect(), built, shape(view, ARTIST_HEIGHT))
 }
 
-/// Songs in the chosen view. On an artist's page a song shows its album
-/// ("Album · Year"); elsewhere its artist ("Artist · Year").
+/// Songs in the chosen view: those `built` says of their block, or with
+/// `None` all of it. On an artist's page a song shows its album ("Album ·
+/// Year"); elsewhere its artist ("Artist · Year").
 fn song_block<'a>(
     app: &'a App,
     songs: &[Song<'a>],
     view: View,
     on_artist_page: bool,
     tokens: &Tokens,
+    built: Option<Built>,
 ) -> Element<'a, AppMessage> {
     let selected = app.library.selected.as_deref();
     let rows = songs.iter().map(|song| {
@@ -349,17 +404,15 @@ fn song_block<'a>(
             View::List => ui::music::song_list_row(look, tokens, open),
             View::Grid => ui::music::song_card(look, tokens, open),
         };
-        menu::area(menu::Target::Entry(entry.id.clone()), row)
+        let key = song_key(song);
+        let row = menu::area(menu::Target::Entry(entry.id.clone()), row);
+        (
+            super::entries::row_key(&key),
+            super::entries::watched(app, key, row),
+        )
     });
-    match view {
-        View::Grid => grid(rows)
-            .fluid(CELL_MAX_WIDTH)
-            .spacing(20)
-            .height(grid::aspect_ratio(CELL_WIDTH, CELL_WIDTH + SONG_CAPTION))
-            .into(),
-        View::List => Column::with_children(rows).spacing(2).into(),
-        View::Text => Column::with_children(rows).into(),
-    }
+    let card = CELL_WIDTH + SONG_CAPTION;
+    super::entries::in_rows(rows.collect(), built, shape(view, card))
 }
 
 /// The songs of an artist's page, for the menu's "Show songs".
@@ -389,6 +442,7 @@ fn artist_page<'a>(
                 &artist.albums,
                 view,
                 tokens,
+                None,
             ));
     }
     if !artist.songs.is_empty() {
@@ -397,7 +451,7 @@ fn artist_page<'a>(
         page = page.push(
             container(column![
                 section("Songs", songs.len(), tokens),
-                song_block(app, &songs, view, true, tokens)
+                song_block(app, &songs, view, true, tokens, None)
             ])
             .id(SONGS_ID),
         );
@@ -499,6 +553,137 @@ mod tests {
             labels(&artist_sections(&by_name, Sort::TitleAz, 2)),
             ["A", "D", "H", "M", "N", "P", "VA"]
         );
+    }
+
+    /// The list takes every row of a block to be as tall as the next, and
+    /// goes by that height for the rows it does not build: each row is
+    /// that tall when it is laid out alone, a long name and all.
+    #[test]
+    fn a_row_of_artists_or_songs_is_as_tall_as_the_list_takes_it_to_be() {
+        use iced::advanced::layout::Limits;
+        use iced::advanced::renderer::Headless;
+        use iced::advanced::widget::Tree;
+
+        let renderer = iced_test::futures::futures::executor::block_on(
+            <iced::Renderer as Headless>::new(iced::Font::default(), 14.into(), Some("tiny-skia")),
+        )
+        .expect("a headless renderer");
+        let app = App::new(Screen::Library);
+        let tokens = app.tokens();
+        let limits = Limits::new(iced::Size::ZERO, iced::Size::new(300.0, f32::INFINITY));
+        let height = |mut row: Element<'_, AppMessage>| {
+            let mut tree = Tree::new(&row);
+            let node = row.as_widget_mut().layout(&mut tree, &renderer, &limits);
+            node.size().height
+        };
+        let name = "An artist whose name is far too long for a row this narrow to hold";
+        let open = || msg(Message::CloseArtist);
+        let look = || SongLook {
+            title: name,
+            subtitle: name.to_owned(),
+            rating: "9/10".into(),
+            cover: theme::cover_color("music/a"),
+            image: None,
+            type_color: tokens.type_color(MediaType::Music),
+            selected: false,
+            menu: false,
+        };
+        let ruled = |row: Element<'static, AppMessage>| -> Element<'static, AppMessage> {
+            iced::widget::column![row, ui::rule(tokens.line)].into()
+        };
+        let list = shape(View::List, ARTIST_HEIGHT).lines(300.0).cell;
+        let text = shape(View::Text, ARTIST_HEIGHT).lines(300.0).cell;
+        let summary = || String::from("2 albums · 14 songs");
+        assert_eq!(
+            height(ui::music::artist_list_row(
+                None,
+                name,
+                summary(),
+                false,
+                &tokens,
+                open()
+            )),
+            list
+        );
+        assert_eq!(
+            height(ui::music::song_list_row(look(), &tokens, open())),
+            list
+        );
+        assert_eq!(
+            height(ruled(ui::music::artist_row(
+                name,
+                summary(),
+                false,
+                &tokens,
+                open()
+            ))),
+            text
+        );
+        assert_eq!(
+            height(ruled(ui::music::song_row(look(), &tokens, open()))),
+            text
+        );
+    }
+
+    /// The artists near the view are built, and the one with the keyboard
+    /// focus wherever the list is scrolled.
+    #[test]
+    fn the_artists_tab_builds_the_rows_near_its_view() {
+        let mut app = App::new(Screen::Library);
+        for message in [
+            Message::ShowType(Some(MediaType::Music)),
+            Message::MusicTab(MusicTab::Artists),
+            Message::SetView(View::List),
+        ] {
+            let _ = app.update(msg(message));
+        }
+        let names: Vec<String> = {
+            let state = &app.library;
+            let listing = state.listing(app.repo.library(), app.today);
+            let shown = state.shown_in_tab(&listing, MusicTab::Artists);
+            let sort = state.music_sorts.get(MusicTab::Artists);
+            let artists = music::artists(&shown, sort);
+            artists.iter().map(|a| a.name.to_owned()).collect()
+        };
+        assert!(names.len() > 8, "the fixture's artists: {}", names.len());
+        let (first, last) = (names[0].as_str(), names[names.len() - 1].as_str());
+        let built = |app: &App, name: &str| {
+            let mut ui = iced_test::Simulator::with_size(
+                crate::app::settings(),
+                crate::app::WINDOW_SIZE,
+                app.view(),
+            );
+            ui.find(name).is_ok()
+        };
+        // Every row while the list has not said how tall its view is.
+        app.library.update(Message::GroupsMeasured(ui::Measure {
+            tops: Vec::new(),
+            height: 0.0,
+            viewport: 120.0,
+            width: 900.0,
+        }));
+        let content = names.len() as f32 * 62.0 + 26.0;
+        let scroll = |app: &mut App, offset: f32| {
+            app.library.update(Message::Scrolled(super::super::Scroll {
+                offset,
+                viewport: 120.0,
+                content,
+            }));
+        };
+        scroll(&mut app, 0.0);
+        assert!(built(&app, first) && !built(&app, last), "at the top");
+        scroll(&mut app, content - 120.0);
+        assert!(!built(&app, first) && built(&app, last), "at the end");
+        // With the focus on the first artist, their row stays.
+        let key = format!("{ARTIST_KEY}{first}");
+        let _ = app.update(msg(Message::RowFocus(key.clone(), true)));
+        assert!(built(&app, first) && built(&app, &names[1]) && built(&app, last));
+        assert!(
+            !built(&app, &names[3]),
+            "and the rows between are not built"
+        );
+        let _ = app.update(msg(Message::RowFocus(key, false)));
+        assert!(!built(&app, first));
     }
 
     /// Music on `tab` in `sort`, long, as the window draws it.

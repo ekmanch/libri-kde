@@ -2865,8 +2865,9 @@ mod tests {
         assert_eq!(kept(&app), (Wants::default(), Wants::default()));
     }
 
-    /// While Music's tabs slide, a grid is built from the rows in view
-    /// alone, each where it stood in the whole grid.
+    /// While Music's tabs slide, the grid that passes is built from the
+    /// rows near where it was left alone, each where it stood in the
+    /// whole grid.
     #[test]
     fn a_sliding_grid_is_its_rows_in_view_where_they_stood() {
         use crate::app::Message as AppMessage;
@@ -2909,23 +2910,45 @@ mod tests {
                 })
                 .collect()
         };
-        // At rest the grid is whole.
-        let whole = found(&app);
+        // A view 200 px tall, so the fixture's grid is some screens of it:
+        // scrolled down it a step at a time, every card is built
+        // somewhere, and always in the one place.
+        let view = 200.0;
+        let _ = app.update(lib(Message::GroupsMeasured(crate::ui::Measure {
+            tops: app.library.group_tops.clone(),
+            height: app.library.groups_height,
+            viewport: view,
+            width: app.library.list_width,
+        })));
+        let scroll = |app: &mut App, offset: f32| {
+            let _ = app.update(lib(Message::Scrolled(Scroll {
+                offset,
+                viewport: view,
+                content: 4000.0,
+            })));
+        };
+        let mut whole: Vec<(String, iced::Rectangle)> = Vec::new();
+        for step in 0..12 {
+            scroll(&mut app, step as f32 * 150.0);
+            for (title, bounds) in found(&app) {
+                match whole.iter().find(|(t, _)| *t == title) {
+                    Some((_, was)) => assert_eq!(bounds, *was, "{title}"),
+                    None => whole.push((title, bounds)),
+                }
+            }
+        }
+        assert_eq!(whole.len(), titles.len());
         let mut tops: Vec<f32> = whole.iter().map(|(_, b)| b.y).collect();
         tops.sort_by(f32::total_cmp);
         // A title stands on its placeholder cover, higher the more lines
         // it takes: a row's tops lie within a cover of each other.
         tops.dedup_by(|a, b| (*a - *b).abs() < 100.0);
-        assert!(tops.len() >= 3, "rows to scroll past: {tops:?}");
+        assert!(tops.len() >= 4, "rows to scroll past: {tops:?}");
         let pitch = tops[1] - tops[0];
 
-        // Scrolled past the first two rows, in a view one row tall, then
-        // on to Songs with a slide: Albums passes as a still copy.
-        let _ = app.update(lib(Message::Scrolled(Scroll {
-            offset: 2.0 * pitch + 30.0,
-            viewport: pitch,
-            content: 20.0 * pitch,
-        })));
+        // Scrolled past the first two rows, then on to Songs with a
+        // slide: Albums passes as a still copy.
+        scroll(&mut app, 2.0 * pitch + 30.0);
         app.speed = crate::animation::Speed::factor(0.5);
         let at = Instant::now() + Duration::from_secs(5);
         let wheel = iced::mouse::ScrollDelta::Lines { x: -1.0, y: 0.0 };
@@ -2940,16 +2963,21 @@ mod tests {
         let rows: BTreeSet<usize> = sliding.iter().map(|(_, b)| row(b.y)).collect();
         assert_eq!(rows.first(), Some(&1), "{rows:?}");
         assert!(rows.contains(&2), "{rows:?}");
-        for (title, bounds) in &sliding {
-            let (_, was) = whole.iter().find(|(t, _)| t == title).unwrap();
-            assert_eq!(bounds, was, "{title}");
-        }
+        let stands = |built: &[(String, iced::Rectangle)]| {
+            for (title, bounds) in built {
+                let (_, was) = whole.iter().find(|(t, _)| t == title).unwrap();
+                assert_eq!(bounds, was, "{title}");
+            }
+        };
+        stands(&sliding);
 
-        // Settled, and back on Albums: whole again.
+        // Settled, and back on Albums: the same rows, as the live list.
         let _ = app.update_at(AppMessage::Frame(at), at + Duration::from_secs(8));
         assert_eq!(app.library.tab_slide, None);
         let _ = app.update(lib(Message::MusicTab(MusicTab::Albums)));
-        assert_eq!(found(&app).len(), whole.len());
+        let back = found(&app);
+        assert_eq!(back.len(), sliding.len());
+        stands(&back);
     }
 
     #[test]

@@ -85,11 +85,21 @@ pub fn artist_list_row<'a, Message: Clone + 'a>(
 ) -> Element<'a, Message> {
     let content = row![
         artist_disc(photo, name, 44.0),
+        // One line each, cut off at the row's end: every row of the list
+        // is as tall as the next (`ui::Rows`).
         column![
-            text(name).size(15).font(font::SEMIBOLD),
-            text(summary).size(13).color(tokens.sub)
+            text(name)
+                .size(15)
+                .font(font::SEMIBOLD)
+                .wrapping(text::Wrapping::None),
+            text(summary)
+                .size(13)
+                .color(tokens.sub)
+                .wrapping(text::Wrapping::None)
         ]
-        .spacing(3),
+        .spacing(3)
+        .width(Fill)
+        .clip(true),
     ]
     .spacing(16)
     .align_y(Center);
@@ -182,11 +192,18 @@ pub fn song_list_row<'a, Message: Clone + 'a>(
     let content = row![
         cover::plain_cover(look.image.clone(), look.cover, 44.0, 44.0, 6.0),
         column![
-            text(look.title).size(15).font(font::SEMIBOLD),
-            text(look.subtitle).size(13).color(tokens.sub)
+            text(look.title)
+                .size(15)
+                .font(font::SEMIBOLD)
+                .wrapping(text::Wrapping::None),
+            text(look.subtitle)
+                .size(13)
+                .color(tokens.sub)
+                .wrapping(text::Wrapping::None)
         ]
         .spacing(3)
-        .width(Fill),
+        .width(Fill)
+        .clip(true),
         container(figure(look.rating, 13.0, tokens.text)).width(56),
     ]
     .spacing(16)
