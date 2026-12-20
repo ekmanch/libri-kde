@@ -267,6 +267,91 @@ mod tests {
         );
     }
 
+    /// A tag in two categories of different sorts (2026-12-20) is the
+    /// format it always was: listed under each, the entries' picks in
+    /// category order, and written back to the byte.
+    #[test]
+    fn a_tag_under_languages_and_music_genres_round_trips() {
+        let text = r#"{
+  "version": 2,
+  "tags": {
+    "Music genres": [
+      "salsa",
+      "spanish"
+    ],
+    "Languages": [
+      "spanish"
+    ]
+  },
+  "entries": [
+    {
+      "id": "movies/volver-2006",
+      "type": "movies",
+      "title": "Volver",
+      "released": "2006",
+      "creator": "Pedro Almodóvar",
+      "status": "done",
+      "rating": 8,
+      "tags": [
+        "spanish"
+      ],
+      "tag_categories": {
+        "spanish": [
+          "Languages"
+        ]
+      },
+      "note": "",
+      "description": "",
+      "seasonal_only": false,
+      "added": "2026-12-20",
+      "source": null
+    },
+    {
+      "id": "music/siembra-willie-colon",
+      "type": "music",
+      "title": "Siembra",
+      "released": "1978",
+      "creator": "Willie Colón",
+      "status": "done",
+      "rating": null,
+      "tags": [
+        "salsa",
+        "spanish"
+      ],
+      "tag_categories": {
+        "spanish": [
+          "Music genres"
+        ]
+      },
+      "note": "",
+      "description": "",
+      "seasonal_only": false,
+      "added": "2026-12-20",
+      "source": null,
+      "kind": "album"
+    }
+  ],
+  "plans": []
+}
+"#;
+        let library = decode(text).unwrap();
+        assert_eq!(
+            library.categories_of("spanish"),
+            [TagCategory::MusicGenres, TagCategory::Languages]
+        );
+        let (film, album) = (&library.entries[0], &library.entries[1]);
+        assert_eq!(
+            library.categories_on(film, "spanish"),
+            [TagCategory::Languages]
+        );
+        assert_eq!(
+            library.categories_on(album, "spanish"),
+            [TagCategory::MusicGenres]
+        );
+        assert!(library.roles_on(album, "salsa").is_empty());
+        assert_eq!(encode(&library), text);
+    }
+
     #[test]
     fn the_fixture_has_the_phones_two_category_tag_and_the_new_fields() {
         let library = decode(fixtures::LIBRARY_JSON).unwrap();

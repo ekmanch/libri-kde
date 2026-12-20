@@ -512,7 +512,9 @@ impl Replace {
 }
 
 /// A tag the lookup suggests: the tag, and the category it would go in
-/// when it is a person, a language or a platform (`None` for a genre).
+/// when it is a person, a language or a platform, or a genre the library
+/// has in several categories but not the type's genre one (`None` for a
+/// genre the library has no tag for).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Suggestion {
     pub tag: String,
@@ -578,22 +580,23 @@ impl SeasonDraft {
     }
 }
 
-/// Confirming a new tag and picking its categories: one, or several of
-/// one kind.
+/// Confirming a new tag and picking its categories: one or several,
+/// Season alone.
 #[derive(Debug, Clone)]
 pub struct NewTag {
     pub name: String,
     pub categories: Vec<TagCategory>,
 }
 
-/// Editing a tag's categories: the categories of its kind as chips, at
-/// least one picked; or, for a tag of a kind with one category each,
-/// exactly one of those groups, to move it.
+/// Editing a tag's categories: the categories as chips, at least one
+/// picked, Season alone.
 #[derive(Debug, Clone)]
 pub struct CategoriesDialog {
     pub tag: String,
     pub draft: Vec<TagCategory>,
-    pub single: bool,
+    /// Opened with "+ Add to another category": the categories added are
+    /// ticked for the tag on this entry when the dialog is saved.
+    pub tick_added: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -783,8 +786,8 @@ pub enum Message {
     Picker(PickerMessage),
     PickerClear,
     CreateTag,
-    /// A category chip in the new-tag dialog: toggled within its kind; one
-    /// of another kind starts over.
+    /// A category chip in the new-tag dialog: toggled; Season starts over
+    /// with it, and another after Season does too.
     NewTagCategory(TagCategory),
     ConfirmNewTag,
     CancelNewTag,
@@ -1868,8 +1871,7 @@ impl Form {
     /// genres in the library's spelling (one made of the library's tags,
     /// "Indie Pop", as those tags), the creator (an author, a
     /// director, a studio; a brand studio over its director), the top
-    /// billed cast as actors (a person the library has under another
-    /// people category is offered with the new role), the language (never
+    /// billed cast as actors, the language (never
     /// English, never Japanese on an anime) and the streaming platform
     /// (movies and shows; a show's network only when the library has its
     /// tag).
@@ -1887,17 +1889,31 @@ impl Form {
                 Some(category) if categories.contains(&category) => {
                     form.tick(&tag, Some(category), library);
                 }
-                Some(_) if !categories.is_empty() => {
-                    form.suggested.push(Suggestion { tag, category });
+                // The library has it under other categories only: offered
+                // with the role, as a known director in the cast always
+                // was.
+                Some(category) if category.can_join(&categories) => {
+                    form.suggested.push(Suggestion {
+                        tag,
+                        category: Some(category),
+                    });
                 }
-                None if !categories.is_empty() => form.tick(&tag, None, library),
+                // A season tag, which takes no other category, goes on as
+                // it is.
+                _ if !categories.is_empty() => form.tick(&tag, None, library),
                 _ => form.suggested.push(Suggestion { tag, category }),
             }
         };
+        // A genre the library has in one category is ticked as it is,
+        // whatever the category. For a tag in several, a genre means the
+        // genre category of the entry's type: #spanish the music genre on
+        // an album, never #spanish the language.
+        let genres = TagCategory::default_for(self.media);
         for tag in found.tags.iter().take(lookup::text::MAX_BOOK_TAGS) {
             let known = |tag: &str| !library.categories_of(tag).is_empty();
             for tag in lookup::text::library_tags(tag, known) {
-                offer(self, tag, None);
+                let category = library.is_multi_category(&tag).then_some(genres);
+                offer(self, tag, category);
             }
         }
         if matches!(self.media, MediaType::Movies | MediaType::Shows) {
@@ -2037,15 +2053,13 @@ impl Form {
 
     /// Puts `tag` on the entry, as `category` when one is given: a tag in
     /// more than one category is ticked in that one; a tag the library has
-    /// only under other categories of the same kind gets this one too, as
-    /// "+ Add to Actors" in the picker does; any other tag goes on as it
-    /// is.
+    /// only under other categories gets this one too, as "+ Add to Actors"
+    /// in the picker does; a tag that cannot take it (a season tag, or
+    /// Season for any other) goes on as it is.
     pub fn tick(&mut self, tag: &str, category: Option<TagCategory>, library: &Library) {
         let mut categories = self.categories_of(tag, library);
         if let Some(category) = category
-            && let Some(&first) = categories.first()
-            && !categories.contains(&category)
-            && first.shares_kind_with(category)
+            && category.can_join(&categories)
         {
             // On the entry already: it keeps the categories it had here.
             if self.tags.iter().any(|t| t == tag) && !self.tag_categories.contains_key(tag) {
@@ -2071,6 +2085,8 @@ impl Form {
             self.tag_categories.remove(tag);
             return;
         }
+        // A category the tag is not in ticks nothing of its own.
+        let category = category.filter(|c| categories.contains(c));
         let picked = match (self.tag_categories.get(tag), category) {
             (Some(picked), _) => picked.clone(),
             (None, None) => categories.clone(),
@@ -3569,6 +3585,12 @@ fn update_form(form: &mut Form, message: Message, ctx: &Context) -> Option<Vec<O
                 .and_then(|s| s.category);
             form.suggested.retain(|s| s.tag != tag);
             if library.all_tags().any(|t| t == tag) {
+                // A tag in one category takes the suggested one only
+                // among people or among genres, as it always did; any
+                // other goes on as it is. A tag in several takes it.
+                let categories = form.categories_of(&tag, library);
+                let category =
+                    category.filter(|c| categories.len() != 1 || c.kin().contains(&categories[0]));
                 form.tick(&tag, category, library);
             } else {
                 // A new tag still goes through the confirmation, on the
@@ -3603,8 +3625,21 @@ fn update_form(form: &mut Form, message: Message, ctx: &Context) -> Option<Vec<O
                 }
                 PickerMessage::Categories(tag) => {
                     let draft = form.categories_of(&tag, library);
-                    let single = draft.first().is_none_or(|c| c.kind().is_none());
-                    form.categories = Some(CategoriesDialog { tag, draft, single });
+                    form.categories = Some(CategoriesDialog {
+                        tag,
+                        draft,
+                        tick_added: false,
+                    });
+                }
+                PickerMessage::AddElsewhere(tag) => {
+                    let draft = form.categories_of(&tag, library);
+                    if !draft.is_empty() {
+                        form.categories = Some(CategoriesDialog {
+                            tag,
+                            draft,
+                            tick_added: true,
+                        });
+                    }
                 }
                 _ => {}
             }
@@ -3637,18 +3672,7 @@ fn update_form(form: &mut Form, message: Message, ctx: &Context) -> Option<Vec<O
         }
         Message::NewTagCategory(category) => {
             if let Some(new_tag) = &mut form.new_tag {
-                let same_kind = new_tag
-                    .categories
-                    .first()
-                    .is_some_and(|first| first.shares_kind_with(category));
-                if new_tag.categories.contains(&category) {
-                    new_tag.categories.retain(|c| *c != category);
-                } else if same_kind {
-                    new_tag.categories.push(category);
-                    new_tag.categories.sort();
-                } else {
-                    new_tag.categories = vec![category];
-                }
+                new_tag.categories = TagCategory::toggled(&new_tag.categories, category);
             }
         }
         Message::ConfirmNewTag => {
@@ -3678,20 +3702,19 @@ fn update_form(form: &mut Form, message: Message, ctx: &Context) -> Option<Vec<O
         Message::CancelNewTag => form.new_tag = None,
         Message::CategoryDraft(category) => {
             if let Some(dialog) = &mut form.categories {
-                if dialog.single {
-                    dialog.draft = vec![category];
-                } else if dialog.draft.contains(&category) {
-                    if dialog.draft.len() > 1 {
-                        dialog.draft.retain(|c| *c != category);
-                    }
-                } else {
-                    dialog.draft.push(category);
-                    dialog.draft.sort();
+                // At least one stays.
+                if dialog.draft != [category] {
+                    dialog.draft = TagCategory::toggled(&dialog.draft, category);
                 }
             }
         }
         Message::SaveCategories => {
-            if let Some(CategoriesDialog { tag, draft, .. }) = form.categories.take() {
+            if let Some(CategoriesDialog {
+                tag,
+                draft,
+                tick_added,
+            }) = form.categories.take()
+            {
                 let before = form.categories_of(&tag, library);
                 if before != draft {
                     match form.new_tags.iter_mut().find(|(t, _)| *t == tag) {
@@ -3704,6 +3727,17 @@ fn update_form(form: &mut Form, message: Message, ctx: &Context) -> Option<Vec<O
                         }
                     }
                     form.rekey(&tag, &before, &draft);
+                }
+                // "+ Add to another category": the tag goes on this entry
+                // as each category it was given, as "+ Add to Actors" does.
+                let added: Vec<TagCategory> = draft
+                    .iter()
+                    .copied()
+                    .filter(|c| tick_added && !before.contains(c))
+                    .collect();
+                for &category in &added {
+                    form.tick(&tag, Some(category), library);
+                    form.open_group(category);
                 }
                 if let Some(&first) = draft.first() {
                     form.open_group(first);
@@ -4172,7 +4206,9 @@ mod tests {
             form(&app).new_tag.as_ref().unwrap().categories,
             [TagCategory::Genres]
         );
+        // Other instead of Genres: the one picked, the other unpicked.
         send(&mut app, Message::NewTagCategory(TagCategory::Other));
+        send(&mut app, Message::NewTagCategory(TagCategory::Genres));
         send(&mut app, Message::ConfirmNewTag);
         assert!(
             app.repo.library().category_of("b-movie").is_none(),
@@ -4692,7 +4728,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_tag_can_take_two_categories_of_one_kind_and_another_kind_starts_over() {
+    fn a_new_tag_can_take_any_categories_and_season_starts_over() {
         let mut app = app();
         edit_baby(&mut app);
         send(
@@ -4708,8 +4744,24 @@ mod tests {
         send(&mut app, Message::NewTagCategory(TagCategory::Actors));
         assert_eq!(
             form(&app).new_tag.as_ref().unwrap().categories,
+            [
+                TagCategory::Genres,
+                TagCategory::MusicGenres,
+                TagCategory::Actors
+            ],
+            "any categories together"
+        );
+        send(&mut app, Message::NewTagCategory(TagCategory::Season));
+        assert_eq!(
+            form(&app).new_tag.as_ref().unwrap().categories,
+            [TagCategory::Season],
+            "Season starts over"
+        );
+        send(&mut app, Message::NewTagCategory(TagCategory::Actors));
+        assert_eq!(
+            form(&app).new_tag.as_ref().unwrap().categories,
             [TagCategory::Actors],
-            "another kind starts over"
+            "and so does another after Season"
         );
         send(&mut app, Message::NewTagCategory(TagCategory::Actors));
         assert!(form(&app).new_tag.as_ref().unwrap().categories.is_empty());
@@ -4782,7 +4834,6 @@ mod tests {
             Message::Picker(PickerMessage::Categories("clint-eastwood".into())),
         );
         let dialog = form(&app).categories.as_ref().unwrap();
-        assert!(!dialog.single);
         assert_eq!(dialog.draft, [TagCategory::Directors, TagCategory::Actors]);
         send(&mut app, Message::CategoryDraft(TagCategory::Actors));
         send(&mut app, Message::CategoryDraft(TagCategory::Directors));
@@ -4799,13 +4850,18 @@ mod tests {
         );
         assert!(form(&app).roles_on("clint-eastwood", &library).is_empty());
 
-        // Move #classic from Other to Languages.
+        // Move #classic from Other to Languages: the one picked, the
+        // other unpicked.
         send(
             &mut app,
             Message::Picker(PickerMessage::Categories("classic".into())),
         );
-        assert!(form(&app).categories.as_ref().unwrap().single);
         send(&mut app, Message::CategoryDraft(TagCategory::Languages));
+        assert_eq!(
+            form(&app).categories.as_ref().unwrap().draft,
+            [TagCategory::Languages, TagCategory::Other]
+        );
+        send(&mut app, Message::CategoryDraft(TagCategory::Other));
         send(&mut app, Message::SaveCategories);
         send(&mut app, Message::ClosePicker);
         send(&mut app, Message::Save);
@@ -4844,6 +4900,427 @@ mod tests {
         assert!(
             ui.find("+ Add to Authors").is_ok(),
             "Authors has no match of its own either"
+        );
+    }
+
+    const AMELIE: &str = "movies/amelie-2001";
+
+    /// Files #spanish under Languages from a film, then adds Music genres
+    /// from an album with "+ Add to another category".
+    fn spanish_on_a_film_and_an_album(app: &mut App) {
+        send(app, Message::EditTags(AMELIE.into()));
+        send(app, Message::Picker(PickerMessage::Query("Spanish".into())));
+        send(app, Message::CreateTag);
+        send(app, Message::NewTagCategory(TagCategory::Languages));
+        send(app, Message::NewTagCategory(TagCategory::Genres));
+        send(app, Message::ConfirmNewTag);
+        send(app, Message::SaveTags);
+        send(app, Message::EditTags(DIRT.into()));
+        send(
+            app,
+            Message::Picker(PickerMessage::AddElsewhere("spanish".into())),
+        );
+        send(app, Message::CategoryDraft(TagCategory::MusicGenres));
+        send(app, Message::SaveCategories);
+        send(app, Message::SaveTags);
+    }
+
+    /// Owner's decision of 2026-12-20: a tag can be in any categories but
+    /// Season, ticked per category on each entry. #spanish is a language
+    /// on a film and a music genre on an album.
+    #[test]
+    fn a_tag_is_a_language_on_a_film_and_a_music_genre_on_an_album() {
+        let mut app = app();
+        send(&mut app, Message::EditTags(AMELIE.into()));
+        send(
+            &mut app,
+            Message::Picker(PickerMessage::Query("Spanish".into())),
+        );
+        send(&mut app, Message::CreateTag);
+        send(&mut app, Message::NewTagCategory(TagCategory::Languages));
+        send(&mut app, Message::NewTagCategory(TagCategory::Genres));
+        send(&mut app, Message::ConfirmNewTag);
+        send(&mut app, Message::SaveTags);
+        let library = app.repo.library();
+        assert_eq!(library.categories_of("spanish"), [TagCategory::Languages]);
+        assert!(library.entry(AMELIE).unwrap().tag_categories.is_none());
+
+        send(&mut app, Message::EditTags(DIRT.into()));
+        send(
+            &mut app,
+            Message::Picker(PickerMessage::AddElsewhere("spanish".into())),
+        );
+        send(&mut app, Message::CategoryDraft(TagCategory::MusicGenres));
+        send(&mut app, Message::SaveCategories);
+        let library = app.repo.library().clone();
+        assert_eq!(
+            form(&app).roles_on("spanish", &library),
+            [TagCategory::MusicGenres],
+            "ticked as the category added, not as the language"
+        );
+        assert_eq!(
+            library.categories_of("spanish"),
+            [TagCategory::Languages],
+            "nothing changes before the tags are saved"
+        );
+        send(&mut app, Message::SaveTags);
+
+        let library = app.repo.library();
+        assert_eq!(
+            library.categories_of("spanish"),
+            [TagCategory::MusicGenres, TagCategory::Languages]
+        );
+        let (film, album) = (library.entry(AMELIE).unwrap(), library.entry(DIRT).unwrap());
+        assert_eq!(
+            film.tag_categories.as_ref().unwrap().get("spanish"),
+            Some(&[TagCategory::Languages][..]),
+            "the film keeps the meaning it had"
+        );
+        assert_eq!(
+            album.tag_categories.as_ref().unwrap().get("spanish"),
+            Some(&[TagCategory::MusicGenres][..])
+        );
+        assert!(film.has_tag_as("spanish", TagCategory::Languages));
+        assert!(!film.has_tag_as("spanish", TagCategory::MusicGenres));
+        assert!(!album.has_tag_as("spanish", TagCategory::Languages));
+        assert_eq!(
+            crate::model::tag_label("spanish", &library.roles_on(film, "spanish")),
+            "#spanish · Language"
+        );
+        assert_eq!(
+            crate::model::tag_label("spanish", &library.roles_on(album, "spanish")),
+            "#spanish · Music genre"
+        );
+        assert_eq!(
+            library.tag_usage("spanish"),
+            "Used on 2 entries: as a music genre on 1, as a language on 1."
+        );
+
+        // The file lists the tag under both, each entry with its own pick,
+        // and reads back as it was written.
+        let encoded = crate::model::codec::encode(library);
+        let decoded = crate::model::codec::decode(&encoded).unwrap();
+        assert_eq!(&decoded, library);
+        assert_eq!(crate::model::codec::encode(&decoded), encoded);
+        assert_eq!(encoded.matches("\"spanish\": [").count(), 2);
+
+        // Ticking the album as a language too, and unticking the genre,
+        // leaves it a language there.
+        send(&mut app, Message::EditTags(DIRT.into()));
+        send(
+            &mut app,
+            Message::Picker(PickerMessage::Toggle(
+                "spanish".into(),
+                Some(TagCategory::Languages),
+            )),
+        );
+        send(
+            &mut app,
+            Message::Picker(PickerMessage::Toggle(
+                "spanish".into(),
+                Some(TagCategory::MusicGenres),
+            )),
+        );
+        send(&mut app, Message::SaveTags);
+        let library = app.repo.library();
+        assert_eq!(
+            library.roles_on(library.entry(DIRT).unwrap(), "spanish"),
+            [TagCategory::Languages]
+        );
+    }
+
+    /// Taking a category away from a tag any category can share: the
+    /// entry that had it only there loses the tag, the other keeps its own.
+    #[test]
+    fn taking_the_language_away_takes_the_tag_off_the_film_only() {
+        let mut app = app();
+        spanish_on_a_film_and_an_album(&mut app);
+        send(&mut app, Message::EditTags(DIRT.into()));
+        send(
+            &mut app,
+            Message::Picker(PickerMessage::Categories("spanish".into())),
+        );
+        assert_eq!(
+            form(&app).categories.as_ref().unwrap().draft,
+            [TagCategory::MusicGenres, TagCategory::Languages]
+        );
+        send(&mut app, Message::CategoryDraft(TagCategory::Languages));
+        send(&mut app, Message::SaveCategories);
+        send(&mut app, Message::SaveTags);
+        let library = app.repo.library();
+        assert_eq!(library.categories_of("spanish"), [TagCategory::MusicGenres]);
+        assert!(
+            !library
+                .entry(AMELIE)
+                .unwrap()
+                .tags
+                .iter()
+                .any(|t| t == "spanish")
+        );
+        let album = library.entry(DIRT).unwrap();
+        assert!(album.tags.iter().any(|t| t == "spanish"));
+        assert!(album.tag_categories.is_none(), "one category: no pick");
+    }
+
+    #[test]
+    fn season_stands_alone_in_the_categories_dialog() {
+        let mut app = app();
+        edit_baby(&mut app);
+        let draft = |app: &App| form(app).categories.as_ref().unwrap().draft.clone();
+        send(
+            &mut app,
+            Message::Picker(PickerMessage::Categories("classic".into())),
+        );
+        send(&mut app, Message::CategoryDraft(TagCategory::Mood));
+        assert_eq!(draft(&app), [TagCategory::Mood, TagCategory::Other]);
+        send(&mut app, Message::CategoryDraft(TagCategory::Season));
+        assert_eq!(
+            draft(&app),
+            [TagCategory::Season],
+            "Season unpicks the rest"
+        );
+        send(&mut app, Message::CategoryDraft(TagCategory::Season));
+        assert_eq!(draft(&app), [TagCategory::Season], "at least one stays");
+        send(&mut app, Message::CategoryDraft(TagCategory::Genres));
+        assert_eq!(draft(&app), [TagCategory::Genres], "another unpicks Season");
+        send(&mut app, Message::CancelCategories);
+
+        // A season tag opens on Season alone, and "+ Add to" leaves it so.
+        send(
+            &mut app,
+            Message::Picker(PickerMessage::Categories("halloween".into())),
+        );
+        assert_eq!(draft(&app), [TagCategory::Season]);
+        send(&mut app, Message::CancelCategories);
+        send(
+            &mut app,
+            Message::Picker(PickerMessage::AddTo("halloween".into(), TagCategory::Mood)),
+        );
+        send(
+            &mut app,
+            Message::Picker(PickerMessage::AddTo("classic".into(), TagCategory::Season)),
+        );
+        let library = app.repo.library().clone();
+        let f = form(&app);
+        assert_eq!(
+            f.categories_of("halloween", &library),
+            [TagCategory::Season]
+        );
+        assert_eq!(f.categories_of("classic", &library), [TagCategory::Other]);
+        assert!(f.recategorized.is_empty());
+    }
+
+    /// The per-category rows are among people and among genres only, as
+    /// before; a search that is exactly a tag's name ends on one "+ Add to
+    /// another category" row, never for a season tag.
+    #[test]
+    fn the_picker_offers_one_row_to_add_a_tag_named_exactly_to_another_category() {
+        let finds = |app: &App, words: &str| {
+            let mut ui = iced_test::Simulator::with_size(
+                crate::app::settings(),
+                crate::app::WINDOW_SIZE,
+                app.view(),
+            );
+            ui.find(words).is_ok()
+        };
+        let search = |app: &mut App, query: &str| {
+            send(app, Message::Picker(PickerMessage::Query(query.into())));
+        };
+        let no_category_rows = |app: &App| {
+            for group in TagCategory::ALL {
+                let row = format!("+ Add to {}", group.name());
+                assert!(!finds(app, &row), "{row}");
+            }
+        };
+        let mut app = app();
+        edit_baby(&mut app);
+        search(&mut app, "French");
+        assert!(finds(&app, "+ Add to another category"));
+        assert!(finds(&app, "In Languages"));
+        no_category_rows(&app);
+        // After the group that holds the match.
+        {
+            let mut ui = iced_test::Simulator::with_size(
+                crate::app::settings(),
+                crate::app::WINDOW_SIZE,
+                app.view(),
+            );
+            let own = ui.find("LANGUAGES").expect("its group").bounds().y;
+            let row = ui.find("In Languages").expect("the row").bounds().y;
+            assert!(own < row, "{own} above {row}");
+        }
+
+        // Part of a name is no tag's name: the chip, and no row.
+        search(&mut app, "fren");
+        assert!(finds(&app, "#french"));
+        assert!(!finds(&app, "+ Add to another category"));
+        no_category_rows(&app);
+
+        // A season tag is found, and offered nowhere else.
+        search(&mut app, "halloween");
+        assert!(finds(&app, "#halloween"));
+        assert!(!finds(&app, "+ Add to another category"));
+        no_category_rows(&app);
+
+        // A name the library does not have: Create, and nothing to add to.
+        search(&mut app, "gothic");
+        assert!(finds(&app, "Create #gothic"));
+        assert!(!finds(&app, "+ Add to another category"));
+
+        // A person keeps the rows among the people groups, and named in
+        // full gets the one row too, with the categories he is in.
+        search(&mut app, "freeman");
+        assert!(finds(&app, "+ Add to Directors") && finds(&app, "+ Add to Authors"));
+        assert!(!finds(&app, "+ Add to Genres") && !finds(&app, "+ Add to Other"));
+        assert!(!finds(&app, "+ Add to another category"));
+        search(&mut app, "clint eastwood");
+        assert!(finds(&app, "+ Add to Authors"));
+        assert!(finds(&app, "In Directors, Actors"));
+        assert!(finds(&app, "+ Add to another category"));
+
+        // The filter's picker has neither.
+        send(&mut app, Message::Close);
+        app.library.picker = Some(PickerState {
+            query: "french".into(),
+            ..PickerState::default()
+        });
+        assert!(finds(&app, "#french"));
+        assert!(!finds(&app, "+ Add to another category"));
+    }
+
+    /// "+ Add to another category" opens the tag's categories, and what
+    /// is added there is ticked on this entry; the right-click menu's
+    /// Categories… ticks nothing.
+    #[test]
+    fn a_category_added_from_the_row_is_ticked_on_the_entry() {
+        let mut app = app();
+        edit_baby(&mut app);
+        send(
+            &mut app,
+            Message::Picker(PickerMessage::AddElsewhere("french".into())),
+        );
+        let dialog = form(&app).categories.as_ref().unwrap();
+        assert_eq!(dialog.draft, [TagCategory::Languages]);
+        assert!(dialog.tick_added);
+        send(&mut app, Message::CategoryDraft(TagCategory::Genres));
+        send(&mut app, Message::CategoryDraft(TagCategory::Other));
+        send(&mut app, Message::SaveCategories);
+        let library = app.repo.library().clone();
+        let f = form(&app);
+        assert_eq!(
+            f.categories_of("french", &library),
+            [
+                TagCategory::Genres,
+                TagCategory::Languages,
+                TagCategory::Other
+            ]
+        );
+        assert_eq!(
+            f.roles_on("french", &library),
+            [TagCategory::Genres, TagCategory::Other],
+            "on the entry as what was added, not as the language"
+        );
+        assert_eq!(
+            library.categories_of("french"),
+            [TagCategory::Languages],
+            "nothing changes before Save"
+        );
+
+        // Cancelled, nothing is added or ticked.
+        send(
+            &mut app,
+            Message::Picker(PickerMessage::AddElsewhere("cozy".into())),
+        );
+        send(&mut app, Message::CategoryDraft(TagCategory::Genres));
+        send(&mut app, Message::CancelCategories);
+        assert!(!form(&app).tags.iter().any(|t| t == "cozy"));
+
+        // Categories… from the menu adds the category and ticks nothing.
+        send(
+            &mut app,
+            Message::Picker(PickerMessage::Categories("cozy".into())),
+        );
+        send(&mut app, Message::CategoryDraft(TagCategory::Genres));
+        send(&mut app, Message::SaveCategories);
+        assert!(!form(&app).tags.iter().any(|t| t == "cozy"));
+
+        send(&mut app, Message::ClosePicker);
+        send(&mut app, Message::Save);
+        let library = app.repo.library();
+        assert_eq!(
+            library.categories_of("french"),
+            [
+                TagCategory::Genres,
+                TagCategory::Languages,
+                TagCategory::Other
+            ]
+        );
+        assert_eq!(
+            library.roles_on(library.entry(BABY).unwrap(), "french"),
+            [TagCategory::Genres, TagCategory::Other]
+        );
+        assert_eq!(
+            library.roles_on(library.entry(AMELIE).unwrap(), "french"),
+            [TagCategory::Languages],
+            "the film that had it keeps its meaning"
+        );
+    }
+
+    /// A tag in one category is ticked as it is, whatever the lookup
+    /// named it as. For a tag in several the source decides: a genre ticks
+    /// the genre category of the entry's type, the language Languages, and
+    /// a tag not in that category is offered with the role.
+    #[test]
+    fn a_lookup_ticks_a_tag_in_several_categories_as_what_it_named() {
+        let mut app = app();
+        spanish_on_a_film_and_an_album(&mut app);
+        let library = app.repo.library().clone();
+
+        let mut album = Match::new(MediaType::Music, "Siembra", "deezer:album:1");
+        album.tags = vec!["Spanish".into(), "Jazz".into(), "French".into()];
+        let mut form = Form::add(MediaType::Music);
+        form.suggest(&album, &library);
+        assert_eq!(
+            form.tags,
+            ["spanish", "jazz", "french"],
+            "#french, a language only, goes on as it is"
+        );
+        assert_eq!(
+            form.roles_on("spanish", &library),
+            [TagCategory::MusicGenres]
+        );
+        assert!(form.suggested.is_empty() && form.recategorized.is_empty());
+
+        // A genre of another type's group is ticked as it is too.
+        let mut game = Match::new(MediaType::Games, "Signalis", "igdb:1");
+        game.tags = vec!["Horror".into(), "Halloween".into()];
+        let mut form = Form::add(MediaType::Games);
+        form.suggest(&game, &library);
+        assert_eq!(form.tags, ["horror", "halloween"]);
+        assert!(form.suggested.is_empty() && form.recategorized.is_empty());
+
+        let mut film = Match::new(MediaType::Movies, "Volver", "tmdb:movie:1");
+        film.tags = vec!["Drama".into()];
+        film.language = Some("es".into());
+        let mut form = Form::add(MediaType::Movies);
+        form.suggest(&film, &library);
+        assert_eq!(form.tags, ["drama", "spanish"]);
+        assert_eq!(form.roles_on("spanish", &library), [TagCategory::Languages]);
+        assert!(form.suggested.is_empty());
+
+        // In several categories and not in the one named: offered with
+        // the role, as a known director in the cast is.
+        film.tags = vec!["Spanish".into()];
+        film.language = None;
+        let mut form = Form::add(MediaType::Movies);
+        form.suggest(&film, &library);
+        assert!(form.tags.is_empty());
+        assert_eq!(
+            form.suggested,
+            [Suggestion {
+                tag: "spanish".into(),
+                category: Some(TagCategory::Genres),
+            }]
         );
     }
 
@@ -5439,6 +5916,7 @@ mod tests {
         send(&mut app, Message::CreateTag);
         assert!(form(&app).new_tag.is_some());
         send(&mut app, Message::NewTagCategory(TagCategory::Mood));
+        send(&mut app, Message::NewTagCategory(TagCategory::Genres));
         // Enter confirms the new tag, then Esc closes the picker.
         let _ = confirm(&mut app);
         assert!(form(&app).new_tag.is_none());

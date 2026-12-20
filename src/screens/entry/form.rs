@@ -1869,8 +1869,8 @@ fn tags<'a>(
         for suggestion in &form.suggested {
             let tag = &suggestion.tag;
             let new = !library.all_tags().any(|t| t == tag);
-            // "new", "new · Actor", or "· Actor" for a person the library
-            // has under another people category.
+            // "new", "new · Actor", or "· Actor" for a tag the library
+            // has under another category only ("· Music genre").
             let mut notes = Vec::new();
             if new {
                 notes.push("new".to_owned());
@@ -2032,7 +2032,8 @@ fn hinted_button<'a>(
 
 /// The form's tag picker: the shared picker with a search that can also
 /// create a tag (with a "Did you mean" for near misses), the right-click
-/// menu and "+ Add to Directors", then Clear and Done. `on_close` is the
+/// menu, "+ Add to Directors" and "+ Add to another category", then Clear
+/// and Done. `on_close` is the
 /// X, `on_done` the Done button: the same in the form, where neither
 /// saves; Close and Save in the details' picker.
 fn tag_picker<'a>(
@@ -2068,7 +2069,8 @@ fn tag_picker<'a>(
         }),
         long_group: crate::screens::library::long_group(app),
         with_menu: true,
-        with_add_to: true,
+        // The categories the Categories dialog offers for this type.
+        add_to: Some(Box::new(move |category| category.used_for(media))),
         with_create: true,
         height: 340.0,
         map: Rc::new(|message| msg(Message::Picker(message))),
@@ -2163,8 +2165,9 @@ fn create_box<'a>(
         .into()
 }
 
-/// Creating a tag: confirm it and pick its categories, one or several of
-/// one kind. Streaming is left out for every type but movies and shows.
+/// Creating a tag: confirm it and pick its categories, one or several
+/// (Season alone). Streaming is left out for every type but movies and
+/// shows.
 fn new_tag_dialog<'a>(
     new_tag: &'a NewTag,
     media: MediaType,
@@ -2207,8 +2210,8 @@ fn new_tag_dialog<'a>(
         column![ui::section_header("Categories", tokens), categories].spacing(8),
         text(sentence).size(13).color(tokens.sub),
         text(
-            "People can be in more than one people category (Authors, Directors, Actors), \
-             genres in more than one genre category. Picking a category of another kind \
+            "A tag can be in more than one category (#spanish as a language and as a music \
+             genre), ticked per category on each entry. Season stands alone: picking it \
              starts over with it."
         )
         .size(12.5)
@@ -2250,9 +2253,9 @@ fn join_names(names: &[&str]) -> String {
     }
 }
 
-/// A tag's categories (right-click › Categories…): the categories of its
-/// kind as chips, at least one picked, with where the tag is used; or, for
-/// a tag of a kind with one category each, the group to move it to.
+/// A tag's categories (right-click › Categories…): every category the
+/// entry's type uses as a chip, with those the tag is in, at least one
+/// picked and Season alone, with where the tag is used.
 fn categories_dialog<'a>(
     app: &'a App,
     form: &'a Form,
@@ -2260,12 +2263,11 @@ fn categories_dialog<'a>(
     tokens: &Tokens,
 ) -> Element<'a, AppMessage> {
     let library = app.repo.library();
-    let family = if dialog.single {
-        TagCategory::single_category_groups()
-    } else {
-        dialog.draft.first().map(|c| c.family()).unwrap_or_default()
-    };
-    let chips = Row::with_children(family.into_iter().map(|category| {
+    let current = form.categories_of(&dialog.tag, library);
+    let offered = TagCategory::ALL
+        .into_iter()
+        .filter(|c| c.used_for(form.media) || current.contains(c) || dialog.draft.contains(c));
+    let chips = Row::with_children(offered.map(|category| {
         ui::filter_chip(
             category.name().to_owned(),
             None,
@@ -2278,26 +2280,12 @@ fn categories_dialog<'a>(
     .spacing(6)
     .wrap()
     .vertical_spacing(6);
-    let (head, hint, save) = if dialog.single {
-        (
-            "Group",
-            "Moves the tag to another group. It stays on all its entries.",
-            "Move",
-        )
-    } else if dialog.draft.first().and_then(|c| c.kind()) == Some(crate::model::TagKind::People) {
-        (
-            "Categories",
-            "A person can be in Authors, Directors and Actors. At least one stays; unticking \
-             one takes that role off every entry.",
-            "Save",
-        )
-    } else {
-        (
-            "Categories",
-            "A genre can be in Genres, Game genres and Music genres. At least one stays.",
-            "Save",
-        )
-    };
+    let (head, hint, save) = (
+        "Categories",
+        "A tag can be in more than one category, ticked per category on each entry. At least \
+         one stays; unticking one takes that role off every entry. Season stands alone.",
+        "Save",
+    );
     let body = column![
         text(form.usage(&dialog.tag, library))
             .size(13)

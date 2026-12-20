@@ -44,15 +44,6 @@ pub enum TagCategory {
     Other,
 }
 
-/// The two kinds of tag that may be in more than one category of their
-/// kind: people (Authors, Directors, Actors) and genres (Genres, Game
-/// genres, Music genres).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TagKind {
-    People,
-    Genres,
-}
-
 impl TagCategory {
     pub const ALL: [TagCategory; 13] = [
         TagCategory::Genres,
@@ -89,7 +80,8 @@ impl TagCategory {
     }
 
     /// The category as a role after a tag in more than one category:
-    /// "#clint-eastwood · Actor", "#sports · Game genre".
+    /// "#clint-eastwood · Actor", "#sports · Game genre", "#spanish ·
+    /// Language".
     pub fn role_label(self) -> &'static str {
         match self {
             TagCategory::Genres => "Genre",
@@ -109,15 +101,38 @@ impl TagCategory {
     }
 
     /// The role in lower case with its article: "an actor", "a game genre",
-    /// for the usage line of the categories dialog.
+    /// "a language", for the usage line of the categories dialog ("as an
+    /// actor on 4"). Streaming and Other are no countable role, so they
+    /// stand bare: "as streaming on 2", "as other on 3".
     pub fn role_with_article(self) -> String {
         let role = self.role_label().to_lowercase();
+        if matches!(self, TagCategory::Streaming | TagCategory::Other) {
+            return role;
+        }
         let article = if role.starts_with(['a', 'e', 'i', 'o', 'u']) {
             "an"
         } else {
             "a"
         };
         format!("{article} {role}")
+    }
+
+    /// The line under a tag the picker offers to add to this category:
+    /// "Not an actor tag yet", "Not a music genre tag yet" (the rows are
+    /// among people and among genres only; the wording covers every
+    /// category all the same: "Not a language tag yet", "Not in Other
+    /// yet").
+    pub fn not_yet_label(self) -> String {
+        if self == TagCategory::Other {
+            return "Not in Other yet".to_owned();
+        }
+        let role = self.role_label().to_lowercase();
+        let article = if role.starts_with(['a', 'e', 'i', 'o', 'u']) {
+            "an"
+        } else {
+            "a"
+        };
+        format!("Not {article} {role} tag yet")
     }
 
     /// The category a new tag starts on: game genres for a game, music
@@ -151,43 +166,68 @@ impl TagCategory {
         self != TagCategory::Streaming || matches!(media, MediaType::Movies | MediaType::Shows)
     }
 
-    /// The kind of tag the category holds, when a tag of that kind can sit
-    /// in more than one category. None for the rest, whose tags have one
-    /// category each.
-    pub fn kind(self) -> Option<TagKind> {
-        match self {
-            TagCategory::Authors | TagCategory::Directors | TagCategory::Actors => {
-                Some(TagKind::People)
-            }
-            TagCategory::Genres | TagCategory::GameGenres | TagCategory::MusicGenres => {
-                Some(TagKind::Genres)
-            }
-            _ => None,
+    /// Whether a tag of this category can also be in `other`: any two
+    /// categories but Season, whose tags drive the seasonal lists and are
+    /// in Season alone (owner's decision of 2026-12-20; people with people
+    /// and genres with genres only before). A category never shares with
+    /// itself.
+    pub fn shares_with(self, other: TagCategory) -> bool {
+        other != self && self != TagCategory::Season && other != TagCategory::Season
+    }
+
+    /// The categories the picker's per-category "+ Add to Actors" rows
+    /// work among, this one included: the three people groups, the three
+    /// genre groups, none for the rest. Only those rows go by it, as they
+    /// did before 2026-12-20; what a tag may share is `shares_with`.
+    pub fn kin(self) -> &'static [TagCategory] {
+        const PEOPLE: [TagCategory; 3] = [
+            TagCategory::Authors,
+            TagCategory::Directors,
+            TagCategory::Actors,
+        ];
+        const GENRES: [TagCategory; 3] = [
+            TagCategory::Genres,
+            TagCategory::GameGenres,
+            TagCategory::MusicGenres,
+        ];
+        if PEOPLE.contains(&self) {
+            &PEOPLE
+        } else if GENRES.contains(&self) {
+            &GENRES
+        } else {
+            &[]
         }
     }
 
-    /// Whether a tag of this category can also be in `other`: both hold
-    /// people, or both hold genres. A category never shares with itself.
-    pub fn shares_kind_with(self, other: TagCategory) -> bool {
-        other != self && self.kind().is_some() && self.kind() == other.kind()
+    /// Whether a tag in `categories` can take this one too: it is in
+    /// neither this one nor Season, and this one is not Season. Not for a
+    /// tag in no category (a new one takes any).
+    pub fn can_join(self, categories: &[TagCategory]) -> bool {
+        !categories.is_empty() && categories.iter().all(|c| c.shares_with(self))
     }
 
-    /// The categories a tag of this category can be in, this one included:
-    /// the three people groups, the three genre groups, or just this one.
-    pub fn family(self) -> Vec<TagCategory> {
-        TagCategory::ALL
-            .into_iter()
-            .filter(|&c| c == self || self.shares_kind_with(c))
-            .collect()
+    /// Whether `categories` is a set a tag can be in: Season alone, or one
+    /// or more of the other twelve.
+    pub fn valid_set(categories: &[TagCategory]) -> bool {
+        !categories.is_empty()
+            && (categories.len() == 1 || !categories.contains(&TagCategory::Season))
     }
 
-    /// The categories whose tags have exactly one category (Mood, Season,
-    /// Languages, Studios, Streaming, Animation style, Other): a tag in one
-    /// of them can be moved to another, and keeps every entry it is on.
-    pub fn single_category_groups() -> Vec<TagCategory> {
+    /// `picked` after a click on `category`'s chip in the dialogs that pick
+    /// a tag's categories, in category order: the chip goes on or off, and
+    /// Season stands alone, so picking it unpicks the rest and picking
+    /// another unpicks Season. The last one can go off; the dialog that
+    /// needs one says so.
+    pub fn toggled(picked: &[TagCategory], category: TagCategory) -> Vec<TagCategory> {
+        if picked.contains(&category) {
+            return picked.iter().copied().filter(|c| *c != category).collect();
+        }
+        if category == TagCategory::Season {
+            return vec![category];
+        }
         TagCategory::ALL
             .into_iter()
-            .filter(|c| c.kind().is_none())
+            .filter(|c| *c == category || (picked.contains(c) && *c != TagCategory::Season))
             .collect()
     }
 }
@@ -266,27 +306,113 @@ mod tests {
     }
 
     #[test]
-    fn people_and_genres_share_a_kind_and_the_rest_stand_alone() {
+    fn every_category_shares_with_every_other_but_season() {
+        for a in TagCategory::ALL {
+            assert!(!a.shares_with(a), "{a:?} with itself");
+            for b in TagCategory::ALL {
+                let season = a == TagCategory::Season || b == TagCategory::Season;
+                assert_eq!(a.shares_with(b), a != b && !season, "{a:?} with {b:?}");
+            }
+        }
         assert_eq!(
-            TagCategory::Directors.family(),
+            TagCategory::Directors.kin(),
             [
                 TagCategory::Authors,
                 TagCategory::Directors,
                 TagCategory::Actors
             ]
         );
+        assert!(TagCategory::GameGenres.kin().contains(&TagCategory::Genres));
+        assert!(TagCategory::Languages.kin().is_empty());
+        assert!(TagCategory::MusicGenres.can_join(&[TagCategory::Languages]));
+        assert!(TagCategory::Actors.can_join(&[TagCategory::Genres, TagCategory::Other]));
+        assert!(!TagCategory::Languages.can_join(&[TagCategory::Languages]));
+        assert!(!TagCategory::Genres.can_join(&[TagCategory::Season]));
+        assert!(!TagCategory::Season.can_join(&[TagCategory::Mood]));
+        assert!(!TagCategory::Genres.can_join(&[]));
+
+        assert!(TagCategory::valid_set(&[TagCategory::Season]));
+        assert!(TagCategory::valid_set(&[
+            TagCategory::MusicGenres,
+            TagCategory::Languages
+        ]));
+        assert!(!TagCategory::valid_set(&[
+            TagCategory::Season,
+            TagCategory::Mood
+        ]));
+        assert!(!TagCategory::valid_set(&[]));
+    }
+
+    #[test]
+    fn a_chip_goes_on_or_off_and_season_stands_alone() {
+        let picked = TagCategory::toggled(&[TagCategory::Languages], TagCategory::MusicGenres);
         assert_eq!(
-            TagCategory::MusicGenres.family(),
+            picked,
+            [TagCategory::MusicGenres, TagCategory::Languages],
+            "in category order"
+        );
+        let season = TagCategory::toggled(&picked, TagCategory::Season);
+        assert_eq!(season, [TagCategory::Season], "Season unpicks the rest");
+        assert_eq!(
+            TagCategory::toggled(&season, TagCategory::Mood),
+            [TagCategory::Mood],
+            "another unpicks Season"
+        );
+        assert_eq!(
+            TagCategory::toggled(&picked, TagCategory::Languages),
+            [TagCategory::MusicGenres]
+        );
+        assert!(TagCategory::toggled(&season, TagCategory::Season).is_empty());
+    }
+
+    #[test]
+    fn every_category_has_a_role() {
+        let roles: Vec<&str> = TagCategory::ALL
+            .into_iter()
+            .filter(|c| *c != TagCategory::Season)
+            .map(|c| c.role_label())
+            .collect();
+        assert_eq!(
+            roles,
             [
-                TagCategory::Genres,
-                TagCategory::GameGenres,
-                TagCategory::MusicGenres
+                "Genre",
+                "Game genre",
+                "Music genre",
+                "Mood",
+                "Language",
+                "Author",
+                "Director",
+                "Actor",
+                "Studio",
+                "Streaming",
+                "Animation style",
+                "Other"
             ]
         );
-        assert_eq!(TagCategory::Mood.family(), [TagCategory::Mood]);
-        assert!(!TagCategory::Genres.shares_kind_with(TagCategory::Actors));
-        assert!(!TagCategory::Mood.shares_kind_with(TagCategory::Mood));
-        assert_eq!(TagCategory::single_category_groups().len(), 7);
+        assert_eq!(
+            tag_label(
+                "spanish",
+                &[TagCategory::MusicGenres, TagCategory::Languages]
+            ),
+            "#spanish · Music genre, Language"
+        );
+        assert_eq!(TagCategory::Languages.role_with_article(), "a language");
+        assert_eq!(
+            TagCategory::AnimationStyle.role_with_article(),
+            "an animation style"
+        );
+        assert_eq!(TagCategory::Streaming.role_with_article(), "streaming");
+        assert_eq!(TagCategory::Other.role_with_article(), "other");
+        assert_eq!(
+            TagCategory::MusicGenres.not_yet_label(),
+            "Not a music genre tag yet"
+        );
+        assert_eq!(
+            TagCategory::Languages.not_yet_label(),
+            "Not a language tag yet"
+        );
+        assert_eq!(TagCategory::Actors.not_yet_label(), "Not an actor tag yet");
+        assert_eq!(TagCategory::Other.not_yet_label(), "Not in Other yet");
     }
 
     #[test]

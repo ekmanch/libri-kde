@@ -393,6 +393,8 @@ struct Picks {
     /// A tag of the sidebar, and one that is a director's name.
     tag: Option<String>,
     director: Option<String>,
+    /// A language's tag, for a tag that another category can take.
+    language: Option<String>,
     /// An album with no online match, for the Tracks dialog.
     unmatched: Option<Picked>,
     /// A song whose album is not in the library: the album and artist.
@@ -465,6 +467,10 @@ impl Picks {
             };
             tags.iter().max_by_key(used).cloned()
         });
+        let language = library.tags.get(&TagCategory::Languages).and_then(|tags| {
+            let used = |tag: &&String| library.count_tag_as(tag, TagCategory::Languages);
+            tags.iter().max_by_key(used).cloned()
+        });
         let has_album = |song: &Entry| {
             library.entries.iter().any(|entry| {
                 kind(EntryKind::Album)(entry)
@@ -522,6 +528,7 @@ impl Picks {
             artist,
             tag,
             director,
+            language,
             unmatched: best(library, |entry| {
                 kind(EntryKind::Album)(entry) && entry.source.is_none()
             }),
@@ -1641,6 +1648,30 @@ fn add_and_edit(steps: &mut Steps, picks: &Picks) {
                 tags,
             )
             .then(move |c| c.picker(PickerMessage::Categories(categories.clone())));
+    }
+    if let Some(language) = picks.language.clone() {
+        let (query, categories) = (language.clone(), language);
+        steps
+            .with(
+                "edit",
+                "edit-tag-add-to",
+                "Edit: the tag picker searching a tag by its name, with Add to another category",
+                &picks.movie,
+                tags,
+            )
+            .then(move |c| c.picker(PickerMessage::Query(query.clone())));
+        steps
+            .with(
+                "edit",
+                "edit-tag-categories-shared",
+                "Edit: the Categories dialog from Add to another category, a second one picked",
+                &picks.movie,
+                tags,
+            )
+            .then(move |c| {
+                c.picker(PickerMessage::AddElsewhere(categories.clone()));
+                c.entry(entry::Message::CategoryDraft(TagCategory::MusicGenres));
+            });
     }
     steps
         .with(

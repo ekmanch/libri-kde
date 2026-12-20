@@ -1637,13 +1637,23 @@ fn capture_every_screen() {
                 picker(app, PickerMessage::DrillQuery("cozy".into()));
             }),
         ),
+        // Any tag under any group but Season (2026-12-20): a language
+        // named in a movie's picker with its "+ Add to another category"
+        // row, and the Categories dialog it opens taking Music genres too.
         (
             Screen::Library,
-            ("edit-tag-move", |app| {
+            ("edit-tag-add-to-any", |app| {
                 edit_baby_tags(app);
-                picker(app, PickerMessage::Categories("classic".into()));
+                picker(app, PickerMessage::Query("french".into()));
+            }),
+        ),
+        (
+            Screen::Library,
+            ("edit-tag-categories-shared", |app| {
+                edit_baby_tags(app);
+                picker(app, PickerMessage::AddElsewhere("french".into()));
                 let _ = app.update(Message::Entry(entry::Message::CategoryDraft(
-                    TagCategory::Languages,
+                    TagCategory::MusicGenres,
                 )));
             }),
         ),

@@ -74,10 +74,14 @@ pub enum PickerMessage {
     Jump(f32),
     /// The right-click menu on a chip: open on a tag and group, or closed.
     Menu(Option<(String, TagCategory)>),
-    /// The menu's "Categories…" or "Move to another group…".
+    /// The menu's "Categories…".
     Categories(String),
-    /// "+ Add to Directors": a tag of the kind found under another category.
+    /// "+ Add to Directors": a person or a genre found under another
+    /// category of its kind.
     AddTo(String, TagCategory),
+    /// "+ Add to another category", for the tag the search names: its
+    /// categories dialog, where what is added is ticked on the entry.
+    AddElsewhere(String),
 }
 
 impl PickerState {
@@ -115,7 +119,10 @@ impl PickerState {
                 }
             }
             PickerMessage::Menu(menu) => self.menu.clone_from(menu),
-            PickerMessage::Toggle(..) | PickerMessage::Categories(_) | PickerMessage::AddTo(..) => {
+            PickerMessage::Toggle(..)
+            | PickerMessage::Categories(_)
+            | PickerMessage::AddTo(..)
+            | PickerMessage::AddElsewhere(_) => {
                 self.menu = None;
             }
             PickerMessage::Jump(_) => {}

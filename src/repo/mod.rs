@@ -109,7 +109,8 @@ pub enum Operation {
     DeletePlan {
         id: String,
     },
-    /// Files a new tag under one or more categories of one kind. Only the
+    /// Files a new tag under one or more categories: Season alone, or any
+    /// of the others together. Only the
     /// entry form creates tags, right before the entry that uses it is
     /// saved.
     CreateTag {
@@ -118,8 +119,9 @@ pub enum Operation {
     },
     /// Changes the categories a tag is in. A category taken away takes the
     /// role off every entry, and an entry left with the tag in no category
-    /// loses the tag; a move between one-category groups keeps every entry.
-    /// A tag back to one category has its picks removed everywhere.
+    /// loses the tag; a move from one category to one other keeps every
+    /// entry. A tag back to one category has its picks removed everywhere.
+    /// Season stands alone: a set with Season and another is refused.
     SetTagCategories {
         name: String,
         categories: Vec<TagCategory>,
@@ -497,6 +499,9 @@ impl Operation {
                 if categories.is_empty() {
                     return Err(RepoError::NoCategory(name));
                 }
+                if !TagCategory::valid_set(&in_order(&categories)) {
+                    return Err(RepoError::SeasonShared(name));
+                }
                 for category in in_order(&categories) {
                     library.tags.entry(category).or_default().push(name.clone());
                 }
@@ -509,6 +514,9 @@ impl Operation {
                 }
                 if after.is_empty() {
                     return Err(RepoError::NoCategory(name));
+                }
+                if !TagCategory::valid_set(&after) {
+                    return Err(RepoError::SeasonShared(name));
                 }
                 if before == after {
                     return Ok(());
@@ -868,6 +876,8 @@ pub enum RepoError {
     DuplicateTag(String),
     MissingTag(String),
     NoCategory(String),
+    /// Season with another category: a season tag is in Season alone.
+    SeasonShared(String),
     DuplicatePlan(String),
     InvalidRating(u8),
     MissingSeason(u32),
@@ -883,6 +893,9 @@ impl fmt::Display for RepoError {
             RepoError::DuplicateTag(name) => write!(f, "a tag #{name} already exists"),
             RepoError::MissingTag(name) => write!(f, "no tag #{name}"),
             RepoError::NoCategory(name) => write!(f, "#{name} needs at least one category"),
+            RepoError::SeasonShared(name) => {
+                write!(f, "#{name} cannot be in Season and another category")
+            }
             RepoError::DuplicatePlan(id) => write!(f, "a plan {id} already exists"),
             RepoError::InvalidRating(rating) => write!(f, "rating {rating} is not 1 to 10"),
             RepoError::MissingSeason(n) => write!(f, "no season {n}"),

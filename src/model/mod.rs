@@ -17,7 +17,7 @@ pub use entry::{
     BookFormat, Entry, EntryKind, EntryStatus, MediaType, Season, Series, TagPicks, Track,
 };
 pub use plan::{Plan, PlanItem, PlanWhen};
-pub use tag::{TagCategory, TagKind, sort_tags, tag_display_name, tag_label, tag_sort_key};
+pub use tag::{TagCategory, sort_tags, tag_display_name, tag_label, tag_sort_key};
 
 /// The whole `library.json` file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -138,9 +138,10 @@ impl Library {
     }
 
     /// The categories a tag is in, in category order: one for most tags,
-    /// several for a person or a genre listed in more than one category of
-    /// its kind (#clint-eastwood under Directors and Actors). Empty for a
-    /// tag the map does not have.
+    /// several for a tag listed in more than one (#clint-eastwood under
+    /// Directors and Actors, #spanish under Music genres and Languages;
+    /// any categories but Season, which stands alone). Empty for a tag the
+    /// map does not have.
     pub fn categories_of(&self, tag: &str) -> Vec<TagCategory> {
         self.tags
             .iter()

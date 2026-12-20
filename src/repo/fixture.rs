@@ -336,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tag_can_be_created_in_two_categories_of_one_kind() {
+    fn a_tag_can_be_created_in_two_categories() {
         let mut repo = repo();
         let library = repo
             .apply(Operation::CreateTag {
@@ -425,6 +425,96 @@ mod tests {
             }),
             Err(RepoError::MissingTag("nobody".into()))
         );
+    }
+
+    /// Owner's decision of 2026-12-20: any categories together but
+    /// Season, each entry ticked in its own.
+    #[test]
+    fn a_tag_is_shared_by_any_categories_but_season() {
+        let mut repo = repo();
+        repo.apply(Operation::CreateTag {
+            name: "spanish".into(),
+            categories: vec![TagCategory::Languages, TagCategory::MusicGenres],
+        })
+        .unwrap();
+        let mut film = repo.library().entry("movies/amelie-2001").unwrap().clone();
+        film.tags.push("spanish".into());
+        film.set_tag_pick("spanish", vec![TagCategory::Languages]);
+        let mut album = repo
+            .library()
+            .entry("music/kind-of-blue-miles-davis")
+            .unwrap()
+            .clone();
+        album.tags.push("spanish".into());
+        album.set_tag_pick("spanish", vec![TagCategory::MusicGenres]);
+        repo.apply(Operation::UpdateEntry(film)).unwrap();
+        let library = repo.apply(Operation::UpdateEntry(album)).unwrap().clone();
+        assert_eq!(
+            library.categories_of("spanish"),
+            [TagCategory::MusicGenres, TagCategory::Languages]
+        );
+        assert_eq!(library.count_tag_as("spanish", TagCategory::Languages), 1);
+        assert_eq!(library.count_tag_as("spanish", TagCategory::MusicGenres), 1);
+        // The file round-trips with the tag under both categories.
+        let encoded = crate::model::codec::encode(&library);
+        let decoded = crate::model::codec::decode(&encoded).unwrap();
+        assert_eq!(decoded, library);
+        assert_eq!(crate::model::codec::encode(&decoded), encoded);
+
+        // A third category of any sort keeps both entries as they were.
+        let library = repo
+            .apply(Operation::SetTagCategories {
+                name: "spanish".into(),
+                categories: vec![
+                    TagCategory::Other,
+                    TagCategory::Languages,
+                    TagCategory::MusicGenres,
+                ],
+            })
+            .unwrap();
+        let film = library.entry("movies/amelie-2001").unwrap();
+        assert_eq!(
+            library.categories_on(film, "spanish"),
+            [TagCategory::Languages]
+        );
+
+        // Season stands alone, in both operations, and nothing changes.
+        let before = repo.library().clone();
+        for categories in [
+            vec![TagCategory::Season, TagCategory::Languages],
+            vec![TagCategory::Mood, TagCategory::Season],
+        ] {
+            assert_eq!(
+                repo.apply(Operation::SetTagCategories {
+                    name: "spanish".into(),
+                    categories: categories.clone(),
+                }),
+                Err(RepoError::SeasonShared("spanish".into()))
+            );
+            assert_eq!(
+                repo.apply(Operation::SetTagCategories {
+                    name: "halloween".into(),
+                    categories: categories.clone(),
+                }),
+                Err(RepoError::SeasonShared("halloween".into()))
+            );
+            assert_eq!(
+                repo.apply(Operation::CreateTag {
+                    name: "easter".into(),
+                    categories,
+                }),
+                Err(RepoError::SeasonShared("easter".into()))
+            );
+        }
+        assert_eq!(*repo.library(), before);
+        // Season alone is a set like any other of one.
+        let library = repo
+            .apply(Operation::SetTagCategories {
+                name: "classic".into(),
+                categories: vec![TagCategory::Season],
+            })
+            .unwrap();
+        assert_eq!(library.categories_of("classic"), [TagCategory::Season]);
     }
 
     fn today() -> crate::model::Date {

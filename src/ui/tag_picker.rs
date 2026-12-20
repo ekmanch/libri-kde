@@ -6,7 +6,9 @@
 //! row that opens the full list (a "‹ Tags" row back to the groups, the
 //! group's name and count, search, letter headers, a letter rail, a check
 //! per row), and, in the entry form, a right-click menu on every chip and
-//! "+ Add to Directors" for a person found under another people category.
+//! "+ Add to Directors" for a person found under another people category
+//! (a genre under another genre category), with one "+ Add to another
+//! category" row for a tag the search names exactly.
 //! A search inside a long group that finds nothing there lists what the
 //! search across the groups would, so it never ends on "No match." alone,
 //! and takes the caller's create box like the search across the groups.
@@ -53,8 +55,11 @@ pub struct Picker<'a, M> {
     pub long_group: usize,
     /// The right-click menu on chips (the entry form).
     pub with_menu: bool,
-    /// "+ Add to Directors" rows while searching (the entry form).
-    pub with_add_to: bool,
+    /// The picker is on an entry (the entry form): a search shows "+ Add
+    /// to Directors" rows and "+ Add to another category". The function
+    /// says which categories the Categories dialog offers there; none for
+    /// the filter and the plan, which show neither.
+    pub add_to: Option<Box<dyn Fn(TagCategory) -> bool + 'a>>,
     /// The search can create a tag (the entry form), which the long
     /// group's search says too.
     pub with_create: bool,
@@ -163,10 +168,13 @@ impl<'a, M: Clone + 'a> Picker<'a, M> {
     }
 
     /// One element per group shown for `query`, a search as a tag: a
-    /// folding group, or a long group's row.
+    /// folding group, or a long group's row. The groups holding a match
+    /// come first, in category order; those holding only "+ Add to" rows
+    /// follow them, and "+ Add to another category" ends the list.
     fn group_elements(&self, query: &str, tokens: &Tokens) -> Vec<Element<'a, M>> {
         let searching = !query.is_empty();
         let mut elements = Vec::new();
+        let mut add_only = Vec::new();
         // Every category, so a search can offer "+ Add to Authors" under a
         // group with no tags yet.
         for category in TagCategory::ALL {
@@ -183,7 +191,7 @@ impl<'a, M: Clone + 'a> Picker<'a, M> {
                 .iter()
                 .filter(|tag| (self.is_on)(tag, self.key(tag, category)))
                 .count();
-            let add_rows = if searching && self.with_add_to && listed.is_empty() {
+            let add_rows = if searching && listed.is_empty() && self.add_to.is_some() {
                 self.add_rows(category, query, tokens)
             } else {
                 Vec::new()
@@ -200,7 +208,7 @@ impl<'a, M: Clone + 'a> Picker<'a, M> {
                 .iter()
                 .map(|&tag| self.chip(tag, category, tokens))
                 .collect();
-            elements.push(super::tag_group(
+            let group = super::tag_group(
                 category.name(),
                 all.len(),
                 selected,
@@ -209,9 +217,52 @@ impl<'a, M: Clone + 'a> Picker<'a, M> {
                 chips,
                 add_rows,
                 tokens,
-            ));
+            );
+            if listed.is_empty() {
+                add_only.push(group);
+            } else {
+                elements.push(group);
+            }
         }
+        elements.extend(add_only);
+        elements.extend(self.add_elsewhere(query, tokens));
         elements
+    }
+
+    /// "#spanish · In Languages · + Add to another category", for a search
+    /// that is exactly an existing tag's name: it opens the tag's
+    /// Categories dialog, and what is added there is ticked on this entry.
+    /// Not for a season tag, which stands alone, nor for a tag already in
+    /// every category the dialog offers (Season aside, which it cannot
+    /// share).
+    fn add_elsewhere(&self, query: &str, tokens: &Tokens) -> Option<Element<'a, M>> {
+        let offered = self.add_to.as_ref()?;
+        let categories = (self.categories_of)(query);
+        let room = TagCategory::ALL
+            .into_iter()
+            .any(|c| offered(c) && c.can_join(&categories));
+        if !room {
+            return None;
+        }
+        let names: Vec<&str> = categories.iter().map(|c| c.name()).collect();
+        let words = column![
+            text(format!("#{query}")).size(14),
+            text(format!("In {}", names.join(", ")))
+                .size(12)
+                .color(tokens.sub),
+        ]
+        .spacing(2)
+        .width(Fill);
+        let add = super::add_chip(
+            "+ Add to another category",
+            tokens,
+            self.send(PickerMessage::AddElsewhere(query.to_owned())),
+        );
+        Some(
+            container(row![words, add].spacing(10).align_y(Center))
+                .padding(Padding::new(0.0).top(8).bottom(12).left(30).right(8))
+                .into(),
+        )
     }
 
     /// A tag's chip under `category`, with the right-click menu when the
@@ -244,18 +295,12 @@ impl<'a, M: Clone + 'a> Picker<'a, M> {
             .into()
     }
 
-    /// The right-click menu: "Categories…" for a people or genre tag,
-    /// "Move to another group…" for one in a one-category group, then
+    /// The right-click menu: "Categories…" with the tag's categories, then
     /// "Add to this entry" or "Remove from this entry".
     fn menu(&self, tag: &str, category: TagCategory, on: bool, tokens: &Tokens) -> Element<'a, M> {
         let categories = (self.categories_of)(tag);
-        let first = categories.first().copied().unwrap_or(TagCategory::Other);
-        let (label, hint) = if first.kind().is_some() {
-            let names: Vec<&str> = categories.iter().map(|c| c.name()).collect();
-            ("Categories…", names.join(", "))
-        } else {
-            ("Move to another group…", format!("Now in {}", first.name()))
-        };
+        let names: Vec<&str> = categories.iter().map(|c| c.name()).collect();
+        let (label, hint) = ("Categories…", names.join(", "));
         let toggle = if on {
             "Remove from this entry"
         } else {
@@ -320,16 +365,16 @@ impl<'a, M: Clone + 'a> Picker<'a, M> {
         )
     }
 
-    /// Search hits from the other categories of `category`'s kind, under
-    /// it: "#morgan-freeman · Not a director tag yet · + Add to Directors".
+    /// Search hits from the other categories of `category`'s kind (people
+    /// among Authors, Directors and Actors; genres among the three genre
+    /// groups), under it: "#morgan-freeman · Not a director tag yet · + Add
+    /// to Directors". No other pair of categories has such rows; any other
+    /// category is reached through "+ Add to another category".
     fn add_rows(&self, category: TagCategory, query: &str, tokens: &Tokens) -> Vec<Element<'a, M>> {
-        let Some(kind) = category.kind() else {
-            return Vec::new();
-        };
         let mut seen: Vec<String> = Vec::new();
         let mut rows = Vec::new();
-        for other in TagCategory::ALL {
-            if other == category || other.kind() != Some(kind) || !(self.visible)(other) {
+        for &other in category.kin() {
+            if other == category || !(self.visible)(other) {
                 continue;
             }
             for tag in self.all_in(other) {
@@ -343,9 +388,7 @@ impl<'a, M: Clone + 'a> Picker<'a, M> {
                 seen.push(tag.to_owned());
                 let words = column![
                     text(format!("#{tag}")).size(14),
-                    text(format!("Not {} tag yet", category.role_with_article()))
-                        .size(12)
-                        .color(tokens.sub),
+                    text(category.not_yet_label()).size(12).color(tokens.sub),
                 ]
                 .spacing(2)
                 .width(Fill);
