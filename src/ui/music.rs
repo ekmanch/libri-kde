@@ -1,7 +1,7 @@
 //! Music's own rows: artists (their photo, or a disc of their initials
 //! until it is fetched) and songs, in the text, list and grid views.
 
-use iced::widget::{button, column, container, image, row, text};
+use iced::widget::{button, column, container, image, responsive, row, text};
 use iced::{Center, Color, Element, Fill};
 
 use super::{FocusExt, Focusable, cover, figure, row_style};
@@ -74,6 +74,41 @@ pub fn artist_row<'a, Message: Clone + 'a>(
         .focusable(0.0, tokens)
 }
 
+/// A line of a list row: `words` on one line whatever their length, cut
+/// with an ellipsis at the room the row leaves them, and whole in a
+/// tooltip when they are cut. Every row of a list is as tall as the next
+/// (`ui::Rows`), so a long name cannot take a second line.
+fn cut_line<'a, Message: 'a>(
+    words: &str,
+    size: f32,
+    font: iced::Font,
+    color: Option<Color>,
+    tokens: &Tokens,
+) -> Element<'a, Message> {
+    let tokens = *tokens;
+    let words = words.to_owned();
+    responsive(move |room| {
+        let cut = super::one_line(&words, "", size, font, room.width, false);
+        let whole = cut == words;
+        let line = text(cut)
+            .size(size)
+            .font(font)
+            .color_maybe(color)
+            .wrapping(text::Wrapping::None);
+        if whole {
+            line.into()
+        } else {
+            super::tooltip(line, words.clone(), &tokens)
+        }
+    })
+    .width(Fill)
+    .height(size * LINE_HEIGHT)
+    .into()
+}
+
+/// iced's line height, of the text's size.
+const LINE_HEIGHT: f32 = 1.3;
+
 /// An artist in the list view: the disc, the name and what is saved.
 pub fn artist_list_row<'a, Message: Clone + 'a>(
     photo: Option<image::Handle>,
@@ -85,21 +120,12 @@ pub fn artist_list_row<'a, Message: Clone + 'a>(
 ) -> Element<'a, Message> {
     let content = row![
         artist_disc(photo, name, 44.0),
-        // One line each, cut off at the row's end: every row of the list
-        // is as tall as the next (`ui::Rows`).
         column![
-            text(name)
-                .size(15)
-                .font(font::SEMIBOLD)
-                .wrapping(text::Wrapping::None),
-            text(summary)
-                .size(13)
-                .color(tokens.sub)
-                .wrapping(text::Wrapping::None)
+            cut_line(name, 15.0, font::SEMIBOLD, None, tokens),
+            cut_line(&summary, 13.0, font::REGULAR, Some(tokens.sub), tokens),
         ]
         .spacing(3)
-        .width(Fill)
-        .clip(true),
+        .width(Fill),
     ]
     .spacing(16)
     .align_y(Center);
@@ -192,18 +218,17 @@ pub fn song_list_row<'a, Message: Clone + 'a>(
     let content = row![
         cover::plain_cover(look.image.clone(), look.cover, 44.0, 44.0, 6.0),
         column![
-            text(look.title)
-                .size(15)
-                .font(font::SEMIBOLD)
-                .wrapping(text::Wrapping::None),
-            text(look.subtitle)
-                .size(13)
-                .color(tokens.sub)
-                .wrapping(text::Wrapping::None)
+            cut_line(look.title, 15.0, font::SEMIBOLD, None, tokens),
+            cut_line(
+                &look.subtitle,
+                13.0,
+                font::REGULAR,
+                Some(tokens.sub),
+                tokens
+            ),
         ]
         .spacing(3)
-        .width(Fill)
-        .clip(true),
+        .width(Fill),
         container(figure(look.rating, 13.0, tokens.text)).width(56),
     ]
     .spacing(16)
@@ -284,5 +309,31 @@ mod tests {
         assert_eq!(initials("The Beatles"), "B");
         assert_eq!(initials("2Pac"), "2");
         assert_eq!(initials("Creedence Clearwater Revival"), "CR");
+    }
+
+    /// A name too long for its row is cut with an ellipsis, one line
+    /// still, and a name that fits is whole.
+    #[test]
+    fn a_long_name_in_a_list_row_is_cut_with_an_ellipsis() {
+        let tokens = crate::app::App::new(crate::screens::Screen::Library).tokens();
+        let long = "An artist whose name is far too long for a row this narrow to hold";
+        let rows: Element<'_, ()> = iced::widget::column![
+            artist_list_row(None, long, "2 albums".into(), false, &tokens, ()),
+            artist_list_row(None, "Adele", "1 album".into(), false, &tokens, ()),
+        ]
+        .into();
+        let mut ui = iced_test::Simulator::with_size(
+            crate::app::settings(),
+            iced::Size::new(300.0, 200.0),
+            rows,
+        );
+        // The row's padding, the disc and the gap leave the name this.
+        let room = 300.0 - 24.0 - 44.0 - 16.0;
+        let cut = crate::ui::one_line(long, "", 15.0, font::SEMIBOLD, room, false);
+        assert!(cut.ends_with('…') && cut.len() < long.len(), "{cut}");
+        let line = ui.find(cut.as_str()).expect("the name, cut").bounds();
+        assert!(line.height < 20.0 && line.width <= room, "{line:?}");
+        assert!(ui.find(long).is_err(), "not whole");
+        assert!(ui.find("Adele").is_ok());
     }
 }
