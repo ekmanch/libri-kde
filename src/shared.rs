@@ -3,7 +3,8 @@
 //! `settings_operations.dart`): the settings that are about the library
 //! rather than one device, so the phone and the desktop agree on them. The
 //! timeline default, the seasonal theme default and the default platform,
-//! the languages read, which of a movie's release dates is shown, what
+//! the languages read, whether music has the Composers tag group, which
+//! of a movie's release dates is shown, what
 //! Discover follows (the master switch, the unticked and ticked follows
 //! per kind and the Not interested keys), and Just released: the day
 //! Libri was last opened on either app (`last_opened`) and the titles
@@ -15,8 +16,8 @@
 //! A key this build does not know is kept and written back as read
 //! (decided 2026-12-05 with the phone, so either app can write a key
 //! before the other knows it): at the top level in its place after the
-//! known key it followed, inside `games`, `books`, `movies` and
-//! `upcoming` after the group's known keys, a kind of follow this build
+//! known key it followed, inside `games`, `books`, `music`, `movies`
+//! and `upcoming` after the group's known keys, a kind of follow this build
 //! does not know after the known kinds, and the fields of a
 //! `just_released` item after its own (a later part of a season is
 //! `{"id", "season", "part", "released", "shown"}`, in that order). Such a value is kept as parsed and
@@ -63,6 +64,8 @@ pub mod names {
     pub const PLATFORM: &str = "default_platform";
     pub const BOOKS: &str = "books";
     pub const LANGUAGES: &str = "languages";
+    pub const MUSIC: &str = "music";
+    pub const COMPOSERS: &str = "composers";
     pub const MOVIES: &str = "movies";
     pub const RELEASE_DATES: &str = "release_dates";
     pub const UPCOMING: &str = "upcoming";
@@ -80,12 +83,13 @@ pub mod names {
     pub const SHOWN: &str = "shown";
 
     /// The top-level keys, in the order they are written.
-    pub const TOP: [&str; 9] = [
+    pub const TOP: [&str; 10] = [
         VERSION,
         TIMELINE,
         SEASONAL,
         GAMES,
         BOOKS,
+        MUSIC,
         MOVIES,
         UPCOMING,
         LAST_OPENED,
@@ -399,6 +403,12 @@ pub struct Settings {
     /// The languages read, as ISO 639-1 codes; `None` until a device has
     /// written the list.
     pub languages: Option<Vec<String>>,
+    /// Settings › Music › Composers tag group (`music.composers`): music
+    /// has the Composers tag category although the library holds no
+    /// composer tag yet. Off until turned on; a library that holds
+    /// composer tags has the group whatever this says
+    /// ([`composers_active`]).
+    pub composers: bool,
     /// Which of a movie's dates is shown.
     pub release_dates: ReleaseDates,
     /// The master switch of Discover.
@@ -428,6 +438,7 @@ impl Default for Settings {
             seasonal: true,
             platform: Some(DEFAULT_PLATFORM.to_owned()),
             languages: None,
+            composers: false,
             release_dates: ReleaseDates::Both,
             enabled: true,
             unfollowed: BTreeMap::new(),
@@ -513,6 +524,7 @@ impl Settings {
             Edit::Timeline(on) => self.timeline = *on,
             Edit::Seasonal(on) => self.seasonal = *on,
             Edit::Platform(platform) => self.platform = platform.clone(),
+            Edit::Composers(on) => self.composers = *on,
             Edit::ReleaseDates(dates) => self.release_dates = *dates,
             Edit::Enabled(on) => self.enabled = *on,
             Edit::Follow {
@@ -587,6 +599,8 @@ pub enum Edit {
     Timeline(bool),
     Seasonal(bool),
     Platform(Option<String>),
+    /// Settings › Music › Composers tag group.
+    Composers(bool),
     /// Settings › Movies › Release dates.
     ReleaseDates(ReleaseDates),
     Enabled(bool),
@@ -645,6 +659,7 @@ impl Edit {
             Edit::Timeline(on) => json!({"set": "timeline", "value": on}),
             Edit::Seasonal(on) => json!({"set": "seasonal", "value": on}),
             Edit::Platform(platform) => json!({"set": "platform", "value": platform}),
+            Edit::Composers(on) => json!({"set": "composers", "value": on}),
             Edit::ReleaseDates(dates) => json!({"set": "release_dates", "value": dates.key()}),
             Edit::Enabled(on) => json!({"set": "enabled", "value": on}),
             Edit::Follow {
@@ -701,6 +716,7 @@ impl Edit {
             "timeline" => Edit::Timeline(on()?),
             "seasonal" => Edit::Seasonal(on()?),
             "platform" => Edit::Platform(json["value"].as_str().map(str::to_owned)),
+            "composers" => Edit::Composers(on()?),
             "release_dates" => Edit::ReleaseDates(ReleaseDates::from_key(json["value"].as_str()?)?),
             "enabled" => Edit::Enabled(on()?),
             "follow" => Edit::Follow {
@@ -885,9 +901,10 @@ fn texts<'a>(items: impl IntoIterator<Item = &'a String>) -> Json {
 
 /// The groups whose unknown keys are kept, with the keys this build
 /// knows in each.
-const GROUPS: [(&str, &[&str]); 4] = [
+const GROUPS: [(&str, &[&str]); 5] = [
     (names::GAMES, &[names::PLATFORM]),
     (names::BOOKS, &[names::LANGUAGES]),
+    (names::MUSIC, &[names::COMPOSERS]),
     (names::MOVIES, &[names::RELEASE_DATES]),
     (
         names::UPCOMING,
@@ -944,6 +961,10 @@ pub fn encode(settings: &Settings) -> String {
         let codes: BTreeSet<String> = languages.iter().map(|code| code.to_lowercase()).collect();
         books.push(field(names::LANGUAGES, texts(&codes)));
     }
+    let mut music = Vec::new();
+    if settings.composers != defaults.composers {
+        music.push(field(names::COMPOSERS, Json::Bool(settings.composers)));
+    }
     let mut movies = Vec::new();
     if settings.release_dates != defaults.release_dates {
         let dates = Json::Text(settings.release_dates.key().to_owned());
@@ -976,6 +997,7 @@ pub fn encode(settings: &Settings) -> String {
     for (name, fields) in [
         (names::GAMES, games),
         (names::BOOKS, books),
+        (names::MUSIC, music),
         (names::MOVIES, movies),
         (names::UPCOMING, upcoming),
     ] {
@@ -1123,6 +1145,9 @@ pub fn decode(text: &str) -> Result<Settings, String> {
             ),
             _ => None,
         },
+        composers: at(names::MUSIC, names::COMPOSERS)
+            .and_then(Json::as_bool)
+            .unwrap_or(defaults.composers),
         release_dates: at(names::MOVIES, names::RELEASE_DATES)
             .and_then(Json::as_str)
             .and_then(ReleaseDates::from_key)
@@ -1147,6 +1172,15 @@ pub fn decode(text: &str) -> Result<Settings, String> {
         extra,
         group_extra,
     })
+}
+
+/// Whether the Composers tag category is active: Settings › Music has it
+/// on, or the library holds a tag under it. Data is never hidden, so a
+/// library with composer tags has the group whatever the setting says;
+/// without either the category does not exist for the owner (no chip to
+/// file a tag under, and no group anywhere, there being no tag to list).
+pub fn composers_active(settings: &Settings, library: &crate::model::Library) -> bool {
+    settings.composers || library.composers() > 0
 }
 
 /// `settings.json` in the folder of the library file: "settings.json" for
@@ -1194,6 +1228,8 @@ pub fn summary(edit: &Edit, name: Option<&str>, before: &Settings) -> String {
         Edit::Seasonal(false) => "Turn off seasonal touches".into(),
         Edit::Platform(Some(platform)) => format!("Set the default platform to {platform}"),
         Edit::Platform(None) => "Set no default platform".into(),
+        Edit::Composers(true) => "Turn on the Composers tag group".into(),
+        Edit::Composers(false) => "Turn off the Composers tag group".into(),
         Edit::ReleaseDates(ReleaseDates::Cinema) => "Show movies by their cinema date".into(),
         Edit::ReleaseDates(ReleaseDates::Digital) => "Show movies by their digital date".into(),
         Edit::ReleaseDates(ReleaseDates::Both) => "Show movies by their first date".into(),
@@ -1976,6 +2012,109 @@ mod tests {
         assert_eq!(encode(&settings), SAMPLE);
     }
 
+    /// `music.composers`: written only while on, right after `books`,
+    /// and read back; off, or anything that is no boolean, is the default
+    /// and leaves the file without the key. A key this build does not
+    /// know inside `music` is kept after it.
+    #[test]
+    fn the_composers_switch_is_written_only_while_on_after_books() {
+        // Without the key: off, and the file is written as it was.
+        let without = decode(SAMPLE).unwrap();
+        assert!(!without.composers);
+        assert_eq!(encode(&without), SAMPLE);
+        assert!(!SAMPLE.contains("\"music\""));
+
+        // With it: on, to the same bytes, between books and movies.
+        let with = SAMPLE.replace(
+            "  \"movies\": {",
+            "  \"music\": {\n    \"composers\": true\n  },\n  \"movies\": {",
+        );
+        let settings = decode(&with).unwrap();
+        assert!(settings.composers);
+        assert_eq!(encode(&settings), with);
+        let mut on = without.clone();
+        on.apply(&Edit::Composers(true));
+        assert_eq!(on, settings);
+        assert_eq!(encode(&on), with);
+        // Off again: the key and its section are gone.
+        on.apply(&Edit::Composers(false));
+        assert_eq!(encode(&on), SAMPLE);
+
+        // Alone in a new file.
+        let mut fresh = Settings::default();
+        fresh.apply(&Edit::Composers(true));
+        assert_eq!(
+            encode(&fresh),
+            "{\n  \"version\": 1,\n  \"music\": {\n    \"composers\": true\n  }\n}\n"
+        );
+
+        // A written false, and a value that is no boolean, read as off and
+        // are not written back.
+        for value in ["false", "\"yes\"", "null", "1"] {
+            let file = format!("{{\"version\": 1, \"music\": {{\"composers\": {value}}}}}");
+            let read = decode(&file).unwrap();
+            assert!(!read.composers, "{value}");
+            assert_eq!(encode(&read), "{\n  \"version\": 1\n}\n", "{value}");
+        }
+
+        // A key of a newer build inside `music` stays, after the known one,
+        // also with the switch off.
+        let newer = "{\n  \"version\": 1,\n  \"music\": {\n    \"composers\": true,\n    \"conductors\": true\n  }\n}\n";
+        let mut read = decode(newer).unwrap();
+        assert_eq!(encode(&read), newer);
+        read.apply(&Edit::Composers(false));
+        assert_eq!(
+            encode(&read),
+            "{\n  \"version\": 1,\n  \"music\": {\n    \"conductors\": true\n  }\n}\n"
+        );
+
+        // Merged into GitHub's copy like any edit, the phone's change kept.
+        let theirs = "{\n  \"version\": 1,\n  \"timeline_default\": true\n}\n";
+        assert_eq!(
+            merged(Some(theirs), &[Edit::Composers(true)])
+                .unwrap()
+                .as_deref(),
+            Some(
+                "{\n  \"version\": 1,\n  \"timeline_default\": true,\n  \"music\": {\n    \"composers\": true\n  }\n}\n"
+            )
+        );
+        assert_eq!(
+            merged(Some(theirs), &[Edit::Composers(false)]).unwrap(),
+            None
+        );
+        assert_eq!(
+            summary(&Edit::Composers(true), None, &Settings::default()),
+            "Turn on the Composers tag group"
+        );
+        assert_eq!(
+            summary(&Edit::Composers(false), None, &Settings::default()),
+            "Turn off the Composers tag group"
+        );
+    }
+
+    /// The group is active with the setting on or with a composer tag in
+    /// the library, and only then.
+    #[test]
+    fn composers_is_active_with_the_setting_or_with_a_tag() {
+        use crate::model::{Library, TagCategory};
+        let off = Settings::default();
+        let on = Settings {
+            composers: true,
+            ..Settings::default()
+        };
+        let empty = Library::default();
+        let mut holding = Library::default();
+        holding
+            .tags
+            .insert(TagCategory::Composers, vec!["beethoven".into()]);
+        assert_eq!(holding.composers(), 1);
+        assert_eq!(empty.composers(), 0);
+        assert!(!composers_active(&off, &empty));
+        assert!(composers_active(&on, &empty));
+        assert!(composers_active(&off, &holding), "data is never hidden");
+        assert!(composers_active(&on, &holding));
+    }
+
     #[test]
     fn the_defaults_are_a_file_with_only_its_version() {
         assert_eq!(encode(&Settings::default()), "{\n  \"version\": 1\n}\n");
@@ -2069,6 +2208,8 @@ mod tests {
             Edit::Hide("shows/severance-2022#3".into()),
             Edit::Restore("tmdb:movie:1".into()),
             Edit::ReleaseDates(ReleaseDates::Cinema),
+            Edit::Composers(true),
+            Edit::Composers(false),
             Edit::Open {
                 today: day("2026-12-05"),
                 candidates: vec![

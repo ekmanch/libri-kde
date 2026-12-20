@@ -127,6 +127,12 @@ impl Library {
         counts
     }
 
+    /// How many tags are under Composers, the optional category: with
+    /// any, the group is there whatever Settings › Music says.
+    pub fn composers(&self) -> usize {
+        self.tags.get(&TagCategory::Composers).map_or(0, Vec::len)
+    }
+
     /// Drops tags no entry and no plan uses, and categories left empty, as
     /// the phone does after a change.
     pub fn remove_unused_tags(&mut self) {

@@ -32,6 +32,14 @@ pub enum TagCategory {
     /// The cast of movies and shows.
     #[serde(rename = "Actors")]
     Actors,
+    /// The composers of classical music (#beethoven, #saint-saëns). Music
+    /// only, and optional: a library without composer tags has the group
+    /// only once Settings › Music turns it on (`available`; owner's
+    /// decision of 2026-12-20). Not a creator group: no tag is made into
+    /// it from an entry's creator field, it is not followed, and no lookup
+    /// suggests into it.
+    #[serde(rename = "Composers")]
+    Composers,
     #[serde(rename = "Studios")]
     Studios,
     /// Where a movie or show first came out (#netflix, #hbo), whether the
@@ -45,7 +53,7 @@ pub enum TagCategory {
 }
 
 impl TagCategory {
-    pub const ALL: [TagCategory; 13] = [
+    pub const ALL: [TagCategory; 14] = [
         TagCategory::Genres,
         TagCategory::GameGenres,
         TagCategory::MusicGenres,
@@ -55,6 +63,7 @@ impl TagCategory {
         TagCategory::Authors,
         TagCategory::Directors,
         TagCategory::Actors,
+        TagCategory::Composers,
         TagCategory::Studios,
         TagCategory::Streaming,
         TagCategory::AnimationStyle,
@@ -72,6 +81,7 @@ impl TagCategory {
             TagCategory::Authors => "Authors",
             TagCategory::Directors => "Directors",
             TagCategory::Actors => "Actors",
+            TagCategory::Composers => "Composers",
             TagCategory::Studios => "Studios",
             TagCategory::Streaming => "Streaming",
             TagCategory::AnimationStyle => "Animation style",
@@ -93,6 +103,7 @@ impl TagCategory {
             TagCategory::Authors => "Author",
             TagCategory::Directors => "Director",
             TagCategory::Actors => "Actor",
+            TagCategory::Composers => "Composer",
             TagCategory::Studios => "Studio",
             TagCategory::Streaming => "Streaming",
             TagCategory::AnimationStyle => "Animation style",
@@ -147,8 +158,8 @@ impl TagCategory {
 
     /// Whether the tag picker lists this category for an entry of `media`
     /// before anything is typed: game genres only for games, music genres
-    /// only for music, actors and streaming only for movies and shows. A
-    /// search finds every tag.
+    /// only for music, actors and streaming only for movies and shows,
+    /// composers only for music. A search finds every tag.
     pub fn offered_for(self, media: MediaType) -> bool {
         match self {
             TagCategory::GameGenres => media == MediaType::Games,
@@ -159,11 +170,25 @@ impl TagCategory {
     }
 
     /// Whether an entry of `media` can have tags of this category at all:
-    /// Streaming is for movies and shows only, so the new-tag dialog and
-    /// the Filter popover leave it out for the other types. Every other
-    /// category is for every type.
+    /// Streaming is for movies and shows only and Composers for music
+    /// only, so the new-tag dialog and the Filter popover leave them out
+    /// for the other types. Every other category is for every type.
     pub fn used_for(self, media: MediaType) -> bool {
-        self != TagCategory::Streaming || matches!(media, MediaType::Movies | MediaType::Shows)
+        match self {
+            TagCategory::Streaming => matches!(media, MediaType::Movies | MediaType::Shows),
+            TagCategory::Composers => media == MediaType::Music,
+            _ => true,
+        }
+    }
+
+    /// Whether the dialogs that file a tag (New tag, Categories, the
+    /// picker's "+ Add to another category") offer this category for an
+    /// entry of `media`: one the type uses, and Composers only while the
+    /// group is active (`composers`: Settings › Music has it on, or the
+    /// library holds a composer tag). Every other category is always
+    /// there.
+    pub fn available(self, media: MediaType, composers: bool) -> bool {
+        self.used_for(media) && (self != TagCategory::Composers || composers)
     }
 
     /// Whether a tag of this category can also be in `other`: any two
@@ -207,7 +232,7 @@ impl TagCategory {
     }
 
     /// Whether `categories` is a set a tag can be in: Season alone, or one
-    /// or more of the other twelve.
+    /// or more of the other thirteen.
     pub fn valid_set(categories: &[TagCategory]) -> bool {
         !categories.is_empty()
             && (categories.len() == 1 || !categories.contains(&TagCategory::Season))
@@ -291,7 +316,7 @@ mod tests {
     #[test]
     fn all_is_in_declaration_order_and_names_match_the_json_keys() {
         assert!(TagCategory::ALL.is_sorted());
-        assert_eq!(TagCategory::ALL.len(), 13);
+        assert_eq!(TagCategory::ALL.len(), 14);
         for category in TagCategory::ALL {
             let json = serde_json::to_string(&category).unwrap();
             assert_eq!(json, format!("\"{}\"", category.name()));
@@ -302,7 +327,11 @@ mod tests {
     fn the_two_new_categories_sit_where_the_phone_puts_them() {
         let names: Vec<&str> = TagCategory::ALL.iter().map(|c| c.name()).collect();
         assert_eq!(names[4..7], ["Season", "Languages", "Authors"]);
-        assert_eq!(names[9..12], ["Studios", "Streaming", "Animation style"]);
+        assert_eq!(names[8..11], ["Actors", "Composers", "Studios"]);
+        assert_eq!(
+            names[10..14],
+            ["Studios", "Streaming", "Animation style", "Other"]
+        );
     }
 
     #[test]
@@ -383,6 +412,7 @@ mod tests {
                 "Author",
                 "Director",
                 "Actor",
+                "Composer",
                 "Studio",
                 "Streaming",
                 "Animation style",
@@ -413,6 +443,49 @@ mod tests {
         );
         assert_eq!(TagCategory::Actors.not_yet_label(), "Not an actor tag yet");
         assert_eq!(TagCategory::Other.not_yet_label(), "Not in Other yet");
+    }
+
+    /// Composers reads as any role, shares as any category but Season, is
+    /// no kin of the people groups, and is for music only, and offered
+    /// to file a tag under only while the group is active.
+    #[test]
+    fn composers_is_a_music_only_category_that_can_be_off() {
+        let composers = TagCategory::Composers;
+        assert_eq!(serde_json::to_string(&composers).unwrap(), "\"Composers\"");
+        assert_eq!(
+            tag_label("max-richter", &[composers]),
+            "#max-richter · Composer"
+        );
+        assert_eq!(composers.role_with_article(), "a composer");
+        assert_eq!(composers.not_yet_label(), "Not a composer tag yet");
+        assert!(composers.shares_with(TagCategory::Other));
+        assert!(composers.can_join(&[TagCategory::Authors, TagCategory::MusicGenres]));
+        assert!(!composers.shares_with(TagCategory::Season));
+        assert!(composers.kin().is_empty());
+        assert!(!TagCategory::Authors.kin().contains(&composers));
+        assert_eq!(
+            TagCategory::toggled(&[TagCategory::Other], composers),
+            [composers, TagCategory::Other]
+        );
+
+        for media in MediaType::ALL {
+            let music = media == MediaType::Music;
+            assert_eq!(composers.used_for(media), music, "{media:?}");
+            assert_eq!(composers.offered_for(media), music, "{media:?}");
+            assert_eq!(composers.available(media, true), music, "{media:?}");
+            assert!(!composers.available(media, false), "{media:?}");
+            // The other categories do not go by the switch.
+            for other in TagCategory::ALL {
+                if other != composers {
+                    assert_eq!(
+                        other.available(media, false),
+                        other.used_for(media),
+                        "{other:?}"
+                    );
+                }
+            }
+        }
+        assert_ne!(TagCategory::default_for(MediaType::Music), composers);
     }
 
     #[test]

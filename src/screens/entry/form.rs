@@ -136,7 +136,7 @@ fn tag_layers<'a>(
         base,
         form.new_tag
             .as_ref()
-            .map(|new_tag| new_tag_dialog(new_tag, form.media, tokens)),
+            .map(|new_tag| new_tag_dialog(new_tag, form.media, app.composers_active(), tokens)),
         msg(Message::CancelNewTag),
         tokens,
     );
@@ -2055,6 +2055,7 @@ fn tag_picker<'a>(
         .map(|(c, _)| *c)
         .collect();
     let media = form.media;
+    let composers = app.composers_active();
 
     let picker = Picker {
         state,
@@ -2062,15 +2063,17 @@ fn tag_picker<'a>(
         counts: library.tag_counts().into_iter().collect(),
         categories_of: Box::new(move |tag| form.categories_of(tag, library)),
         is_on: Box::new(move |tag, category| form.has_tag_as(tag, category, library)),
-        // Other types' genres, Actors and Streaming stay out of the way
-        // unless a group holds a tag on this entry, or you search.
+        // Other types' genres, Actors, Streaming and Composers stay out of
+        // the way unless a group holds a tag on this entry, or you search.
         visible: Box::new(move |category| {
             category.offered_for(media) || holds_a_tag.contains(&category)
         }),
         long_group: crate::screens::library::long_group(app),
         with_menu: true,
         // The categories the Categories dialog offers for this type.
-        add_to: Some(Box::new(move |category| category.used_for(media))),
+        add_to: Some(Box::new(move |category| {
+            category.available(media, composers)
+        })),
         with_create: true,
         height: 340.0,
         map: Rc::new(|message| msg(Message::Picker(message))),
@@ -2167,16 +2170,18 @@ fn create_box<'a>(
 
 /// Creating a tag: confirm it and pick its categories, one or several
 /// (Season alone). Streaming is left out for every type but movies and
-/// shows.
+/// shows, Composers for every type but music and while the group is not
+/// active (`composers`).
 fn new_tag_dialog<'a>(
     new_tag: &'a NewTag,
     media: MediaType,
+    composers: bool,
     tokens: &Tokens,
 ) -> Element<'a, AppMessage> {
     let categories = Row::with_children(
         TagCategory::ALL
             .into_iter()
-            .filter(|c| c.used_for(media))
+            .filter(|c| c.available(media, composers) || new_tag.categories.contains(c))
             .map(|category| {
                 ui::filter_chip(
                     category.name().to_owned(),
@@ -2254,8 +2259,9 @@ fn join_names(names: &[&str]) -> String {
 }
 
 /// A tag's categories (right-click › Categories…): every category the
-/// entry's type uses as a chip, with those the tag is in, at least one
-/// picked and Season alone, with where the tag is used.
+/// entry's type uses as a chip (Composers only while that group is
+/// active), with those the tag is in, at least one picked and Season
+/// alone, with where the tag is used.
 fn categories_dialog<'a>(
     app: &'a App,
     form: &'a Form,
@@ -2264,9 +2270,10 @@ fn categories_dialog<'a>(
 ) -> Element<'a, AppMessage> {
     let library = app.repo.library();
     let current = form.categories_of(&dialog.tag, library);
-    let offered = TagCategory::ALL
-        .into_iter()
-        .filter(|c| c.used_for(form.media) || current.contains(c) || dialog.draft.contains(c));
+    let composers = app.composers_active();
+    let offered = TagCategory::ALL.into_iter().filter(|c| {
+        c.available(form.media, composers) || current.contains(c) || dialog.draft.contains(c)
+    });
     let chips = Row::with_children(offered.map(|category| {
         ui::filter_chip(
             category.name().to_owned(),

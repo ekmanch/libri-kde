@@ -85,6 +85,34 @@ fn details_baby_tags(app: &mut App) {
     let _ = app.update(Message::Entry(entry::Message::EditTags(BABY.into())));
 }
 
+/// Three composers filed under Composers as Kind of Blue's only tags,
+/// so the optional group is there, and the one open in the album's picker.
+fn composers(app: &mut App) {
+    let album = app.repo.library().entry(KIND_OF_BLUE).unwrap().clone();
+    let mut tags = Vec::new();
+    for tag in ["beethoven", "mozart", "saint-saëns"] {
+        app.apply(libri::repo::Operation::CreateTag {
+            name: tag.to_owned(),
+            categories: vec![TagCategory::Composers],
+        });
+        tags.push(tag.to_owned());
+    }
+    app.apply(libri::repo::Operation::SetTags {
+        id: album.id.clone(),
+        tags,
+        tag_categories: None,
+    });
+}
+
+/// Edit Kind of Blue with the form's tag picker open.
+fn edit_album_tags(app: &mut App) {
+    let _ = app.update(Message::Library(library::Message::ShowType(Some(
+        MediaType::Music,
+    ))));
+    let _ = app.update(Message::Entry(entry::Message::Edit(KIND_OF_BLUE.into())));
+    let _ = app.update(Message::Entry(entry::Message::OpenPicker));
+}
+
 fn picker(app: &mut App, message: PickerMessage) {
     let _ = app.update(Message::Entry(entry::Message::Picker(message)));
 }
@@ -668,6 +696,18 @@ fn capture_every_screen() {
                 ));
             }),
         ),
+        // Music › Composers tag group (2026-12-20): turned on with no
+        // composer tag yet, and on and held while the library has some
+        // (off is the plain "settings" capture).
+        (
+            Screen::Settings,
+            ("settings-composers-on", |app| {
+                let _ = app.update(Message::Settings(
+                    libri::screens::settings::Message::Composers(true),
+                ));
+            }),
+        ),
+        (Screen::Settings, ("settings-composers-held", composers)),
         (
             Screen::Settings,
             ("following-authors", |app| {
@@ -1665,6 +1705,30 @@ fn capture_every_screen() {
                 let _ = app.update(Message::Entry(entry::Message::CreateTag));
                 let _ = app.update(Message::Entry(entry::Message::NewTagCategory(
                     TagCategory::MusicGenres,
+                )));
+            }),
+        ),
+        // The optional Composers group on an album: among the picker's
+        // groups while the library has composer tags, and a chip of the
+        // New tag dialog once the group is active.
+        (
+            Screen::Library,
+            ("edit-music-tag-picker-composers", |app| {
+                composers(app);
+                edit_album_tags(app);
+            }),
+        ),
+        (
+            Screen::Library,
+            ("edit-music-new-tag-composers", |app| {
+                let _ = app.update(Message::Settings(
+                    libri::screens::settings::Message::Composers(true),
+                ));
+                edit_album_tags(app);
+                picker(app, PickerMessage::Query("arvo pärt".into()));
+                let _ = app.update(Message::Entry(entry::Message::CreateTag));
+                let _ = app.update(Message::Entry(entry::Message::NewTagCategory(
+                    TagCategory::Composers,
                 )));
             }),
         ),

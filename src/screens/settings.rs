@@ -26,12 +26,13 @@ use crate::ui::{self, ButtonKind, FocusExt, Icon};
 
 /// The settings' scroll area, for the rail's jumps.
 pub const SCROLL_ID: &str = "settings-scroll";
-pub const SECTIONS: [&str; 8] = [
+pub const SECTIONS: [&str; 9] = [
     "Appearance",
     "Library source",
     "Plans",
     "Movies",
     "Games",
+    "Music",
     "Discover",
     "Keyboard and mouse",
     "About",
@@ -124,6 +125,9 @@ pub enum Message {
     Platform(Option<String>),
     /// Movies › Release dates: which of a movie's dates is shown.
     ReleaseDates(ReleaseDates),
+    /// Music › Composers tag group: whether music has the Composers tag
+    /// category before the library holds a composer tag.
+    Composers(bool),
     /// Discover's master switch, "Check for new releases".
     Discover(bool),
     /// Discover › Just released › Show on Home, on this computer.
@@ -229,6 +233,14 @@ pub fn update(app: &mut App, message: Message) -> Task<AppMessage> {
         // phone has them too.
         Message::Timeline(on) => change(app, Edit::Timeline(on)),
         Message::ReleaseDates(dates) => change(app, Edit::ReleaseDates(dates)),
+        // The group stays while the library holds composer tags, so the
+        // switch is not pressed then; a message that comes all the same
+        // changes nothing.
+        Message::Composers(on) => {
+            if app.repo.library().composers() == 0 {
+                change(app, Edit::Composers(on));
+            }
+        }
         // On this computer alone (`preferences.json`).
         Message::JustReleasedOnHome(on) => app.library.released.on_home = on,
         Message::Seasonal(on) => change(app, Edit::Seasonal(on)),
@@ -347,6 +359,7 @@ pub fn view(app: &App) -> Element<'_, AppMessage> {
             plans(app, &tokens),
             movies(app, &tokens),
             games(app, &tokens),
+            music(app, &tokens),
             discover(app, &tokens),
             keys(app, &tokens),
             about(app, &tokens),
@@ -1140,14 +1153,14 @@ fn plans<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, AppMessage> {
                 settings.timeline_help(),
                 settings.timeline,
                 tokens,
-                msg(Message::Timeline(!settings.timeline)),
+                Some(msg(Message::Timeline(!settings.timeline))),
             ),
             switch_row(
                 "Seasonal touches",
                 settings.seasonal_help(),
                 settings.seasonal,
                 tokens,
-                msg(Message::Seasonal(!settings.seasonal)),
+                Some(msg(Message::Seasonal(!settings.seasonal))),
             ),
         ],
         22.0,
@@ -1157,18 +1170,24 @@ fn plans<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, AppMessage> {
 }
 
 /// A setting with a switch and its help beside it; the whole control
-/// toggles it.
+/// toggles it. Without `on_toggle` the switch is held where it is (the
+/// Composers tag group while the library has composer tags): its track
+/// is dimmed and a press does nothing.
 fn switch_row<'a>(
     name: &'a str,
-    help: &'a str,
+    help: impl text::IntoFragment<'a>,
     on: bool,
     tokens: &Tokens,
-    on_toggle: AppMessage,
+    on_toggle: Option<AppMessage>,
 ) -> Element<'a, AppMessage> {
     let text_color = tokens.text;
+    let track = match on_toggle {
+        Some(_) => ui::switch::track(on, 38.0, tokens),
+        None => ui::switch::held_track(on, 38.0, tokens),
+    };
     let control = button(
         row![
-            ui::switch::track(on, 38.0, tokens),
+            track,
             text(help)
                 .size(13)
                 .line_height(1.45)
@@ -1180,7 +1199,7 @@ fn switch_row<'a>(
     )
     .width(Fill)
     .padding(0)
-    .on_press(on_toggle)
+    .on_press_maybe(on_toggle)
     .style(move |_, _| button::Style {
         text_color,
         ..button::Style::default()
@@ -1280,6 +1299,40 @@ fn just_released<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, AppMessage> {
     )
 }
 
+/// What Settings says under Composers tag group: what the group is, or,
+/// while the library has `count` composer tags, why the switch is held
+/// on.
+pub fn composers_help(count: usize) -> String {
+    match count {
+        0 => "A tag group for composers, on music. For libraries with classical music.".into(),
+        1 => "1 composer in your library. The group stays while it has tags.".into(),
+        _ => format!("{count} composers in your library. The group stays while it has tags."),
+    }
+}
+
+/// Music: the optional Composers tag group. Shared with the phone
+/// (`music.composers` in `settings.json`). While the library has
+/// composer tags the group is there whatever the setting says, so the
+/// switch shows on and is held.
+fn music<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, AppMessage> {
+    let count = app.repo.library().composers();
+    let on = app.composers_active();
+    let toggle = (count == 0).then(|| msg(Message::Composers(!on)));
+    section(
+        "Music",
+        vec![switch_row(
+            "Composers tag group",
+            composers_help(count),
+            on,
+            tokens,
+            toggle,
+        )],
+        22.0,
+        0.0,
+        44.0,
+    )
+}
+
 /// Games: the default platform as pills.
 fn games<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, AppMessage> {
     let current = app.settings.platform.as_deref();
@@ -1322,7 +1375,7 @@ fn discover<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, AppMessage> {
         help,
         on,
         tokens,
-        msg(Message::Discover(!on)),
+        Some(msg(Message::Discover(!on))),
     )];
     if on {
         let check = &app.discover;
@@ -2258,5 +2311,90 @@ mod tests {
         let _ = setup::update(&mut app, setup::Message::Back);
         assert_eq!(app.screen, Screen::Settings);
         assert!(app.source.is_some(), "still connected");
+    }
+
+    /// The library with `tags` filed under Composers on an album.
+    fn with_composers(app: &mut App, tags: &[&str]) {
+        use crate::model::{MediaType, TagCategory};
+        use crate::repo::Operation;
+        let album = app
+            .repo
+            .library()
+            .entries_of(MediaType::Music)
+            .next()
+            .unwrap()
+            .clone();
+        let mut all = album.tags.clone();
+        for tag in tags {
+            app.apply(Operation::CreateTag {
+                name: (*tag).to_owned(),
+                categories: vec![TagCategory::Composers],
+            });
+            all.push((*tag).to_owned());
+        }
+        app.apply(Operation::SetTags {
+            id: album.id.clone(),
+            tags: all,
+            tag_categories: album.tag_categories.clone(),
+        });
+    }
+
+    /// Music › Composers tag group: off by default, a switch that turns
+    /// the group on and off while the library has no composer tag, and on
+    /// and held, with the count, while it has.
+    #[test]
+    fn the_composers_switch_turns_the_group_on_and_is_held_while_it_has_tags() {
+        let mut app = App::new(Screen::Settings);
+        let shows = |app: &App, words: &str| iced_test::simulator(app.view()).find(words).is_ok();
+        assert!(SECTIONS.contains(&"Music"));
+        assert!(shows(&app, "Composers tag group"));
+        assert!(shows(
+            &app,
+            "A tag group for composers, on music. For libraries with classical music."
+        ));
+        assert!(!app.shared.settings.composers && !app.composers_active());
+
+        let _ = update(&mut app, Message::Composers(true));
+        assert!(app.shared.settings.composers && app.composers_active());
+        assert!(
+            crate::shared::encode(&app.shared.settings)
+                .contains("  \"music\": {\n    \"composers\": true\n  }")
+        );
+        assert!(shows(&app, &composers_help(0)), "the same help, on");
+        let _ = update(&mut app, Message::Composers(false));
+        assert!(!app.shared.settings.composers && !app.composers_active());
+        assert!(!crate::shared::encode(&app.shared.settings).contains("music"));
+
+        // With composer tags: on whatever the setting says, and held.
+        with_composers(&mut app, &["beethoven"]);
+        assert_eq!(app.repo.library().composers(), 1);
+        assert!(app.composers_active());
+        assert_eq!(
+            composers_help(1),
+            "1 composer in your library. The group stays while it has tags."
+        );
+        assert!(shows(&app, &composers_help(1)));
+        assert!(!shows(&app, &composers_help(0)));
+        with_composers(&mut app, &["mozart", "saint-saëns"]);
+        assert_eq!(
+            composers_help(3),
+            "3 composers in your library. The group stays while it has tags."
+        );
+        assert!(shows(&app, &composers_help(3)));
+        // A press that comes all the same changes nothing, either way.
+        let _ = update(&mut app, Message::Composers(false));
+        assert!(app.composers_active());
+        let _ = update(&mut app, Message::Composers(true));
+        assert!(!app.shared.settings.composers, "the file is left alone");
+        // The switch is no button then: a click on the row does nothing.
+        let mut ui = iced_test::simulator(app.view());
+        let _ = ui.click(composers_help(3).as_str());
+        let sent: Vec<AppMessage> = ui.into_messages().collect();
+        assert!(
+            !sent
+                .iter()
+                .any(|m| matches!(m, AppMessage::Settings(Message::Composers(_)))),
+            "{sent:?}"
+        );
     }
 }

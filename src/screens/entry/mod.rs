@@ -7012,4 +7012,118 @@ mod tests {
             .collect();
         assert_eq!(titles, ["Somewhere Else"]);
     }
+
+    const KIND_OF_BLUE: &str = "music/kind-of-blue-miles-davis";
+
+    /// The optional Composers group (2026-12-20): no chip to file a tag
+    /// under while the group is not active, one on music alone once
+    /// Settings turns it on, and the group stays with the setting off
+    /// while the library has a composer tag. A search finds a composer
+    /// from any type.
+    #[test]
+    fn the_composers_group_is_for_music_and_only_while_active() {
+        let mut app = app();
+        let shows = |app: &App, words: &str| {
+            let mut ui = iced_test::Simulator::with_size(
+                crate::app::settings(),
+                crate::app::WINDOW_SIZE,
+                app.view(),
+            );
+            ui.find(words).is_ok()
+        };
+        let picker = |app: &mut App, id: &str| {
+            send(app, Message::Edit(id.into()));
+            send(app, Message::OpenPicker);
+        };
+        let new_tag = |app: &mut App, id: &str, name: &str| {
+            picker(app, id);
+            send(app, Message::Picker(PickerMessage::Query(name.into())));
+            send(app, Message::CreateTag);
+            assert!(form(app).new_tag.is_some(), "{name}");
+        };
+        let categories = |app: &mut App, id: &str| {
+            let tag = app.repo.library().entry(id).unwrap().tags[0].clone();
+            picker(app, id);
+            send(app, Message::Picker(PickerMessage::Categories(tag)));
+        };
+        let has_room = |app: &App| {
+            let form = form(app);
+            TagCategory::Composers.available(form.media, app.composers_active())
+        };
+
+        // Not active: no chip, in neither dialog, on music either.
+        assert!(!app.composers_active());
+        new_tag(&mut app, KIND_OF_BLUE, "Beethoven");
+        assert!(shows(&app, "Create a new tag?"));
+        assert!(shows(&app, "Music genres"));
+        assert!(!shows(&app, "Composers"));
+        assert!(!has_room(&app));
+        categories(&mut app, KIND_OF_BLUE);
+        assert!(form(&app).categories.is_some());
+        assert!(shows(&app, "Music genres"));
+        assert!(!shows(&app, "Composers"));
+
+        // Turned on in Settings: a chip on music, none on a movie.
+        let on = crate::screens::settings::Message::Composers(true);
+        let _ = crate::screens::settings::update(&mut app, on);
+        assert!(app.composers_active());
+        categories(&mut app, KIND_OF_BLUE);
+        assert!(shows(&app, "Composers"));
+        categories(&mut app, BABY);
+        assert!(!shows(&app, "Composers"));
+        new_tag(&mut app, BABY, "Beethoven");
+        assert!(shows(&app, "Create a new tag?"));
+        assert!(!shows(&app, "Composers"));
+        assert!(!has_room(&app));
+        new_tag(&mut app, KIND_OF_BLUE, "Beethoven");
+        assert!(shows(&app, "Composers"));
+        assert_eq!(
+            form(&app).new_tag.as_ref().unwrap().categories,
+            [TagCategory::MusicGenres],
+            "a new tag still starts as a music genre"
+        );
+
+        // #beethoven as a composer, saved.
+        send(&mut app, Message::NewTagCategory(TagCategory::Composers));
+        send(&mut app, Message::NewTagCategory(TagCategory::MusicGenres));
+        send(&mut app, Message::ConfirmNewTag);
+        send(&mut app, Message::ClosePicker);
+        send(&mut app, Message::Save);
+        let library = app.repo.library();
+        assert_eq!(library.categories_of("beethoven"), [TagCategory::Composers]);
+        assert_eq!(library.composers(), 1);
+        assert_eq!(library.tag_usage("beethoven"), "Used on 1 entry.");
+
+        // The setting off again: the group stays, since it has a tag.
+        let off = crate::shared::Edit::Composers(false);
+        app.change_shared(off, String::new());
+        assert!(!app.shared.settings.composers);
+        assert!(app.composers_active(), "data is never hidden");
+        picker(&mut app, KIND_OF_BLUE);
+        assert!(shows(&app, "COMPOSERS"), "the group, open on its tag");
+        assert!(shows(&app, "#beethoven"));
+        send(
+            &mut app,
+            Message::Picker(PickerMessage::Drill(TagCategory::Composers)),
+        );
+        assert!(shows(&app, "Search composers or create a tag"));
+        new_tag(&mut app, KIND_OF_BLUE, "Mozart");
+        assert!(shows(&app, "Composers"), "still offered for a new tag");
+
+        // A movie's picker leaves the group out until a search names its
+        // tag, and offers the category for nothing.
+        picker(&mut app, BABY);
+        assert!(!shows(&app, "COMPOSERS"));
+        assert!(!shows(&app, "#beethoven"));
+        send(
+            &mut app,
+            Message::Picker(PickerMessage::Query("beet".into())),
+        );
+        assert!(shows(&app, "COMPOSERS"));
+        assert!(shows(&app, "#beethoven"));
+        assert!(!has_room(&app));
+        new_tag(&mut app, BABY, "Mozart");
+        assert!(shows(&app, "Create a new tag?"));
+        assert!(!shows(&app, "Composers"));
+    }
 }

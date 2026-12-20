@@ -190,6 +190,30 @@ impl<'a> Ctx<'a> {
         self.entry(entry::Message::Picker(message));
     }
 
+    /// Files three composers under Composers on `album`, in the copy in
+    /// memory, so the optional group is there whatever the library holds.
+    fn composers(&mut self, album: &Picked) {
+        let Some(entry) = self.app.repo.library().entry(&album.id).cloned() else {
+            return;
+        };
+        let mut tags = entry.tags.clone();
+        for tag in ["beethoven", "mozart", "saint-saëns"] {
+            if self.app.repo.library().all_tags().any(|t| t == tag) {
+                continue;
+            }
+            self.app.apply(Operation::CreateTag {
+                name: tag.to_owned(),
+                categories: vec![TagCategory::Composers],
+            });
+            tags.push(tag.to_owned());
+        }
+        self.app.apply(Operation::SetTags {
+            id: entry.id.clone(),
+            tags,
+            tag_categories: entry.tag_categories.clone(),
+        });
+    }
+
     /// The first title Discover lists, if it lists any.
     fn found(&mut self) -> Option<String> {
         let (visible, _) = self
@@ -1673,6 +1697,37 @@ fn add_and_edit(steps: &mut Steps, picks: &Picks) {
                 c.entry(entry::Message::CategoryDraft(TagCategory::MusicGenres));
             });
     }
+    // The optional Composers group (2026-12-20), on music alone: offered
+    // for a new tag once Settings › Music turns it on, and a group of the
+    // picker while the library has composer tags.
+    steps
+        .with(
+            "edit",
+            "edit-music-new-tag-composers",
+            "Edit: a new tag on an album with the Composers group turned on",
+            &picks.album,
+            |c, album| {
+                c.app.shared.settings.composers = true;
+                c.edit(album);
+                c.entry(entry::Message::OpenPicker);
+            },
+        )
+        .then(|c| {
+            c.picker(PickerMessage::Query("arvo pärt".into()));
+            c.entry(entry::Message::CreateTag);
+            c.entry(entry::Message::NewTagCategory(TagCategory::Composers));
+        });
+    steps.with(
+        "edit",
+        "edit-music-tag-picker-composers",
+        "Edit: an album's tag picker with composers in the Composers group",
+        &picks.album,
+        |c, album| {
+            c.composers(album);
+            c.edit(album);
+            c.entry(entry::Message::OpenPicker);
+        },
+    );
     steps
         .with(
             "edit",
@@ -2578,6 +2633,35 @@ fn settings_page(steps: &mut Steps) {
         }
     };
     let open = |c: &mut Ctx<'_>| c.show(Screen::Settings);
+    // Music › Composers tag group: turned on with no composer tag yet,
+    // and held on while the library has some (the section's own step
+    // shows it as the library has it).
+    let music = settings::SECTIONS
+        .iter()
+        .position(|section| *section == "Music")
+        .unwrap_or(0);
+    steps
+        .add(
+            "settings",
+            "music-composers-on",
+            "Settings, Music with the Composers tag group turned on",
+            open,
+        )
+        .then(at(music, |c| c.app.shared.settings.composers = true));
+    steps
+        .add(
+            "settings",
+            "music-composers-held",
+            "Settings, Music with composers in the library: the switch on and held",
+            open,
+        )
+        .then(at(music, |c| {
+            let library = c.app.repo.library();
+            let album = library.entries_of(MediaType::Music).next().map(Picked::of);
+            if let Some(album) = album {
+                c.composers(&album);
+            }
+        }));
     steps
         .add(
             "settings",

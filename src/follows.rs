@@ -731,4 +731,35 @@ mod tests {
         show.status = EntryStatus::Dnf;
         assert!(!is_asked(&show, true));
     }
+
+    /// Composers is no creator group: a composer tag is followed as
+    /// nothing, on by default or ticked.
+    #[test]
+    fn a_composer_tag_is_not_followed() {
+        assert!(
+            FollowKind::ALL
+                .into_iter()
+                .all(|kind| kind.category() != Some(TagCategory::Composers))
+        );
+        let mut library = library();
+        library
+            .tags
+            .insert(TagCategory::Composers, vec!["max-richter".into()]);
+        let album = library
+            .entries
+            .iter_mut()
+            .find(|entry| entry.media == MediaType::Music)
+            .unwrap();
+        album.tags.push("max-richter".into());
+        let before = derive(&Settings::default(), &BTreeMap::new());
+        let after = Follows::derive(&library, &Settings::default(), &BTreeMap::new(), true);
+        assert_eq!(after.total(), before.total());
+        for kind in Kind::ALL {
+            assert!(after.find(kind, "max-richter").is_none(), "{kind:?}");
+            if let Some(creator) = kind.creator() {
+                let creators = creators(&library, creator, true);
+                assert!(creators.iter().all(|c| c.id != "max-richter"), "{kind:?}");
+            }
+        }
+    }
 }

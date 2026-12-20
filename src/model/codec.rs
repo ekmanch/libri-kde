@@ -122,6 +122,76 @@ mod tests {
         assert_eq!(encode(&again), encoded);
     }
 
+    /// The optional Composers category: read, kept and written between
+    /// Actors and Studios, with the entries' picks that name it, to the
+    /// same bytes; a library without it is written without it.
+    #[test]
+    fn composers_round_trips_between_actors_and_studios() {
+        let text = "{\n  \"version\": 2,\n  \"tags\": {\n    \"Music genres\": [\n      \"classical\"\n    ],\n    \"Actors\": [\n      \"john-williams\"\n    ],\n    \"Composers\": [\n      \"beethoven\",\n      \"saint-saëns\",\n      \"john-williams\"\n    ],\n    \"Studios\": [\n      \"deutsche-grammophon\"\n    ],\n    \"Other\": [\n      \"saint-saëns\"\n    ]\n  },\n  \"entries\": [],\n  \"plans\": []\n}\n";
+        let library = decode(text).unwrap();
+        assert_eq!(
+            library.tags[&TagCategory::Composers],
+            ["beethoven", "saint-saëns", "john-williams"]
+        );
+        assert_eq!(library.composers(), 3);
+        assert_eq!(
+            library.categories_of("saint-saëns"),
+            [TagCategory::Composers, TagCategory::Other]
+        );
+        assert_eq!(encode(&library), text);
+
+        // On an entry whose picks name the category.
+        let mut library = decode(fixtures::LIBRARY_JSON).unwrap();
+        assert_eq!(library.composers(), 0);
+        assert!(!fixtures::LIBRARY_JSON.contains("Composers"));
+        for category in [TagCategory::Composers, TagCategory::Other] {
+            library
+                .tags
+                .entry(category)
+                .or_default()
+                .push("saint-saëns".into());
+        }
+        let album = library
+            .entries
+            .iter_mut()
+            .find(|entry| entry.media == crate::model::MediaType::Music)
+            .expect("the fixture has music");
+        album.tags.push("saint-saëns".into());
+        album.set_tag_pick("saint-saëns", vec![TagCategory::Composers]);
+        let encoded = encode(&library);
+        assert_eq!(
+            encoded.matches("\"Composers\"").count(),
+            2,
+            "the map and the pick"
+        );
+        let actors = encoded.find("    \"Actors\": [").unwrap();
+        let composers = encoded.find("    \"Composers\": [").unwrap();
+        let studios = encoded.find("    \"Studios\": [").unwrap();
+        assert!(actors < composers && composers < studios);
+        let again = decode(&encoded).unwrap();
+        assert_eq!(again, library);
+        assert_eq!(encode(&again), encoded);
+        let read = again
+            .entries
+            .iter()
+            .find(|entry| entry.tags.iter().any(|t| t == "saint-saëns"))
+            .unwrap();
+        assert!(read.has_tag_as("saint-saëns", TagCategory::Composers));
+        assert!(!read.has_tag_as("saint-saëns", TagCategory::Other));
+
+        // Emptied, the category leaves the file, which is what it was.
+        let mut without = again;
+        let album = without
+            .entries
+            .iter_mut()
+            .find(|entry| entry.tags.iter().any(|t| t == "saint-saëns"))
+            .unwrap();
+        album.tags.retain(|t| t != "saint-saëns");
+        album.set_tag_pick("saint-saëns", Vec::new());
+        without.remove_unused_tags();
+        assert_eq!(encode(&without), fixtures::LIBRARY_JSON);
+    }
+
     #[test]
     fn the_empty_library_is_canonical() {
         assert_eq!(encode(&Library::default()), EMPTY);

@@ -43,11 +43,27 @@ pub fn setting_switch<'a, Message: Clone + 'a>(
 /// for a row that lays its own label out. On, the track is the accent
 /// and the knob `accent/on`, on every theme.
 pub fn track<'a, Message: 'a>(on: bool, width: f32, tokens: &Tokens) -> Element<'a, Message> {
+    drawn(on, width, 1.0, tokens)
+}
+
+/// The switch of a setting that cannot be changed now: the same track
+/// at half strength.
+pub fn held_track<'a, Message: 'a>(on: bool, width: f32, tokens: &Tokens) -> Element<'a, Message> {
+    drawn(on, width, 0.5, tokens)
+}
+
+fn drawn<'a, Message: 'a>(
+    on: bool,
+    width: f32,
+    strength: f32,
+    tokens: &Tokens,
+) -> Element<'a, Message> {
     let (track, knob) = if on {
         (tokens.accent, tokens.on_accent)
     } else {
         (tokens.line, tokens.sub)
     };
+    let (track, knob) = (track.scale_alpha(strength), knob.scale_alpha(strength));
     let height = width * 0.6;
     let knob = container(space())
         .width(height - 4.0)

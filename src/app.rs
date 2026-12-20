@@ -1193,6 +1193,12 @@ impl App {
     // `settings.json` beside the library (`shared`): what the phone and
     // the desktop agree on, and what Discover follows.
 
+    /// Whether music has the Composers tag group: Settings › Music has it
+    /// on, or the library holds a composer tag.
+    pub fn composers_active(&self) -> bool {
+        shared::composers_active(&self.shared.settings, self.repo.library())
+    }
+
     /// What Discover follows, made again from the library, the settings
     /// and the check's record of who is no longer active.
     pub fn refresh_follows(&mut self) {
