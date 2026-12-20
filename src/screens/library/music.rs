@@ -103,8 +103,9 @@ fn tab_list<'a>(
                 alphabet: sort == Sort::TitleAz,
                 cell: cell(ARTIST_HEIGHT),
                 window,
+                rows: None,
             }
-            .view(app, view, tokens, <[_]>::len, |artists| {
+            .view(app, view, tokens, <[_]>::len, |artists, _| {
                 artist_block(app, artists.to_vec(), view, tokens)
             })
         }
@@ -123,8 +124,9 @@ fn tab_list<'a>(
                 alphabet: by_letter(sort),
                 cell: super::entries::card_cell(MediaType::Music),
                 window,
+                rows: None,
             }
-            .view(app, view, tokens, <[_]>::len, |albums| {
+            .view(app, view, tokens, <[_]>::len, |albums, _| {
                 super::entries::block_entries(app, albums, view, tokens)
             })
         }
@@ -152,8 +154,9 @@ fn tab_list<'a>(
                 alphabet: by_letter(sort),
                 cell: cell(CELL_WIDTH + SONG_CAPTION),
                 window,
+                rows: None,
             }
-            .view(app, view, tokens, <[_]>::len, |songs| {
+            .view(app, view, tokens, <[_]>::len, |songs, _| {
                 song_block(app, songs, view, false, tokens)
             })
         }

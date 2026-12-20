@@ -3615,8 +3615,8 @@ impl App {
                         return Task::none();
                     }
                     self.library.update(message);
-                    return match self.library.selected.as_deref() {
-                        Some(id) => library::reveal(&self.library, id),
+                    return match self.library.selected.clone() {
+                        Some(id) => library::reveal(self, &id),
                         None => Task::none(),
                     };
                 }
@@ -3676,8 +3676,8 @@ impl App {
                 self.library.selected = next_in(&order, self.library.selected.as_deref(), step);
                 // The arrow keys keep the selection in view; a click never
                 // moves the list.
-                if let Some(id) = self.library.selected.as_deref() {
-                    return library::reveal(&self.library, id);
+                if let Some(id) = self.library.selected.clone() {
+                    return library::reveal(self, &id);
                 }
             }
             Screen::Plans => plans::step_selection(self, step),

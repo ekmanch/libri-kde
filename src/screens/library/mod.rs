@@ -1112,10 +1112,10 @@ impl State {
                 None => {}
             },
             Message::UnpinAll => self.pins.clear(),
-            Message::Add
-            | Message::ScrollList(_)
-            | Message::PickSeriesCover(_)
-            | Message::RailReleased => {}
+            Message::Add | Message::PickSeriesCover(_) | Message::RailReleased => {}
+            // Where the type rail sends the list, so its rows are built
+            // there before the list reports back.
+            Message::ScrollList(offset) => self.scroll.offset = self.resting(offset),
             Message::JumpToSection {
                 label,
                 offset,
@@ -2093,9 +2093,26 @@ pub fn restore_scroll<T: Send + 'static>(state: &State) -> iced::Task<T> {
 /// have moved. Scrolls only when
 /// it is partly out of view, just enough to show it clear of the pinned
 /// header.
-pub fn reveal<T: Send + 'static>(state: &State, id: &str) -> iced::Task<T> {
+///
+/// The list and text views build only the rows near the view, so there
+/// the row is found by the rows' heights (`entries::row_span`), and the
+/// state is told where the list goes, for its rows to be built there
+/// before the list reports back.
+pub fn reveal<T: Send + 'static>(app: &mut App, id: &str) -> iced::Task<T> {
+    let state = &app.library;
     if state.is_overview() || state.page.is_some() {
         return iced::Task::none();
+    }
+    if let Some(((top, bottom), (offset, viewport))) = entries::row_span(app, id) {
+        let Some(y) = reveal::offset_to_show(top, bottom, offset, viewport) else {
+            return iced::Task::none();
+        };
+        app.library.scroll.offset = y;
+        let offset = iced::widget::scrollable::AbsoluteOffset {
+            x: None,
+            y: Some(y),
+        };
+        return iced::widget::operation::scroll_to(LIST_ID, offset);
     }
     iced::advanced::widget::operate(reveal::Reveal::new(LIST_ID, &entries::row_id(id)))
 }

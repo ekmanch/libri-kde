@@ -668,7 +668,7 @@ fn run_on_entry(app: &mut App, id: String, action: Action) -> Task<AppMessage> {
                 steps.push(app.act(msg(Message::MusicTab(MusicTab::Albums))));
             }
             steps.push(select(app, &album));
-            Task::batch(steps).chain(super::reveal(&app.library, &album))
+            Task::batch(steps).chain(super::reveal(app, &album))
         }
         Action::Copy => iced::clipboard::write(entry.title.clone()),
         Action::Delete => app.act(message(entry::Message::Delete(id))),
