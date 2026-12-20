@@ -2002,6 +2002,20 @@ impl Listings {
     }
 }
 
+/// `State::shown_in_tab` for the app's library, from the lists kept: a
+/// tab beside the picked one is listed as if it were picked, which is
+/// the same list (a test checks it), made once and not at every frame of
+/// a slide between the tabs.
+pub fn shown_in_tab<'a>(app: &'a App, listing: &Listing<'a>, tab: MusicTab) -> Vec<&'a Entry> {
+    let state = &app.library;
+    if tab == state.music_tab {
+        return listing.shown.clone();
+    }
+    let mut beside = state.clone();
+    beside.music_tab = tab;
+    listed(app, &beside).shown
+}
+
 /// `state.listing` for the app's library, from the lists made before
 /// when the library, the day and what `state` asks for are the same
 /// (`Listings`). `state` is the library's own, or a copy on another of
@@ -3072,6 +3086,46 @@ mod tests {
             assert!(listing.shown.is_empty(), "{tab:?}");
             let songs = beside.shown_in_tab(&listing, MusicTab::Songs);
             assert_eq!(beside.songs(&songs, &app.artwork).len(), 1);
+        }
+    }
+
+    /// A tab beside the picked one lists what it would list picked, in
+    /// its own sort, whether it is made for the view or taken from the
+    /// lists kept (`shown_in_tab`).
+    #[test]
+    fn a_tab_beside_lists_from_the_lists_kept_what_it_would_make() {
+        let mut app = App::new(crate::screens::Screen::Library);
+        app.library
+            .update(Message::ShowType(Some(MediaType::Music)));
+        // Each tab in a sort of its own.
+        for (tab, sort) in [
+            (MusicTab::Artists, Sort::MostAlbums),
+            (MusicTab::Albums, Sort::YearNewest),
+            (MusicTab::Songs, Sort::TitleAz),
+        ] {
+            app.library.update(Message::MusicTab(tab));
+            app.library.update(Message::Sort(sort));
+        }
+        let ids =
+            |entries: &[&Entry]| -> Vec<String> { entries.iter().map(|e| e.id.clone()).collect() };
+        for query in ["", "the", "dam that river"] {
+            app.library.update(Message::Search(query.into()));
+            for picked in MusicTab::ALL {
+                app.library.update(Message::MusicTab(picked));
+                let listing = listed(&app, &app.library);
+                for tab in MusicTab::ALL {
+                    let made = app.library.shown_in_tab(&listing, tab);
+                    let kept = shown_in_tab(&app, &listing, tab);
+                    assert_eq!(
+                        ids(&kept),
+                        ids(&made),
+                        "{tab:?} beside {picked:?}, {query:?}"
+                    );
+                    // And again, from the lists kept by now.
+                    let again = shown_in_tab(&app, &listing, tab);
+                    assert_eq!(ids(&again), ids(&made));
+                }
+            }
         }
     }
 

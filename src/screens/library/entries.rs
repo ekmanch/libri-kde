@@ -148,12 +148,19 @@ pub(super) struct Span {
 impl Span {
     /// The span of a list whose content is `content` px tall, scrolled as
     /// the library's state says, or to `still` (a list that slides past
-    /// beside the one on show, where it was left).
-    fn shown(app: &App, content: f32, still: Option<f32>) -> Span {
+    /// beside the one on show, where it was left). While Music's tabs
+    /// slide it is the view and a row either side (`pitch` px), no more:
+    /// two lists are built for every frame then, and neither scrolls.
+    fn shown(app: &App, content: f32, still: Option<f32>, pitch: f32) -> Span {
         let (offset, viewport) = scrolled(app, content, still);
+        let beside = if app.library.tab_slide.is_some() {
+            pitch
+        } else {
+            viewport
+        };
         Span {
-            from: offset - viewport,
-            to: offset + 2.0 * viewport,
+            from: offset - beside,
+            to: offset + viewport + beside,
         }
     }
 
@@ -452,7 +459,7 @@ impl<T: Clone> Sectioned<T> {
             // The rows to build, by where the list is scrolled.
             let lines = shape.lines(list_width(app) - SIDE - room);
             let content = TOP + lines.height(items.len()) + SIDE;
-            let span = Span::shown(app, content, still).seen_from(TOP);
+            let span = Span::shown(app, content, still, lines.pitch).seen_from(TOP);
             let list = windowed(&items, (shape, lines), span, held, &block);
             return (vec![list], on_rail, room);
         }
@@ -460,7 +467,7 @@ impl<T: Clone> Sectioned<T> {
         let rows = sections.iter().map(|s| lines.height(s.items.len()));
         let headers = sections.len() as f32 * SECTION_HEADER;
         let content = TOP + headers + rows.sum::<f32>() + SIDE;
-        let span = Span::shown(app, content, still);
+        let span = Span::shown(app, content, still, lines.pitch);
         let mut top = TOP;
         let mut before = 0;
         let children = sections
@@ -514,7 +521,7 @@ fn grouped<'a>(
     let heights = groups
         .iter()
         .map(|(media, rows)| header_of(media) + shape_of(rows).1.height(rows.len()));
-    let span = Span::shown(app, TOP + heights.sum::<f32>() + SIDE, None);
+    let span = Span::shown(app, TOP + heights.sum::<f32>() + SIDE, None, 0.0);
     let mut top = TOP;
     let children: Vec<Element<'a, AppMessage>> = groups
         .iter()

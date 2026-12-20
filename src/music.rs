@@ -115,6 +115,26 @@ pub fn library_covers<'a>(entries: &'a [Entry], name: &str) -> Vec<&'a Entry> {
         .iter()
         .filter(|e| e.media == MediaType::Music && artist_of(e).eq_ignore_ascii_case(name))
         .collect();
+    cover_order(by)
+}
+
+/// `library_covers` for every artist of the library at once, by the
+/// artist's name in lower case: a list of artists asks for each of its
+/// rows, and going through the library once serves them all.
+pub fn covers_by_artist(entries: &[Entry]) -> std::collections::HashMap<String, Vec<&Entry>> {
+    let mut by: std::collections::HashMap<String, Vec<&Entry>> = std::collections::HashMap::new();
+    for entry in entries.iter().filter(|e| e.media == MediaType::Music) {
+        by.entry(artist_of(entry).to_ascii_lowercase())
+            .or_default()
+            .push(entry);
+    }
+    by.into_iter()
+        .map(|(name, by)| (name, cover_order(by)))
+        .collect()
+}
+
+/// An artist's entries, in the library's order, best cover first.
+fn cover_order(by: Vec<&Entry>) -> Vec<&Entry> {
     let saved: Vec<crate::covers::artists::Saved> = by
         .iter()
         .map(|entry| crate::covers::artists::Saved {
