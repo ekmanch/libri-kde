@@ -141,8 +141,8 @@ impl Shape {
 /// what the library does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Span {
-    from: f32,
-    to: f32,
+    pub from: f32,
+    pub to: f32,
 }
 
 impl Span {
@@ -151,9 +151,10 @@ impl Span {
     /// beside the one on show, where it was left). While Music's tabs
     /// slide it is the view and a row either side (`pitch` px), no more:
     /// two lists are built for every frame then, and neither scrolls.
-    fn shown(app: &App, content: f32, still: Option<f32>, pitch: f32) -> Span {
+    /// The same while Coming soon's slices slide.
+    pub(super) fn shown(app: &App, content: f32, still: Option<f32>, pitch: f32) -> Span {
         let (offset, viewport) = scrolled(app, content, still);
-        let beside = if app.library.tab_slide.is_some() {
+        let beside = if app.library.tab_slide.is_some() || app.library.slide.is_some() {
             pitch
         } else {
             viewport
@@ -165,7 +166,7 @@ impl Span {
     }
 
     /// The span as seen from `top`.
-    fn seen_from(self, top: f32) -> Span {
+    pub(super) fn seen_from(self, top: f32) -> Span {
         Span {
             from: self.from - top,
             to: self.to - top,
@@ -179,7 +180,7 @@ impl Span {
 /// end without a word, so the same is done here. Before a list has said
 /// how tall its view is, the last one's does, and the window's before
 /// any.
-fn scrolled(app: &App, content: f32, still: Option<f32>) -> (f32, f32) {
+pub(super) fn scrolled(app: &App, content: f32, still: Option<f32>) -> (f32, f32) {
     let state = &app.library;
     let viewport = match state.scroll.viewport.max(state.viewport) {
         viewport if viewport > 0.0 => viewport,
@@ -210,7 +211,7 @@ pub(super) struct Built {
 /// The row that has the keyboard focus (`held`) is built wherever the
 /// list is scrolled, with the one before it and the one after: it keeps
 /// the focus out of view, and the next Tab goes on from it.
-fn windowed<'a, T: Clone>(
+pub(super) fn windowed<'a, T: Clone>(
     items: &[T],
     (shape, lines): (Shape, rail::GridRows),
     span: Span,
@@ -249,7 +250,7 @@ fn windowed<'a, T: Clone>(
 
 /// How wide the list's scroll area is: as measured, or before any list
 /// was, the content pane's width.
-fn list_width(app: &App) -> f32 {
+pub(super) fn list_width(app: &App) -> f32 {
     match app.library.list_width {
         width if width > 0.0 => width,
         _ => crate::screens::shell::content_width(app, 0.0),
@@ -603,12 +604,12 @@ fn type_groups<'a>(
 /// top and its bottom from the top of the scroll area's content, then
 /// how far the list is scrolled and how tall its view is. `None` for an
 /// entry the list has no row for, and where every row is built and found
-/// in the window (`reveal::Reveal`): Coming soon, an artist's page.
+/// in the window (`reveal::Reveal`): an artist's page.
 pub(super) fn row_span(app: &App, id: &str) -> Option<((f32, f32), (f32, f32))> {
     let state = &app.library;
     let view = state.view_mode();
     if state.soon {
-        return None;
+        return super::soon::row_span(app, id);
     }
     let listing = super::listed(app, state);
     if let Some(media) = state.single() {

@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use iced::mouse::ScrollDelta;
-use iced::widget::{Column, Row, Stack, button, column, container, grid, row, space, stack, text};
+use iced::widget::{Column, Row, Stack, button, column, container, row, space, stack, text};
 use iced::{Background, Border, Center, Color, Element, Fill, FillPortion, Padding, Vector};
 
 use super::{Message, State, View, entries, menu, panel, rail};
@@ -920,15 +920,24 @@ fn list<'a>(
         return empty(app, lists, slice, &types, tokens);
     }
     let view = state.view_mode();
-    let names: Vec<String> = groups.iter().map(|g| g.rail(app.today)).collect();
-    let on_rail = (groups.len() >= 2).then(|| rail::Sections::new(names, false).wide());
+    let on_rail = on_rail(app, &groups);
     let room = on_rail.as_ref().map_or(rail::LEFT, rail::Sections::room);
+    let hidden = lists.typed_hidden(&types);
+    let more = slice != Slice::Library && !hidden.is_empty() && !shown.show_hidden;
+    // The rows to build, by where the list is scrolled: the still copy
+    // where it was left.
+    let left_at = still.then(|| state.slice_scroll.get(&slice).copied().unwrap_or(0.0));
+    let places = Places::of(app, &groups, view, room, more);
+    let span = entries::Span::shown(app, places.content, left_at, places.pitch);
     let mut children: Vec<Element<'a, AppMessage>> = if view == View::Grid {
-        vec![tiles(app, &groups, slice, tokens)]
+        let span = span.seen_from(places.tops[0]);
+        vec![tiles(app, &groups, slice, (places.lines, span), tokens)]
     } else {
         groups
             .iter()
-            .map(|group| {
+            .zip(&places.tops)
+            .map(|(group, &top)| {
+                let span = span.seen_from(top);
                 column![
                     entries::bar_header(
                         &group.name(app.today),
@@ -937,14 +946,13 @@ fn list<'a>(
                         group.rows.len(),
                         tokens
                     ),
-                    block(app, group, slice, view == View::List, tokens)
+                    block(app, group, slice, view == View::List, span, tokens)
                 ]
                 .into()
             })
             .collect()
     };
-    let hidden = lists.typed_hidden(&types);
-    if slice != Slice::Library && !hidden.is_empty() && !shown.show_hidden {
+    if more {
         let t = *tokens;
         children.push(
             container(
@@ -970,10 +978,9 @@ fn list<'a>(
             .into(),
         );
     }
-    if still {
+    if let Some(scroll) = left_at {
         // At the offset it was left at, laid out as the scroll area lays
         // out the live list, so it starts to slide from where it was.
-        let scroll = state.slice_scroll.get(&slice).copied().unwrap_or(0.0);
         let column = container(Column::with_children(children))
             .padding(Padding::new(rail::LEFT).top(4).right(room))
             .width(Fill);
@@ -1008,58 +1015,217 @@ fn list<'a>(
     entries::scrolling(children, pinned, on_rail, room)
 }
 
-/// A group's rows in the text view, or with `covers` the cover view.
+/// The section rail of `groups`, which two groups or more have.
+fn on_rail(app: &App, groups: &[Group<'_>]) -> Option<rail::Sections> {
+    let names: Vec<String> = groups.iter().map(|g| g.rail(app.today)).collect();
+    (groups.len() >= 2).then(|| rail::Sections::new(names, false).wide())
+}
+
+/// A month's header (`entries::bar_header`): 18 px over its 24 px line
+/// and 12 under.
+const HEADER: f32 = 54.0;
+/// A text row with the rule under it.
+const TEXT_ROW: f32 = 43.0;
+/// A cover row's cover, and what the row has over and under it.
+const ROW_COVER: f32 = 44.0;
+const ROW_PAD: f32 = 8.0;
+/// Between two cover rows, and over a group's first.
+const COVER_ROW_GAP: f32 = 2.0;
+const COVER_ROWS_TOP: f32 = 4.0;
+/// Under a group's last row.
+const ROWS_BOTTOM: f32 = 16.0;
+/// The grid's padding over and under its tiles.
+const TILES_TOP: f32 = 8.0;
+const TILES_BOTTOM: f32 = 24.0;
+/// "Hidden · N ›" with the room over it.
+const MORE: f32 = 40.0;
+
+/// How tall a row is in the text view, or with `covers` the cover view,
+/// where an album's row is as tall as its square cover makes it.
+fn row_height(row: &SoonRow<'_>, covers: bool) -> f32 {
+    if covers {
+        ui::cover::height_for(ROW_COVER, ui::cover::is_square(row.media())) + 2.0 * ROW_PAD
+    } else {
+        TEXT_ROW
+    }
+}
+
+/// The top of each of a group's `rows` from the top of its block, and
+/// how tall the block is.
+fn row_tops(rows: &[SoonRow<'_>], covers: bool) -> (Vec<f32>, f32) {
+    let gap = if covers { COVER_ROW_GAP } else { 0.0 };
+    let mut y = if covers { COVER_ROWS_TOP } else { 0.0 };
+    let tops = rows
+        .iter()
+        .map(|row| {
+            let top = y;
+            y += row_height(row, covers) + gap;
+            top
+        })
+        .collect();
+    let rows_end = if rows.is_empty() { y } else { y - gap };
+    (tops, rows_end + ROWS_BOTTOM)
+}
+
+/// Where the page's rows are without laying them out, so that only the
+/// ones near the view are built (`entries::Span`) and an entry's row is
+/// found whether it is built or not (`row_span`).
+struct Places {
+    /// Where each group's rows start, from the top of the scroll area's
+    /// content; in the grid, where its one block of tiles does.
+    tops: Vec<f32>,
+    /// How tall the scroll area's content is.
+    content: f32,
+    /// From one row to the next (the taller rows, where they differ).
+    pitch: f32,
+    /// The grid's rows.
+    lines: rail::GridRows,
+}
+
+impl Places {
+    /// Of `groups` in `view`, the list leaving `room` at its right, with
+    /// "Hidden · N ›" under them (`more`) or not.
+    fn of(app: &App, groups: &[Group<'_>], view: View, room: f32, more: bool) -> Places {
+        let lines = grid_rows(entries::list_width(app), room);
+        let mut top = entries::TOP;
+        let mut tops = Vec::new();
+        if view == View::Grid {
+            let tiles = groups.iter().map(|group| group.rows.len()).sum();
+            tops.push(top + TILES_TOP);
+            top += TILES_TOP + lines.height(tiles) + TILES_BOTTOM;
+        } else {
+            for group in groups {
+                top += HEADER;
+                tops.push(top);
+                top += row_tops(&group.rows, view == View::List).1;
+            }
+        }
+        if more {
+            top += MORE;
+        }
+        Places {
+            tops,
+            content: top + rail::LEFT,
+            pitch: match view {
+                View::Grid => lines.pitch,
+                View::List => ROW_COVER * 1.5 + 2.0 * ROW_PAD + COVER_ROW_GAP,
+                View::Text => TEXT_ROW,
+            },
+            lines,
+        }
+    }
+}
+
+/// Where the row or tile of entry `id` is on the page, built or not
+/// (`entries::row_span`): its first, for a title with several.
+pub(super) fn row_span(app: &App, id: &str) -> Option<((f32, f32), (f32, f32))> {
+    let state = &app.library;
+    let lists = Lists::of(app);
+    let groups = page_groups(state, &lists);
+    let view = state.view_mode();
+    let room = on_rail(app, &groups)
+        .as_ref()
+        .map_or(rail::LEFT, rail::Sections::room);
+    let hidden = lists.typed_hidden(&state.soon_types());
+    let more = state.slice != Slice::Library && !hidden.is_empty() && !state.show_hidden;
+    let places = Places::of(app, &groups, view, room, more);
+    let is = |row: &SoonRow<'_>| matches!(row, SoonRow::Library(row) if row.entry.id == id);
+    let found = if view == View::Grid {
+        let index = groups.iter().flat_map(|group| &group.rows).position(is)?;
+        let top = places.tops[0] + places.lines.top(index);
+        (top, top + places.lines.cell)
+    } else {
+        let covers = view == View::List;
+        groups.iter().zip(&places.tops).find_map(|(group, &top)| {
+            let index = group.rows.iter().position(is)?;
+            let from = top + row_tops(&group.rows, covers).0[index];
+            Some((from, from + row_height(&group.rows[index], covers)))
+        })?
+    };
+    Some((found, entries::scrolled(app, places.content, None)))
+}
+
+/// Which of `rows` has the keyboard focus, if one has: it is built
+/// wherever the list is scrolled, with the one before it and the one
+/// after, so it keeps the focus out of view and the next Tab goes on
+/// from it.
+fn held_among<'r, 'a: 'r>(
+    state: &State,
+    mut rows: impl Iterator<Item = &'r SoonRow<'a>>,
+) -> Option<usize> {
+    let key = state.focused_row.as_deref()?;
+    rows.position(|row| row.key() == key)
+}
+
+/// A group's rows in the text view, or with `covers` the cover view: the
+/// ones that touch `span` (from the top of the block), where they would
+/// be among all of them (`ui::Rows`).
 fn block<'a>(
     app: &'a App,
     group: &Group<'a>,
     slice: Slice,
     covers: bool,
+    span: entries::Span,
     tokens: &Tokens,
 ) -> Element<'a, AppMessage> {
-    let rows = group.rows.iter().map(|row| {
-        let look = Look::of(app, row, slice, group.hidden, tokens);
-        let id = row_key(&row.key());
-        let element = if covers {
-            cover_row(app, row, look, tokens)
-        } else {
-            text_row(row, look, tokens)
-        };
-        menu::area(row.menu_target(), container(element).id(id))
-    });
-    if covers {
-        Column::with_children(rows)
-            .spacing(2)
-            .padding(Padding::new(0.0).top(4).bottom(16))
-            .into()
-    } else {
-        Column::with_children(rows)
-            .padding(Padding::new(0.0).bottom(16))
-            .into()
-    }
+    let (tops, height) = row_tops(&group.rows, covers);
+    let held = held_among(&app.library, group.rows.iter());
+    let rows = group
+        .rows
+        .iter()
+        .zip(tops)
+        .enumerate()
+        .filter(|(index, (row, top))| {
+            let near = top + row_height(row, covers) >= span.from && *top <= span.to;
+            near || held.is_some_and(|held| index.abs_diff(held) <= 1)
+        })
+        .map(|(_, (row, top))| {
+            let look = Look::of(app, row, slice, group.hidden, tokens);
+            let id = row_key(&row.key());
+            let element = if covers {
+                cover_row(app, row, look, tokens)
+            } else {
+                text_row(row, look, tokens)
+            };
+            let found = entries::watched(app, row.key(), menu::area(row.menu_target(), element));
+            let key = entries::row_key(&id);
+            (key, top, container(found).id(id).into())
+        });
+    ui::Rows::uneven(height, rows).into()
 }
 
-/// Every group's rows as one continuous grid, in date order.
+/// Every group's rows as one continuous grid, in date order: the tiles
+/// of the rows of `lines` that touch `span` (from the grid's top).
 fn tiles<'a>(
     app: &'a App,
     groups: &[Group<'a>],
     slice: Slice,
+    (lines, span): (rail::GridRows, entries::Span),
     tokens: &Tokens,
 ) -> Element<'a, AppMessage> {
-    let cards = groups.iter().flat_map(|group| {
-        group.rows.iter().map(move |row| {
-            let look = Look::of(app, row, slice, group.hidden, tokens);
-            let card = container(tile(app, row, look, tokens)).id(row_key(&row.key()));
-            menu::area(row.menu_target(), card)
-        })
+    let rows: Vec<(&SoonRow<'a>, bool)> = groups
+        .iter()
+        .flat_map(|group| group.rows.iter().map(move |row| (row, group.hidden)))
+        .collect();
+    let held = held_among(&app.library, rows.iter().map(|(row, _)| *row));
+    let shape = entries::Shape::Cells(entries::Cell {
+        max_width: TILE_WIDTH,
+        spacing: TILE_SPACING,
+        ratio: TILE_WIDTH / TILE_HEIGHT,
     });
-    container(
-        grid(cards)
-            .fluid(TILE_WIDTH)
-            .spacing(TILE_SPACING)
-            .height(grid::aspect_ratio(TILE_WIDTH, TILE_HEIGHT)),
-    )
-    .padding(Padding::new(0.0).top(8).bottom(24))
-    .into()
+    let grid = entries::windowed(&rows, (shape, lines), span, held, |rows, built| {
+        let cards = rows.iter().map(|&(row, hidden)| {
+            let look = Look::of(app, row, slice, hidden, tokens);
+            let id = row_key(&row.key());
+            let card = tile(app, row, look, tokens);
+            let found = entries::watched(app, row.key(), menu::area(row.menu_target(), card));
+            (entries::row_key(&id), container(found).id(id).into())
+        });
+        entries::in_rows(cards.collect(), built, shape)
+    });
+    container(grid)
+        .padding(Padding::new(0.0).top(TILES_TOP).bottom(TILES_BOTTOM))
+        .into()
 }
 
 /// The rows of the grid in a list `list_width` wide with `room` kept for
@@ -2646,6 +2812,201 @@ mod tests {
         library.entries.push(entry);
         app.repo.replace(library);
         assert!(!listed(&app), "in the library now");
+    }
+
+    /// Where the page's arithmetic puts every row of the slice on show:
+    /// its key, its top from the top of the scroll area's content and
+    /// its height.
+    fn placed(app: &App) -> Vec<(String, f32, f32)> {
+        let state = &app.library;
+        let lists = Lists::of(app);
+        let groups = page_groups(state, &lists);
+        let view = state.view_mode();
+        let room = on_rail(app, &groups)
+            .as_ref()
+            .map_or(rail::LEFT, rail::Sections::room);
+        let places = Places::of(app, &groups, view, room, false);
+        let mut rows = Vec::new();
+        if view == View::Grid {
+            for (index, row) in groups.iter().flat_map(|group| &group.rows).enumerate() {
+                let top = places.tops[0] + places.lines.top(index);
+                rows.push((row.key(), top, places.lines.cell));
+            }
+        } else {
+            let covers = view == View::List;
+            for (group, top) in groups.iter().zip(&places.tops) {
+                for (row, at) in group.rows.iter().zip(row_tops(&group.rows, covers).0) {
+                    rows.push((row.key(), top + at, row_height(row, covers)));
+                }
+            }
+        }
+        rows
+    }
+
+    /// The rows of `placed` that are built, checked to be laid out where
+    /// and as tall as the arithmetic says: the rows are placed by it, so
+    /// a row of another height would overlap the next or leave a gap.
+    fn built(app: &App, what: &str) -> Vec<String> {
+        let mut ui = iced_test::Simulator::with_size(
+            crate::app::settings(),
+            crate::app::WINDOW_SIZE,
+            app.view(),
+        );
+        let mut origin = None;
+        let mut keys = Vec::new();
+        for (key, top, height) in placed(app) {
+            let Ok(found) = ui.find(iced::advanced::widget::Id::from(row_key(&key))) else {
+                continue;
+            };
+            let bounds = found.bounds();
+            let origin = *origin.get_or_insert(bounds.y - top);
+            assert!(
+                (bounds.y - origin - top).abs() < 0.01,
+                "{what}: {key} is at {}, not {top}",
+                bounds.y - origin
+            );
+            assert!(
+                (bounds.height - height).abs() < 0.01,
+                "{what}: {key} is {} tall, not {height}",
+                bounds.height
+            );
+            keys.push(key);
+        }
+        keys
+    }
+
+    #[test]
+    fn the_rows_stand_where_the_page_places_them_without_laying_them_out() {
+        for view in [View::Text, View::List, View::Grid] {
+            let mut app = on_page();
+            let _ = app.update(lib(Message::SoonSlice(Slice::All)));
+            let _ = app.update(lib(Message::SetView(view)));
+            measured(&mut app);
+            let rows = placed(&app);
+            let squares = rows.iter().filter(|row| row.2 == 60.0).count();
+            if view == View::List {
+                assert!(squares > 0 && squares < rows.len(), "albums among posters");
+            }
+            // A view tall enough for the page to be built whole, at the
+            // top and scrolled.
+            app.library.viewport = 4000.0;
+            for offset in [0.0, 300.0] {
+                app.library.scroll.offset = offset;
+                let keys = built(&app, &format!("{view:?} at {offset}"));
+                assert_eq!(keys.len(), rows.len(), "{view:?}: every row built");
+            }
+            // An entry's row is found by the same arithmetic.
+            let lists = Lists::of(&app);
+            let pool = lists.pool(Slice::All);
+            let entry = pool.iter().find_map(|row| match row {
+                SoonRow::Library(row) => Some(row.entry.id.clone()),
+                SoonRow::Found(_) => None,
+            });
+            let id = entry.expect("a library row");
+            let ((top, bottom), _) = row_span(&app, &id).expect("its row");
+            let (_, at, height) = rows
+                .iter()
+                .find(|(key, ..)| {
+                    pool.iter().any(|row| {
+                        row.key() == *key
+                            && matches!(row, SoonRow::Library(row) if row.entry.id == id)
+                    })
+                })
+                .expect("placed");
+            assert_eq!((top, bottom - top), (*at, *height), "{view:?}");
+        }
+    }
+
+    #[test]
+    fn the_page_builds_only_the_rows_near_its_view() {
+        for view in [View::Text, View::List, View::Grid] {
+            let mut app = on_page();
+            let _ = app.update(lib(Message::SoonSlice(Slice::All)));
+            let _ = app.update(lib(Message::SetView(view)));
+            measured(&mut app);
+            // A view of 100 px, scrolled a little way down.
+            let (offset, viewport) = (260.0, 100.0);
+            app.library.viewport = viewport;
+            app.library.scroll = crate::screens::library::Scroll {
+                offset,
+                viewport,
+                content: 4000.0,
+            };
+            let rows = placed(&app);
+            let keys = built(&app, &format!("{view:?}"));
+            assert!(keys.len() < rows.len(), "{view:?}: {} built", keys.len());
+            for (key, top, height) in &rows {
+                let seen = top + height > offset && *top < offset + viewport;
+                let near = top + height >= offset - viewport && *top <= offset + 2.0 * viewport;
+                if seen {
+                    assert!(keys.contains(key), "{view:?}: {key} is in view");
+                }
+                if !near && view != View::Grid {
+                    assert!(!keys.contains(key), "{view:?}: {key} is far from the view");
+                }
+            }
+            // The row with the keyboard focus stays built far from the
+            // view, with the ones beside it.
+            let last = rows.last().expect("a row").0.clone();
+            assert!(!keys.contains(&last), "{view:?}: the last row is not built");
+            let _ = app.update(lib(Message::RowFocus(last.clone(), true)));
+            let keys = built(&app, &format!("{view:?}, the last row focused"));
+            assert!(keys.contains(&last) && keys.contains(&rows[rows.len() - 2].0));
+        }
+    }
+
+    #[test]
+    fn the_arrow_keys_bring_a_row_not_built_into_view() {
+        let mut app = on_page();
+        let _ = app.update(lib(Message::SetView(View::List)));
+        measured(&mut app);
+        let (viewport, content) = (160.0, 4000.0);
+        app.library.viewport = viewport;
+        app.library.scroll = crate::screens::library::Scroll {
+            offset: 0.0,
+            viewport,
+            content,
+        };
+        let order = entry_order(&app.library, app.repo.library(), app.today);
+        let last = order.last().expect("an entry").clone();
+        let ((top, bottom), _) = row_span(&app, &last).expect("its row");
+        assert!(top > 2.0 * viewport, "far down: {top}");
+        let key = placed(&app).last().expect("a row").0.clone();
+        assert!(!built(&app, "at the top").contains(&key));
+        let _ = crate::screens::library::reveal::<AppMessage>(&mut app, &last);
+        let offset = app.library.scroll.offset;
+        assert!(
+            top >= offset && bottom <= offset + viewport,
+            "{top} in view from {offset}"
+        );
+        assert!(built(&app, "revealed").contains(&key), "and built there");
+    }
+
+    #[test]
+    fn the_slices_sliding_build_a_row_either_side_of_each_view() {
+        let mut app = on_page();
+        app.speed = crate::animation::Speed::NORMAL;
+        let _ = app.update(lib(Message::SoonSlice(Slice::All)));
+        let _ = app.update(lib(Message::SetView(View::Text)));
+        measured(&mut app);
+        let (offset, viewport) = (0.0, 100.0);
+        app.library.viewport = viewport;
+        app.library.scroll = crate::screens::library::Scroll {
+            offset,
+            viewport,
+            content: 4000.0,
+        };
+        let at_rest = built(&app, "at rest").len();
+        let _ = app.update(lib(Message::SoonStep(1)));
+        assert!(app.library.slide.is_some(), "sliding");
+        // The list on show is Library now, at its top.
+        let rows = placed(&app);
+        let keys = built(&app, "sliding");
+        let seen = |(_, top, height): &&(String, f32, f32)| {
+            top + height >= -TEXT_ROW && *top <= viewport + TEXT_ROW
+        };
+        assert_eq!(keys.len(), rows.iter().filter(seen).count());
+        assert!(keys.len() < at_rest, "{} of {at_rest}", keys.len());
     }
 
     #[test]

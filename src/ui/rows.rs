@@ -18,7 +18,7 @@ use iced::advanced::{Clipboard, Shell, overlay, renderer};
 use iced::{Element, Event, Length, Point, Rectangle, Size, Vector, mouse};
 
 /// How the rows stand: under one another, or as the cells of a grid.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum Place {
     Rows {
         height: f32,
@@ -28,6 +28,12 @@ enum Place {
         max_width: f32,
         spacing: f32,
         ratio: f32,
+    },
+    /// Rows of several heights: each child's top, and how tall all the
+    /// rows are together.
+    Uneven {
+        tops: Vec<f32>,
+        height: f32,
     },
 }
 
@@ -90,6 +96,34 @@ impl<'a, Message, Theme, Renderer> Rows<'a, Message, Theme, Renderer> {
                 ratio,
             },
             first,
+            apart: None,
+            keys,
+            children,
+        }
+    }
+}
+
+impl<'a, Message, Theme, Renderer> Rows<'a, Message, Theme, Renderer> {
+    /// Rows that are not all of one height, `height` px tall together,
+    /// of which `rows` are built: each with its key and its top among
+    /// them all (Coming soon's cover rows, an album's shorter than a
+    /// poster's).
+    pub fn uneven(
+        height: f32,
+        rows: impl IntoIterator<Item = (u64, f32, Element<'a, Message, Theme, Renderer>)>,
+    ) -> Self {
+        let mut keys = Vec::new();
+        let mut tops = Vec::new();
+        let mut children = Vec::new();
+        for (key, top, row) in rows {
+            keys.push(key);
+            tops.push(top);
+            children.push(row);
+        }
+        Rows {
+            count: children.len(),
+            place: Place::Uneven { tops, height },
+            first: 0,
             apart: None,
             keys,
             children,
@@ -178,8 +212,24 @@ where
         let rows: Vec<usize> = (0..self.children.len())
             .map(|child| self.row_of(child))
             .collect();
-        let (max_width, spacing, ratio) = match self.place {
-            Place::Rows { height, gap } => {
+        let (max_width, spacing, ratio) = match &self.place {
+            Place::Uneven { tops, height } => {
+                let child_limits = layout::Limits::new(Size::ZERO, Size::new(width, f32::INFINITY));
+                let nodes = self
+                    .children
+                    .iter_mut()
+                    .zip(&mut tree.children)
+                    .zip(tops)
+                    .map(|((child, child_tree), top)| {
+                        child
+                            .as_widget_mut()
+                            .layout(child_tree, renderer, &child_limits)
+                            .move_to(Point::new(0.0, *top))
+                    })
+                    .collect();
+                return layout::Node::with_children(Size::new(width, *height), nodes);
+            }
+            &Place::Rows { height, gap } => {
                 let pitch = height + gap;
                 let child_limits = layout::Limits::new(Size::ZERO, Size::new(width, f32::INFINITY));
                 let nodes = self
@@ -197,7 +247,7 @@ where
                 let height = (self.count as f32 * pitch - gap).max(0.0);
                 return layout::Node::with_children(Size::new(width, height), nodes);
             }
-            Place::Cells {
+            &Place::Cells {
                 max_width,
                 spacing,
                 ratio,
@@ -436,6 +486,25 @@ mod tests {
             let grids = whole.find(name.as_str()).expect("in the grid").bounds();
             assert_eq!(built, grids, "{name}");
         }
+    }
+
+    #[test]
+    fn uneven_rows_stand_at_their_tops_in_the_height_of_them_all() {
+        let row = |index: usize, top: f32, height: f32| -> (u64, f32, Row) {
+            let label = text(format!("row {index}")).size(12);
+            (index as u64, top, button(label).height(height).into())
+        };
+        let size = Size::new(300.0, 2000.0);
+        let under: Row = text("under").into();
+        let rows: Row = Rows::uneven(500.0, [row(3, 120.0, 60.0), row(4, 182.0, 82.0)]).into();
+        let all: Row = iced::widget::column![rows, under].into();
+        let mut ui = iced_test::Simulator::with_size(crate::app::settings(), size, all);
+        let third = ui.find("row 3").expect("built").bounds();
+        let fourth = ui.find("row 4").expect("built").bounds();
+        assert_eq!(fourth.y - third.y, 62.0);
+        let under = ui.find("under").expect("under the rows").bounds();
+        // A label is 5 px into its button.
+        assert_eq!(under.y - third.y + 5.0, 380.0, "as tall as all of them");
     }
 
     #[test]
