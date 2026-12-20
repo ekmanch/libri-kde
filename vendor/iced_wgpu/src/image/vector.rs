@@ -51,10 +51,36 @@ impl Cache {
             return self.svgs.get(&handle.id()).unwrap();
         }
 
-        // TODO: Reuse `cosmic-text` font database
+        // Libri: the database holds the bundled Figtree alone, the faces
+        // the app loaded from its own bytes (they are in the text
+        // renderer's database already, shared here, not copied), and
+        // never the system's fonts: reading those took 16 ms at the
+        // first icon, for icons that hold no text. An SVG's text is
+        // drawn in Figtree or not at all.
         if self.fontdb.is_none() {
             let mut fontdb = usvg::fontdb::Database::new();
-            fontdb.load_system_fonts();
+            let mut loaded: Vec<Arc<dyn AsRef<[u8]> + Sync + Send>> = Vec::new();
+
+            if let Ok(mut system) = crate::graphics::text::font_system().write() {
+                for face in system.raw().db().faces() {
+                    let usvg::fontdb::Source::Binary(data) = &face.source else {
+                        continue;
+                    };
+                    let figtree = face
+                        .families
+                        .iter()
+                        .any(|(family, _)| family.starts_with("Figtree"));
+
+                    if figtree && !loaded.iter().any(|seen| Arc::ptr_eq(seen, data)) {
+                        loaded.push(data.clone());
+                    }
+                }
+            }
+
+
+            for data in loaded {
+                let _ = fontdb.load_font_source(usvg::fontdb::Source::Binary(data));
+            }
 
             self.fontdb = Some(Arc::new(fontdb));
         }

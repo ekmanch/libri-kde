@@ -12,7 +12,7 @@ Desktop front end (KDE Plasma on CachyOS) for my personal media library: movies,
 ## Stack
 
 - System Rust 1.100 from the repos (cargo, rustfmt, clippy). No rustup.
-- iced 0.14 with `svg`, `image` and `tokio`; serde and serde_json for the data; `iced_test` for headless screen tests. `vendor/iced_wgpu` is iced_wgpu 0.14.0 with two changes (the surface format keeps 8 bits of alpha; one relayout per run of loaded images, not one per image), patched in through `Cargo.toml`.
+- iced 0.14 with `svg`, `image` and `tokio`; serde and serde_json for the data; `iced_test` for headless screen tests. `vendor/iced_wgpu` is iced_wgpu 0.14.0 with three changes (the surface format keeps 8 bits of alpha; one relayout per run of loaded images, not one per image; the SVG renderer's font database is the bundled Figtree alone, never the system's fonts, so an SVG's text is converted to paths), patched in through `Cargo.toml`.
 - System packages (and anything else installed on the machine) go through Shelly.
 
 ## Module layout
@@ -77,6 +77,7 @@ LIBRI_SHOT_TOUR=1 cargo run        # the screenshot tour: every screen and state
 LIBRI_PLASMA=light cargo run       # a light Plasma, for the System theme (any value stops following the portal)
 LIBRI_THEME=glass cargo run        # starts in a theme: system, graphite, charcoal, mocha, glass, light; LIBRI_FLAT=1 for the flat style; LIBRI_ACCENT=vivid:peach for an accent (the row soft, pastel or vivid, then mauve, magenta, rose, peach, green, cyan or blue; or mono). With LIBRI_THEME, LIBRI_FLAT, LIBRI_ACCENT or LIBRI_PLASMA set the preferences are read but never written
 cargo test --test screenshots -- --ignored capture_the_accents   # Home and Settings › Appearance in Light and Graphite with Pastel Mauve, Vivid Amber and Mono, to screenshots/accents/; LIBRI_SHOT_ACCENTS=all captures every accent instead, on Home, the movies and the music with a title open
+cargo test --test screenshots -- --ignored capture_the_icons   # every icon at three sizes in Graphite and Light, and an SVG text in Figtree beside one in a system font (which is not drawn), to screenshots/icons/; the same to the byte before and after a change to the SVG renderer
 LIBRI_FIRST_RUN=1 cargo run        # no repository yet (the splash's first-run line, Settings not connected)
 LIBRI_SETUP=branch cargo run       # with LIBRI_SCREEN=setup: welcome, connect, branch, file, create, existing, done
 LIBRI_LONG_LISTS=1 cargo run       # section headers and the jump rail on every list, and tag groups of four or more as long groups, since the fixture is short

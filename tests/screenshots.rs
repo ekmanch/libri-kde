@@ -2592,6 +2592,71 @@ fn capture_every_screen() {
 /// Pastel Mauve, Vivid Amber and Mono, to `screenshots/accents/`; with `LIBRI_SHOT_ACCENTS=all` every accent instead,
 /// on Home, the movies (the grid with a title open) and the music (the
 /// albums with one open).
+/// Every icon, large, in the ink of Graphite and of Light, to
+/// `screenshots/icons/`: for a change to the SVG renderer
+/// (`vendor/iced_wgpu`), whose captures before and after must be the
+/// same to the byte.
+#[test]
+#[ignore = "renders every icon to screenshots/icons/; run with --ignored"]
+fn capture_the_icons() {
+    use iced::widget::{column, container, row};
+    on_the_gpu();
+    let folder = PathBuf::from("screenshots/icons");
+    std::fs::create_dir_all(&folder).unwrap();
+    for (name, theme) in [("graphite", Theme::Graphite), ("light", Theme::Light)] {
+        let mut app = App::new(Screen::Library);
+        app.settings.theme = ThemeChoice::Fixed(theme);
+        let tokens = app.tokens();
+        let sheet = |size: f32| {
+            let rows = libri::ui::Icon::ALL.chunks(7).map(|icons| {
+                let icons = icons
+                    .iter()
+                    .map(|&which| libri::ui::icon::<()>(which, size, tokens.text));
+                row(icons).spacing(16).into()
+            });
+            column(rows).spacing(16)
+        };
+        let sheets = column![sheet(64.0), sheet(16.0), sheet(13.0)].spacing(32);
+        let page: iced::Element<'_, ()> = container(sheets).padding(32).into();
+        let mut ui =
+            iced_test::Simulator::with_size(app::settings(), iced::Size::new(640.0, 640.0), page);
+        let iced_theme = tokens.iced_theme();
+        // Twice: the first draw only asks for the icons.
+        let _ = ui.snapshot(&iced_theme).unwrap();
+        let snapshot = ui.snapshot(&iced_theme).unwrap();
+        // `matches_image` adds the renderer to the name.
+        let path = folder.join(format!("icons-{name}.png"));
+        let written = folder.join(format!("icons-{name}-wgpu.png"));
+        let _ = std::fs::remove_file(&written);
+        snapshot.matches_image(&path).unwrap();
+        assert!(written.exists(), "no capture for {name}");
+    }
+    // The SVG renderer knows the bundled Figtree and no other font: a
+    // text in Figtree is drawn, one in a font of the system's is not.
+    let svg = |family: &str| {
+        let file = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="60" viewBox="0 0 300 60"><text x="8" y="42" font-family="{family}" font-size="36" font-weight="700" fill="#202020">{family}</text></svg>"##
+        );
+        iced::widget::svg(iced::widget::svg::Handle::from_memory(file.into_bytes()))
+            .width(300)
+            .height(60)
+    };
+    let page: iced::Element<'_, ()> = container(column![svg("Figtree"), svg("DejaVu Sans")])
+        .padding(32)
+        .into();
+    let mut ui =
+        iced_test::Simulator::with_size(app::settings(), iced::Size::new(364.0, 184.0), page);
+    let mut light = App::new(Screen::Library);
+    light.settings.theme = ThemeChoice::Fixed(Theme::Light);
+    let iced_theme = light.tokens().iced_theme();
+    let _ = ui.snapshot(&iced_theme).unwrap();
+    let snapshot = ui.snapshot(&iced_theme).unwrap();
+    let written = folder.join("svg-text-wgpu.png");
+    let _ = std::fs::remove_file(&written);
+    snapshot.matches_image(folder.join("svg-text.png")).unwrap();
+    assert!(written.exists(), "no capture for the SVG text");
+}
+
 #[test]
 #[ignore = "writes PNGs; run with --ignored"]
 fn capture_the_accents() {
