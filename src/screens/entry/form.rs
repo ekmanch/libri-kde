@@ -1461,11 +1461,27 @@ fn fields<'a>(app: &'a App, form: &'a Form, tokens: &Tokens) -> Element<'a, AppM
         .align_y(Center)
         .into()
     } else {
-        let statuses = EntryStatus::options_for(form.media).iter().map(|&status| {
-            let label = browse::status_label(Some(form.media), status);
-            (label, form.status == status, msg(Message::Status(status)))
+        let options = EntryStatus::options_for(form.media);
+        let label_of = |status| browse::status_label(Some(form.media), status);
+        let statuses = options.iter().map(|&status| {
+            (
+                label_of(status),
+                form.status == status,
+                msg(Message::Status(status)),
+            )
         });
-        ui::segmented(statuses, 34.0, tokens)
+        // The segments share the control's width, so it is as wide as its
+        // widest label needs each of them to be, with room either side:
+        // at half the form "Watching" filled its segment from line to line.
+        let widest = options
+            .iter()
+            .map(|&status| ui::text_width(label_of(status), 13.0, font::SEMIBOLD))
+            .fold(0.0, f32::max);
+        let count = options.len() as f32;
+        let width = count * (widest + 2.0 * STATUS_ROOM) + count + 1.0;
+        container(ui::segmented(statuses, 34.0, tokens))
+            .width(width.max(STATUS_WIDTH))
+            .into()
     };
     let rating = ui::rating(
         form.rating,
@@ -1476,10 +1492,17 @@ fn fields<'a>(app: &'a App, form: &'a Form, tokens: &Tokens) -> Element<'a, AppM
         tokens,
     );
     grid = grid
-        .push(pair(
-            ui::labeled("Status", status, tokens),
-            ui::labeled("Rating", rating, tokens),
-        ))
+        .push(
+            // Side by side, the rating under the status where the form is
+            // too narrow for both.
+            row![
+                ui::labeled("Status", status, tokens),
+                ui::labeled("Rating", rating, tokens),
+            ]
+            .spacing(18)
+            .wrap()
+            .vertical_spacing(14),
+        )
         .push(ui::labeled("Tags", tags(form, library, tokens), tokens));
 
     let editor = text_editor(&form.description)
@@ -1680,6 +1703,12 @@ fn season_line<'a>(
     ));
     line.into()
 }
+
+/// The room a status has either side of its label in its segment.
+const STATUS_ROOM: f32 = 12.0;
+/// The Status control is never narrower than this, with few statuses
+/// (Music's two).
+const STATUS_WIDTH: f32 = 228.0;
 
 /// Two fields side by side, sharing the width.
 fn pair<'a>(
@@ -2301,4 +2330,44 @@ fn categories_dialog<'a>(
         tokens,
         msg(Message::CancelCategories),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::screens::Screen;
+
+    /// Reported 2026-12-20: "Watching" ran from one line of its segment
+    /// to the other, and over them. Every status has room either side.
+    #[test]
+    fn a_status_has_room_either_side_in_its_segment() {
+        for media in MediaType::ALL {
+            let mut app = App::new(Screen::Library);
+            let _ = app.update(msg(Message::Add));
+            let _ = app.update(msg(Message::Type(media)));
+            let _ = app.update(msg(Message::Manual));
+            let mut ui = iced_test::Simulator::with_size(
+                crate::app::settings(),
+                crate::app::WINDOW_SIZE,
+                app.view(),
+            );
+            let labels: Vec<&str> = EntryStatus::options_for(media)
+                .iter()
+                .map(|&status| browse::status_label(Some(media), status))
+                .collect();
+            let bounds: Vec<iced::Rectangle> = labels
+                .iter()
+                .map(|label| ui.find(*label).expect("a status").bounds())
+                .collect();
+            for (pair, labels) in bounds.windows(2).zip(labels.windows(2)) {
+                let between = pair[1].x - (pair[0].x + pair[0].width);
+                assert!(
+                    between >= 2.0 * STATUS_ROOM,
+                    "{media:?}: {between} px between {} and {}",
+                    labels[0],
+                    labels[1]
+                );
+            }
+        }
+    }
 }
