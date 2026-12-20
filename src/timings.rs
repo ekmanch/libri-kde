@@ -138,6 +138,95 @@ fn screen(name: &str, library: &Library, show: &[Message], scroll: fn(f32) -> Me
             build(&app);
         }),
     );
+    // The first time again, with nothing kept of the widgets but with
+    // the renderer that has drawn the screen: what of the first time is
+    // the widgets' own (their texts shaped), the rest being what a
+    // renderer does once (the icons read).
+    report(
+        "  view and layout, the widgets new",
+        timed(10, |_| {
+            let ui = UserInterface::build(
+                app.view(),
+                crate::app::WINDOW_SIZE,
+                Cache::default(),
+                &mut renderer,
+            );
+            drop(ui.into_cache());
+        }),
+    );
+}
+
+/// Music's tabs sliding sideways (a side-scroll, or Shift and an arrow):
+/// the step to the next tab with the first frame of its slide, where the
+/// lists beside the picked one come on, and a frame of the slide, each
+/// with its view and layout.
+fn tab_slide(name: &str, library: &Library, view: View) {
+    use iced::advanced::renderer::Headless;
+    use iced_test::runtime::user_interface::{Cache, UserInterface};
+
+    let mut app = app_with(library);
+    app.speed = crate::animation::Speed::NORMAL;
+    for message in [
+        library::Message::GroupsMeasured(crate::ui::Measure {
+            tops: Vec::new(),
+            height: 0.0,
+            viewport: 800.0,
+            width: 1100.0,
+        }),
+        library::Message::ShowType(Some(MediaType::Music)),
+        library::Message::SetView(view),
+    ] {
+        let _ = app.update(lib(message));
+    }
+    // Every tab scrolled a little way down, as after some use.
+    for tab in MusicTab::ALL {
+        let _ = app.update(lib(library::Message::MusicTab(tab)));
+        let _ = app.update(scrolled(2400.0));
+    }
+    let mut renderer =
+        iced_test::futures::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            crate::theme::font::REGULAR,
+            iced::Pixels(14.0),
+            Some("tiny-skia"),
+        ))
+        .expect("a renderer");
+    let mut cache = Some(Cache::default());
+    let mut build = |app: &App| {
+        let ui = UserInterface::build(
+            app.view(),
+            crate::app::WINDOW_SIZE,
+            cache.take().expect("the cache"),
+            &mut renderer,
+        );
+        cache = Some(ui.into_cache());
+    };
+    build(&app);
+    let step = |app: &mut App, run: usize| {
+        let next = MusicTab::ALL[(app.library.music_tab.index() + 1 + run % 2) % 3];
+        app.library.tab_slide = None;
+        app.library.tab_step = true;
+        let _ = app.update(lib(library::Message::MusicTab(next)));
+        assert!(app.library.tab_slide.is_some(), "the tabs slide");
+    };
+    println!("{name}");
+    report(
+        "  a step to another tab with its first frame",
+        timed(12, |run| {
+            step(&mut app, run);
+            build(&app);
+        }),
+    );
+    step(&mut app, 0);
+    report(
+        "  a frame of the slide with its view and layout",
+        timed(40, |run| {
+            if app.library.tab_slide.is_none() {
+                step(&mut app, run);
+            }
+            drop(app.update(Message::Frame(Instant::now())));
+            build(&app);
+        }),
+    );
 }
 
 fn target() -> Target {
@@ -202,6 +291,30 @@ fn timings() {
             library::Message::MusicTab(MusicTab::Albums),
         ],
     );
+    list(
+        "Music, songs",
+        &library,
+        &[
+            show(MediaType::Music),
+            library::Message::MusicTab(MusicTab::Songs),
+        ],
+    );
+    for (name, view) in [
+        ("grid", View::Grid),
+        ("list", View::List),
+        ("text", View::Text),
+    ] {
+        list(
+            &format!("Music, artists, {name}"),
+            &library,
+            &[
+                show(MediaType::Music),
+                library::Message::MusicTab(MusicTab::Artists),
+                library::Message::SetView(view),
+            ],
+        );
+        tab_slide(&format!("Music, the tabs sliding, {name}"), &library, view);
+    }
     list(
         "Home",
         &library,
