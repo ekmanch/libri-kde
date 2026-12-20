@@ -190,8 +190,9 @@ impl Found {
                 })
             }),
             Kind::Part { .. } | Kind::Creator | Kind::Franchise { .. } => {
-                owned.sources.contains(self.source.as_str())
+                owned.held.sources.contains(self.source.as_str())
                     || owned
+                        .held
                         .titles
                         .contains(&(self.media, lookup::text::title_key(&self.title)))
             }
@@ -304,24 +305,41 @@ fn rows_of(items: &[Found]) -> Vec<Found> {
 /// took 4 ms a frame on a library of a thousand entries (2026-11-07).
 struct Owned<'a> {
     library: &'a Library,
-    sources: HashSet<&'a str>,
+    held: Arc<Held>,
+}
+
+/// The sources and the titles of every entry of a library: what a found
+/// title is looked up in. Gathering them reads the whole library (half a
+/// millisecond on 3,000 entries), so the page's lists keep the ones of
+/// the library's revision (`State::lists_at`).
+#[derive(Debug, Default)]
+struct Held {
+    sources: HashSet<String>,
     titles: HashSet<(MediaType, String)>,
 }
 
-impl<'a> Owned<'a> {
-    fn of(library: &'a Library) -> Owned<'a> {
-        Owned {
-            library,
+impl Held {
+    fn of(library: &Library) -> Held {
+        Held {
             sources: library
                 .entries
                 .iter()
-                .filter_map(|e| e.source.as_deref())
+                .filter_map(|e| e.source.clone())
                 .collect(),
             titles: library
                 .entries
                 .iter()
                 .map(|e| (e.media, lookup::text::title_key(&e.title)))
                 .collect(),
+        }
+    }
+}
+
+impl<'a> Owned<'a> {
+    fn of(library: &'a Library) -> Owned<'a> {
+        Owned {
+            library,
+            held: Arc::new(Held::of(library)),
         }
     }
 }
@@ -744,6 +762,8 @@ pub struct State {
     pub running: bool,
     /// The run under way, or the last one.
     pub progress: Arc<Progress>,
+    /// What the library of this revision holds (`lists_at`).
+    held: std::cell::RefCell<Option<(u64, Arc<Held>)>>,
 }
 
 impl State {
@@ -848,10 +868,41 @@ impl State {
         if !settings.enabled {
             return (Vec::new(), Vec::new());
         }
-        let owned = Owned::of(library);
+        self.lists_in(&Owned::of(library), settings)
+    }
+
+    /// `lists` for the library at `revision`
+    /// (`LibraryRepository::revision`), which is gathered once and kept
+    /// while the revision stays: the Coming soon page asks on every view
+    /// and every scroll step.
+    pub fn lists_at(
+        &self,
+        library: &Library,
+        revision: u64,
+        settings: &Settings,
+    ) -> (Vec<&Found>, Vec<&Found>) {
+        if !settings.enabled {
+            return (Vec::new(), Vec::new());
+        }
+        let held = {
+            let mut kept = self.held.borrow_mut();
+            match &*kept {
+                Some((of, held)) if *of == revision => held.clone(),
+                _ => {
+                    let held = Arc::new(Held::of(library));
+                    *kept = Some((revision, held.clone()));
+                    held
+                }
+            }
+        };
+        self.lists_in(&Owned { library, held }, settings)
+    }
+
+    fn lists_in(&self, owned: &Owned<'_>, settings: &Settings) -> (Vec<&Found>, Vec<&Found>) {
+        let library = owned.library;
         self.rows
             .iter()
-            .filter(|item| !item.in_owned(&owned))
+            .filter(|item| !item.in_owned(owned))
             .filter(|item| !item.is_stale(library, &self.record.splits))
             .filter(|item| {
                 item.reasons.is_empty()

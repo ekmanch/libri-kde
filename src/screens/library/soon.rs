@@ -338,7 +338,9 @@ pub struct Lists<'a> {
 impl<'a> Lists<'a> {
     pub fn of(app: &'a App) -> Lists<'a> {
         let library = app.repo.library();
-        let (discover, hidden) = app.discover.lists(library, &app.shared.settings);
+        let (discover, hidden) =
+            app.discover
+                .lists_at(library, app.repo.revision(), &app.shared.settings);
         let state = &app.library;
         let parts = upcoming::hidden_parts(library, app.today, &state.coming);
         let mut hidden: Vec<SoonRow<'a>> = hidden.into_iter().map(SoonRow::Found).collect();
@@ -2619,6 +2621,31 @@ mod tests {
         );
         assert!(ui.find("Grand Theft Auto VI").is_ok());
         assert!(ui.find("GAME").is_err(), "no type on the tile");
+    }
+
+    #[test]
+    fn a_found_title_leaves_discover_once_the_library_has_it() {
+        let mut app = on_page();
+        // What the library holds is gathered once for its revision.
+        let found = Lists::of(&app)
+            .discover
+            .iter()
+            .find(|found| !matches!(found.kind, Kind::Season { .. }))
+            .map(|found| (found.key.clone(), found.media, found.title.clone()))
+            .expect("a title Discover found");
+        let listed = |app: &App| {
+            let lists = Lists::of(app);
+            lists.discover.iter().any(|row| row.key == found.0)
+        };
+        assert!(listed(&app) && listed(&app));
+        let mut library = app.repo.library().clone();
+        let mut entry = library.entries[0].clone();
+        entry.id = "added/by-the-test".into();
+        entry.media = found.1;
+        entry.title = found.2.clone();
+        library.entries.push(entry);
+        app.repo.replace(library);
+        assert!(!listed(&app), "in the library now");
     }
 
     #[test]
