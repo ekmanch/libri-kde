@@ -2,7 +2,8 @@
 //! of one height stand under one another, and the ones given are laid out
 //! where they would be among all of them, from row `first` on. The
 //! widget is as tall as every row together, so a scroll area scrolls it
-//! as if they were all there.
+//! as if they were all there. `Rows::cells` is the same for a grid: the
+//! cells of iced's fluid grid, by its own arithmetic (`fluid`).
 //!
 //! A row keeps what it holds between two views (its texts as shaped, the
 //! focus, a press) by its key, not by its place among the rows built:
@@ -16,10 +17,32 @@ use iced::advanced::widget::{self, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay, renderer};
 use iced::{Element, Event, Length, Point, Rectangle, Size, Vector, mouse};
 
+/// How the rows stand: under one another, or as the cells of a grid.
+#[derive(Debug, Clone, Copy)]
+enum Place {
+    Rows {
+        height: f32,
+        gap: f32,
+    },
+    Cells {
+        max_width: f32,
+        spacing: f32,
+        ratio: f32,
+    },
+}
+
+/// The columns of a fluid grid `width` px wide whose cells are at most
+/// `max_width` wide and `spacing` apart, and how wide a cell is: iced's
+/// own arithmetic (`grid(..).fluid(max_width).spacing(spacing)`).
+pub fn fluid(width: f32, max_width: f32, spacing: f32) -> (usize, f32) {
+    let columns = (((width + spacing) / (max_width + spacing)).ceil() as usize).max(1);
+    let cell = (width - spacing * (columns - 1) as f32) / columns as f32;
+    (columns, cell)
+}
+
 pub struct Rows<'a, Message, Theme, Renderer> {
     count: usize,
-    height: f32,
-    gap: f32,
+    place: Place,
     first: usize,
     keys: Vec<u64>,
     children: Vec<Element<'a, Message, Theme, Renderer>>,
@@ -38,8 +61,30 @@ impl<'a, Message, Theme, Renderer> Rows<'a, Message, Theme, Renderer> {
         let (keys, children) = rows.into_iter().unzip();
         Rows {
             count,
-            height,
-            gap,
+            place: Place::Rows { height, gap },
+            first,
+            keys,
+            children,
+        }
+    }
+
+    /// A fluid grid of `count` cells at most `max_width` wide, `spacing`
+    /// apart and `ratio` (width over height) in shape, of which `cells`
+    /// are built: the ones from cell `first` on, each with its key.
+    pub fn cells(
+        count: usize,
+        (max_width, spacing, ratio): (f32, f32, f32),
+        first: usize,
+        cells: impl IntoIterator<Item = (u64, Element<'a, Message, Theme, Renderer>)>,
+    ) -> Self {
+        let (keys, children) = cells.into_iter().unzip();
+        Rows {
+            count,
+            place: Place::Cells {
+                max_width,
+                spacing,
+                ratio,
+            },
             first,
             keys,
             children,
@@ -106,22 +151,63 @@ where
         limits: &layout::Limits,
     ) -> layout::Node {
         let width = limits.max().width;
-        let pitch = self.height + self.gap;
-        let child_limits = layout::Limits::new(Size::ZERO, Size::new(width, f32::INFINITY));
         let first = self.first;
+        let (max_width, spacing, ratio) = match self.place {
+            Place::Rows { height, gap } => {
+                let pitch = height + gap;
+                let child_limits = layout::Limits::new(Size::ZERO, Size::new(width, f32::INFINITY));
+                let nodes = self
+                    .children
+                    .iter_mut()
+                    .zip(&mut tree.children)
+                    .enumerate()
+                    .map(|(index, (child, child_tree))| {
+                        child
+                            .as_widget_mut()
+                            .layout(child_tree, renderer, &child_limits)
+                            .move_to(Point::new(0.0, (first + index) as f32 * pitch))
+                    })
+                    .collect();
+                let height = (self.count as f32 * pitch - gap).max(0.0);
+                return layout::Node::with_children(Size::new(width, height), nodes);
+            }
+            Place::Cells {
+                max_width,
+                spacing,
+                ratio,
+            } => (max_width, spacing, ratio),
+        };
+        // As iced's grid does it, sums and all, so a cell is where the
+        // grid would put it to the last bit.
+        let (columns, cell_width) = fluid(width, max_width, spacing);
+        let cell_height = cell_width / ratio;
+        let cell = Size::new(cell_width, cell_height);
+        let child_limits = layout::Limits::new(cell, cell);
+        let top_of = |row: usize| (0..row).fold(0.0, |y, _| y + cell_height + spacing);
+        let left_of = |column: usize| (0..column).fold(0.0, |x, _| x + cell_width + spacing);
+        let mut row = first / columns;
+        let mut y = top_of(row);
         let nodes = self
             .children
             .iter_mut()
             .zip(&mut tree.children)
             .enumerate()
             .map(|(index, (child, child_tree))| {
+                let at = first + index;
+                if at / columns != row {
+                    row = at / columns;
+                    y += cell_height + spacing;
+                }
                 child
                     .as_widget_mut()
                     .layout(child_tree, renderer, &child_limits)
-                    .move_to(Point::new(0.0, (first + index) as f32 * pitch))
+                    .move_to(Point::new(left_of(at % columns), y))
             })
             .collect();
-        let height = (self.count as f32 * pitch - self.gap).max(0.0);
+        let height = match self.count.div_ceil(columns) {
+            0 => 0.0,
+            rows => top_of(rows) - spacing,
+        };
         layout::Node::with_children(Size::new(width, height), nodes)
     }
 
@@ -292,6 +378,35 @@ mod tests {
         let seventh = ui.find("row 7").expect("built").bounds();
         assert!(fifth.y >= 200.0 && fifth.y < 230.0, "row 5 at {}", fifth.y);
         assert_eq!(seventh.y - fifth.y, 80.0);
+    }
+
+    #[test]
+    fn the_cells_built_stand_where_iceds_grid_puts_them() {
+        use iced::widget::grid;
+
+        let cell = |index: usize| -> Row { button(text(format!("cell {index}"))).into() };
+        let size = Size::new(1003.0, 6000.0);
+        let whole: Row = grid((0..40).map(cell))
+            .fluid(190.0)
+            .spacing(20.0)
+            .height(grid::aspect_ratio(173.0, 287.5))
+            .into();
+        let mut whole = iced_test::Simulator::with_size(crate::app::settings(), size, whole);
+        let some: Row = Rows::cells(
+            40,
+            (190.0, 20.0, 173.0 / 287.5),
+            13,
+            (13..31).map(|index| (index as u64, cell(index))),
+        )
+        .into();
+        let mut some = iced_test::Simulator::with_size(crate::app::settings(), size, some);
+        assert!(some.find("cell 12").is_err() && some.find("cell 31").is_err());
+        for index in 13..31 {
+            let name = format!("cell {index}");
+            let built = some.find(name.as_str()).expect("built").bounds();
+            let grids = whole.find(name.as_str()).expect("in the grid").bounds();
+            assert_eq!(built, grids, "{name}");
+        }
     }
 
     #[test]

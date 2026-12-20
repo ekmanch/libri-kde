@@ -298,6 +298,10 @@ pub struct State {
     pub groups_height: f32,
     /// How wide the list's scroll area is, for the rows of a grid.
     pub list_width: f32,
+    /// The entry to bring into view once the list has measured its new
+    /// width: a grid's cards move when the panel is pinned or unpinned,
+    /// and where to is only known by the width.
+    pub reveal_measured: Option<String>,
     /// The section last jumped to from the section rail, by its label:
     /// the rail marks it while the list rests where the jump left it.
     pub rail_pick: Option<String>,

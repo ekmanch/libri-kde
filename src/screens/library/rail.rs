@@ -31,9 +31,7 @@ impl GridRows {
     /// The rows of a grid `width` px wide whose cells are at most
     /// `max_width` wide and `ratio` (width over height) in shape.
     pub fn new(width: f32, max_width: f32, spacing: f32, ratio: f32) -> GridRows {
-        let width = width.max(1.0);
-        let columns = (((width + spacing) / (max_width + spacing)).ceil() as usize).max(1);
-        let cell_width = (width - spacing * (columns - 1) as f32) / columns as f32;
+        let (columns, cell_width) = ui::rows::fluid(width.max(1.0), max_width, spacing);
         let cell = cell_width / ratio;
         GridRows {
             columns,
@@ -68,6 +66,15 @@ impl GridRows {
         let above = (first_row as f32 * self.pitch).min(whole);
         let below = (whole - above - self.height(last - first)).max(0.0);
         (first, last, above, below)
+    }
+
+    /// The cards of the rows that touch the grid from `from` to `to` px
+    /// below its top, of `count` cards.
+    pub fn within(&self, count: usize, from: f32, to: f32) -> std::ops::Range<usize> {
+        let row = |y: f32| (y / self.pitch).max(0.0);
+        let first = (row(from).floor() as usize * self.columns).min(count);
+        let last = (row(to).ceil() as usize * self.columns).clamp(first, count);
+        first..last
     }
 
     /// The first card of the first row still in view with the list

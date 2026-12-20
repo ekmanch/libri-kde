@@ -1,7 +1,7 @@
 //! The list itself: the entries in the chosen view, grouped by type when
 //! everything is shown, or an empty state.
 
-use iced::widget::{Column, column, container, grid, row, scrollable, space, stack, text};
+use iced::widget::{Column, column, container, row, scrollable, space, stack, text};
 use iced::{Background, Border, Element, Fill, Padding, Shadow, Vector};
 
 use super::{Listing, Message, View, menu, rail};
@@ -96,37 +96,40 @@ impl RowSize {
         height: 43.0,
         gap: 0.0,
     };
+}
 
-    /// The rows of `view`, of albums with their `square` covers or not.
-    pub fn of(view: View, square: bool) -> Option<RowSize> {
+/// What a block of the list is made of: the rows of the list or the text
+/// view, or the grid's cells.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Shape {
+    Rows(RowSize),
+    Cells(Cell),
+}
+
+impl Shape {
+    /// The rows or cells of `view`, of albums with their `square` covers
+    /// or not.
+    pub fn of(view: View, square: bool) -> Shape {
         match view {
-            View::Grid => None,
-            View::List => Some(RowSize::LIST[usize::from(square)]),
-            View::Text => Some(RowSize::TEXT),
+            View::Grid => Shape::Cells(square_or_poster(square)),
+            View::List => Shape::Rows(RowSize::LIST[usize::from(square)]),
+            View::Text => Shape::Rows(RowSize::TEXT),
         }
     }
 
-    fn pitch(self) -> f32 {
-        self.height + self.gap
-    }
-
-    /// How tall `count` rows are together.
-    pub fn height(self, count: usize) -> f32 {
-        (count as f32 * self.pitch() - self.gap).max(0.0)
-    }
-
-    /// The top and the bottom of row `index`, from the first row's top.
-    fn row(self, index: usize) -> (f32, f32) {
-        let top = index as f32 * self.pitch();
-        (top, top + self.height)
-    }
-
-    /// Which of `count` rows touch `span`, given from the first row's top.
-    fn within(self, count: usize, span: Span) -> std::ops::Range<usize> {
-        let at = |y: f32| (y / self.pitch()).max(0.0);
-        let first = (at(span.from).floor() as usize).min(count);
-        let last = (at(span.to).ceil() as usize).clamp(first, count);
-        first..last
+    /// Where the rows are, the rows of a grid `width` px wide: a list is
+    /// a grid of one column.
+    fn lines(self, width: f32) -> rail::GridRows {
+        match self {
+            Shape::Rows(RowSize { height, gap }) => rail::GridRows {
+                columns: 1,
+                cell: height,
+                pitch: height + gap,
+            },
+            Shape::Cells(cell) => {
+                rail::GridRows::new(width, cell.max_width, cell.spacing, cell.ratio)
+            }
+        }
     }
 }
 
@@ -178,31 +181,41 @@ fn scrolled(app: &App, content: f32) -> (f32, f32) {
     (state.scroll.offset.clamp(0.0, end), viewport)
 }
 
-/// The rows a block is given to build, among all of its rows: they start
-/// at row `first` of `count`, each of `size` (the block's, which the
-/// rows given cannot say when there are none).
+/// The rows or cards a block is given to build, among all of its own:
+/// they start at number `first` of `count`, each of `shape` (the
+/// block's, which the ones given cannot say when there are none).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Built {
     first: usize,
     count: usize,
-    size: RowSize,
+    shape: Shape,
 }
 
-/// `block` of the `items` whose rows touch `span` (given from the first
-/// row's top), as tall as with every row (`ui::Rows`).
+/// `block` of the `items` whose rows (`lines`, of `shape`) touch `span`,
+/// given from the first row's top; as tall as with every row
+/// (`ui::Rows`).
 fn windowed<'a, T>(
     items: &[T],
-    size: RowSize,
+    (shape, lines): (Shape, rail::GridRows),
     span: Span,
     block: impl Fn(&[T], Option<Built>) -> Element<'a, AppMessage>,
 ) -> Element<'a, AppMessage> {
-    let built = size.within(items.len(), span);
+    let built = lines.within(items.len(), span.from, span.to);
     let place = Built {
         first: built.start,
         count: items.len(),
-        size,
+        shape,
     };
     block(&items[built], Some(place))
+}
+
+/// How wide the list's scroll area is: as measured, or before any list
+/// was, the content pane's width.
+fn list_width(app: &App) -> f32 {
+    match app.library.list_width {
+        width if width > 0.0 => width,
+        _ => crate::screens::shell::content_width(app, 0.0),
+    }
 }
 
 /// A long list of one type in sections, which follow the sort
@@ -225,7 +238,7 @@ fn sectioned<'a>(
         entries: listing.shown.len(),
         cell: card_cell(media),
         window: None,
-        rows: RowSize::of(view, ui::cover::is_square(media)),
+        shape: Some(Shape::of(view, ui::cover::is_square(media))),
     };
     let entries = |rows: &[Row<'a>]| {
         rows.iter()
@@ -243,7 +256,7 @@ fn sectioned<'a>(
 
 /// The cells of a fluid grid: at most `max_width` wide, `spacing` apart
 /// and `ratio` (width over height) in shape.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Cell {
     pub max_width: f32,
     pub spacing: f32,
@@ -252,7 +265,13 @@ pub(super) struct Cell {
 
 /// The cells of the grid of a type's entries (`block`).
 pub(super) fn card_cell(media: MediaType) -> Cell {
-    let height = if ui::cover::is_square(media) {
+    square_or_poster(ui::cover::is_square(media))
+}
+
+/// The cells of a grid of albums, with their `square` covers, or of
+/// posters.
+fn square_or_poster(square: bool) -> Cell {
+    let height = if square {
         ALBUM_CARD_HEIGHT
     } else {
         CARD_HEIGHT
@@ -281,11 +300,11 @@ pub(super) struct Sectioned<T> {
     /// of cards took longer than a frame, as the slide started. At rest a
     /// list is whole, so every row can be found (`reveal`).
     pub window: Option<(f32, f32)>,
-    /// In the list and text views, only the rows in view and a screen
-    /// either side are built (`Span`), at rest too: the rows are this
-    /// tall, so any of them is found without being laid out (`row_span`).
+    /// Only the rows in view and a screen either side are built (`Span`),
+    /// at rest too, in every view: the rows or cells are of this shape,
+    /// so any of them is found without being laid out (`row_span`).
     /// `None` builds every row.
-    pub rows: Option<RowSize>,
+    pub shape: Option<Shape>,
 }
 
 impl<T: Clone> Sectioned<T> {
@@ -309,10 +328,11 @@ impl<T: Clone> Sectioned<T> {
         rail::Sections::fitted(names, self.alphabet, state.rail_fits())
     }
 
-    /// The list and text views' blocks of rows, each with the height of
-    /// the header over it: a long list's sections, else all of it.
+    /// The list's blocks of rows or cards, each with the height of the
+    /// header over it: a long list's sections in the list and text views,
+    /// else all of it.
     fn blocks(self, state: &super::State, view: View) -> Vec<(f32, Vec<T>)> {
-        if self.long(state, view) {
+        if view != View::Grid && self.long(state, view) {
             let headed = |section: browse::ListSection<T>| (SECTION_HEADER, section.items);
             self.sections.into_iter().map(headed).collect()
         } else {
@@ -346,21 +366,9 @@ impl<T: Clone> Sectioned<T> {
             sections,
             cell,
             window,
-            rows,
+            shape,
             ..
         } = self;
-        let rows = rows.filter(|_| view != View::Grid);
-        // The rows to build, by where the list is scrolled.
-        let span = rows.map(|size| {
-            let headers = if long { sections.len() } else { 0 } as f32 * SECTION_HEADER;
-            let height = |s: &browse::ListSection<T>| size.height(s.items.len());
-            let blocks: f32 = if long {
-                sections.iter().map(height).sum()
-            } else {
-                size.height(sections.iter().map(|s| s.items.len()).sum())
-            };
-            (size, Span::shown(app, TOP + headers + blocks + SIDE))
-        });
         if !long || view == View::Grid {
             let items: Vec<T> = sections.iter().flat_map(|s| s.items.clone()).collect();
             let on_rail = long.then(|| {
@@ -382,12 +390,24 @@ impl<T: Clone> Sectioned<T> {
                 ];
                 return (vec![shown.into()], on_rail, room);
             }
-            let list = match span {
-                Some((size, span)) => windowed(&items, size, span.seen_from(TOP), &block),
+            // The rows to build, by where the list is scrolled.
+            let list = match shape {
+                Some(shape) => {
+                    let lines = shape.lines(list_width(app) - SIDE - room);
+                    let span = Span::shown(app, TOP + lines.height(items.len()) + SIDE);
+                    windowed(&items, (shape, lines), span.seen_from(TOP), &block)
+                }
                 None => block(&items, None),
             };
             return (vec![list], on_rail, room);
         }
+        let span = shape.map(|shape| {
+            let lines = shape.lines(0.0);
+            let rows = sections.iter().map(|s| lines.height(s.items.len()));
+            let headers = sections.len() as f32 * SECTION_HEADER;
+            let content = TOP + headers + rows.sum::<f32>() + SIDE;
+            ((shape, lines), Span::shown(app, content))
+        });
         let mut top = TOP;
         let children = sections
             .iter()
@@ -395,9 +415,9 @@ impl<T: Clone> Sectioned<T> {
                 let header = section_header(&section.label, count(&section.items), tokens);
                 top += SECTION_HEADER;
                 let rows = match span {
-                    Some((size, span)) => {
-                        let rows = windowed(&section.items, size, span.seen_from(top), &block);
-                        top += size.height(section.items.len());
+                    Some((shape, span)) => {
+                        let rows = windowed(&section.items, shape, span.seen_from(top), &block);
+                        top += shape.1.height(section.items.len());
                         rows
                     }
                     None => block(&section.items, None),
@@ -433,11 +453,16 @@ fn grouped<'a>(
     let state = &app.library;
     let groups = type_groups(state, listing);
     // The rows to build, by where the list is scrolled.
-    let size_of = |rows: &[Row<'a>]| RowSize::of(view, is_square(rows));
+    let room = grouped_room(groups.len());
+    let width = list_width(app) - SIDE - room;
+    let shape_of = |rows: &[Row<'a>]| {
+        let shape = Shape::of(view, is_square(rows));
+        (shape, shape.lines(width))
+    };
     let header_of = |media: &Option<MediaType>| media.map_or(0.0, |_| GROUP_HEADER);
-    let heights = groups.iter().map(|(media, rows)| {
-        header_of(media) + size_of(rows).map_or(0.0, |size| size.height(rows.len()))
-    });
+    let heights = groups
+        .iter()
+        .map(|(media, rows)| header_of(media) + shape_of(rows).1.height(rows.len()));
     let span = Span::shown(app, TOP + heights.sum::<f32>() + SIDE);
     let mut top = TOP;
     let children: Vec<Element<'a, AppMessage>> = groups
@@ -449,22 +474,16 @@ fn grouped<'a>(
             }
             top += header_of(media);
             let build = |rows: &[Row<'a>], built| block(app, rows, view, tokens, built);
-            group
-                .push(match size_of(rows) {
-                    Some(size) => {
-                        let shown = windowed(rows, size, span.seen_from(top), build);
-                        top += size.height(rows.len());
-                        shown
-                    }
-                    None => build(rows, None),
-                })
-                .into()
+            let shape = shape_of(rows);
+            let shown = windowed(rows, shape, span.seen_from(top), build);
+            top += shape.1.height(rows.len());
+            group.push(shown).into()
         })
         .collect();
     // The type-colored rail replaces the scrollbar, and the cards stop
     // where it starts.
     if groups.len() < 2 {
-        return (scrolling(children, None, None, SIDE), SIDE);
+        return (scrolling(children, None, None, room), room);
     }
     let counted: Vec<(Option<MediaType>, Vec<&Entry>)> = groups
         .iter()
@@ -472,8 +491,17 @@ fn grouped<'a>(
         .collect();
     let pinned = pinned_header(state, &counted, tokens);
     let rail = rail(state, &counted, tokens);
-    let room = ui::type_rail::WIDTH;
     (scrolling(children, pinned, Some(rail), room), room)
+}
+
+/// The room a list of `groups` type groups leaves at its right: the type
+/// rail's once there are two.
+fn grouped_room(groups: usize) -> f32 {
+    if groups < 2 {
+        SIDE
+    } else {
+        ui::type_rail::WIDTH
+    }
 }
 
 /// A block is one type: albums get square covers.
@@ -514,41 +542,46 @@ fn type_groups<'a>(
 pub(super) fn row_span(app: &App, id: &str) -> Option<((f32, f32), (f32, f32))> {
     let state = &app.library;
     let view = state.view_mode();
-    if view == View::Grid || state.soon || state.single() == Some(MediaType::Music) {
+    if state.soon || state.single() == Some(MediaType::Music) {
         return None;
     }
     let listing = super::listed(app, state);
     let single = state.single().map(|media| {
-        Sectioned {
+        let list = Sectioned {
             sections: browse::row_sections(state.current_sort(), &listing.rows, state.rail_fits()),
             alphabet: state.current_sort() == Sort::TitleAz,
             entries: listing.shown.len(),
             cell: card_cell(media),
             window: None,
-            rows: None,
-        }
-        .blocks(state, view)
+            shape: None,
+        };
+        let room = if list.long(state, view) {
+            list.on_rail(state).room()
+        } else {
+            SIDE
+        };
+        (room, list.blocks(state, view))
     });
-    let blocks = single.unwrap_or_else(|| {
+    let (room, blocks) = single.unwrap_or_else(|| {
         let headed =
             |(media, rows): (Option<MediaType>, _)| (media.map_or(0.0, |_| GROUP_HEADER), rows);
-        type_groups(state, &listing)
-            .into_iter()
-            .map(headed)
-            .collect()
+        let groups = type_groups(state, &listing);
+        let room = grouped_room(groups.len());
+        (room, groups.into_iter().map(headed).collect())
     });
+    let width = list_width(app) - SIDE - room;
     let mut top = TOP;
     let mut found = None;
     for (header, rows) in &blocks {
         top += header;
-        let size = RowSize::of(view, is_square(rows))?;
+        let lines = Shape::of(view, is_square(rows)).lines(width);
         if found.is_none()
             && let Some(index) = rows.iter().position(|row| row.lead().id == id)
         {
-            let (from, to) = size.row(index);
-            found = Some((top + from, top + to));
+            let from = top + lines.top(index);
+            found = Some((from, from + lines.cell));
         }
-        top += size.height(rows.len());
+        top += lines.height(rows.len());
     }
     Some((found?, scrolled(app, top + SIDE)))
 }
@@ -821,34 +854,34 @@ pub(super) fn block<'a>(
     };
     // A block is one type: albums get square cells.
     let square = is_square(rows);
-    // The rows of a list come and go as it scrolls: each keeps what it
-    // holds by its entry (`ui::Rows`).
-    let in_rows = |rows: Vec<(u64, Element<'a, AppMessage>)>| {
-        let all = RowSize::of(view, square).map(|size| Built {
+    // The rows and cards of a list come and go as it scrolls: each keeps
+    // what it holds by its entry (`ui::Rows`).
+    let in_rows = |rows: Vec<(u64, Element<'a, AppMessage>)>| -> Element<'a, AppMessage> {
+        let Built {
+            first,
+            count,
+            shape,
+        } = built.unwrap_or(Built {
             first: 0,
             count: rows.len(),
-            size,
+            shape: Shape::of(view, square),
         });
-        match built.or(all) {
-            Some(Built { first, count, size }) => {
-                ui::Rows::new(count, size.height, size.gap, first, rows).into()
+        match shape {
+            Shape::Rows(size) => ui::Rows::new(count, size.height, size.gap, first, rows).into(),
+            Shape::Cells(cell) => {
+                let cells = (cell.max_width, cell.spacing, cell.ratio);
+                ui::Rows::cells(count, cells, first, rows).into()
             }
-            None => Column::with_children(rows.into_iter().map(|(_, row)| row)).into(),
         }
     };
-    let card_height = if square {
-        ALBUM_CARD_HEIGHT
-    } else {
-        CARD_HEIGHT
-    };
     match view {
-        View::Grid => grid(
-            looks.map(|(id, look, on_press)| found(id, ui::entry_card(look, tokens, on_press))),
-        )
-        .fluid(CARD_MAX_WIDTH)
-        .spacing(CARD_SPACING)
-        .height(grid::aspect_ratio(CARD_WIDTH, card_height))
-        .into(),
+        View::Grid => {
+            let cards = looks.map(|(id, look, on_press)| {
+                let key = row_key(&id.0);
+                (key, found(id, ui::entry_card(look, tokens, on_press)))
+            });
+            in_rows(cards.collect())
+        }
         View::List => {
             let rows = looks.map(|(id, look, on_press)| {
                 let key = row_key(&id.0);
@@ -1339,7 +1372,7 @@ mod tests {
             ),
         ];
         for (name, show) in lists {
-            for view in [View::List, View::Text] {
+            for view in [View::List, View::Text, View::Grid] {
                 let what = format!("{name}, {view:?}");
                 let mut app = App::new(Screen::Library);
                 app.today = Date::parse("2026-10-19").unwrap();
@@ -1420,12 +1453,12 @@ mod tests {
                 .expect("every album's row is built")
                 .bounds()
         };
-        let size = RowSize::of(View::List, true).expect("rows");
+        let lines = Shape::of(View::List, true).lines(0.0);
         let first = row(0);
         for index in 0..order.len() {
             let bounds = row(index);
-            assert_eq!(bounds.height, size.height, "album {index}");
-            assert_eq!(bounds.y - first.y, size.row(index).0, "album {index}");
+            assert_eq!(bounds.height, lines.cell, "album {index}");
+            assert_eq!(bounds.y - first.y, lines.top(index), "album {index}");
         }
     }
 

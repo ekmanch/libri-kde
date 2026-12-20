@@ -3616,8 +3616,23 @@ impl App {
                     }
                     self.library.update(message);
                     return match self.library.selected.clone() {
+                        // A grid's cards move with its width, which the
+                        // list has yet to measure.
+                        Some(id) if self.library.view_mode() == library::View::Grid => {
+                            self.library.reveal_measured = Some(id);
+                            Task::none()
+                        }
                         Some(id) => library::reveal(self, &id),
                         None => Task::none(),
+                    };
+                }
+                if let library::Message::GroupsMeasured(measure) = &message {
+                    let resized = measure.width != self.library.list_width;
+                    self.library.update(message);
+                    let waiting = self.library.reveal_measured.take();
+                    return match waiting.filter(|id| self.library.selected.as_ref() == Some(id)) {
+                        Some(id) if resized => library::reveal(self, &id),
+                        _ => Task::none(),
                     };
                 }
                 self.library.update(message);
