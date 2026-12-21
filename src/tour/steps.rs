@@ -2623,6 +2623,50 @@ fn plan_pages(steps: &mut Steps, picks: &Picks) {
             }
         },
     );
+    steps.with(
+        "plans",
+        "plan-row-menu",
+        "The right-click menu on a plan's row",
+        &first,
+        move |c, plan| {
+            open(c, plan);
+            if let Some(entry) = item(c, plan) {
+                let target = Target::PlanRow {
+                    plan: plan.clone(),
+                    entry,
+                };
+                c.menu(target, (520.0, 330.0), None);
+            }
+        },
+    );
+    steps.with(
+        "plans",
+        "plan-row-menu-move",
+        "A plan row's menu with Move to plan open",
+        &first,
+        move |c, plan| {
+            open(c, plan);
+            if let Some(entry) = item(c, plan) {
+                let target = Target::PlanRow {
+                    plan: plan.clone(),
+                    entry,
+                };
+                c.menu(target, (520.0, 330.0), Some(Sub::Move));
+            }
+        },
+    );
+    steps.with(
+        "plans",
+        "plan-removed-toast",
+        "A title removed from a plan: the Undo toast",
+        &first,
+        move |c, plan| {
+            open(c, plan);
+            if let Some(entry) = item(c, plan) {
+                c.plans(plans::Message::DropItem(entry));
+            }
+        },
+    );
 }
 
 fn tags(steps: &mut Steps, picks: &Picks) {

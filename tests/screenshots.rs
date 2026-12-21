@@ -2472,6 +2472,56 @@ fn capture_every_screen() {
                 )));
             }),
         ),
+        // A plan row's right-click menu, on This plan and (for a title
+        // outside the plan) on All, and the Undo toast after a removal.
+        (
+            Screen::Plans,
+            ("plan-row-menu", |app| {
+                let _ = app.update(Message::Plans(plans::Message::ShowPlan(
+                    "christmas-2026".into(),
+                )));
+                let target = MenuTarget::PlanRow {
+                    plan: "christmas-2026".into(),
+                    entry: "movies/klaus-2019".into(),
+                };
+                menu(app, target, (520.0, 250.0), Some(library::menu::Sub::Move));
+            }),
+        ),
+        (
+            Screen::Plans,
+            ("plan-all-menu", |app| {
+                let _ = app.update(Message::Plans(plans::Message::ShowCollection(
+                    "halloween-2026".into(),
+                )));
+                let outside = {
+                    let library = app.repo.library();
+                    let plan = library.plan("halloween-2026").unwrap();
+                    let found = library.entries.iter().find(|entry| {
+                        plan.item_for(&entry.id).is_none()
+                            && plan.tags.iter().any(|tag| entry.tags.contains(tag))
+                    });
+                    found.map(|entry| entry.id.clone())
+                };
+                if let Some(entry) = outside {
+                    let target = MenuTarget::PlanRow {
+                        plan: "halloween-2026".into(),
+                        entry,
+                    };
+                    menu(app, target, (560.0, 420.0), None);
+                }
+            }),
+        ),
+        (
+            Screen::Plans,
+            ("plan-removed-toast", |app| {
+                let _ = app.update(Message::Plans(plans::Message::ShowPlan(
+                    "christmas-2026".into(),
+                )));
+                let _ = app.update(Message::Plans(plans::Message::DropItem(
+                    "movies/klaus-2019".into(),
+                )));
+            }),
+        ),
         // Library source › Your covers: the group, the check's hits and
         // the unused files.
         (

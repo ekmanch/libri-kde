@@ -303,7 +303,7 @@ pub struct App {
     pub mock: bool,
     /// When the message being handled arrived (`update_at`), so a slide
     /// it starts is timed from it.
-    now: Instant,
+    pub(crate) now: Instant,
     /// The screenshot tour while it runs (`LIBRI_SHOT_TOUR`).
     #[cfg(debug_assertions)]
     pub tour: Option<Box<crate::tour::Tour>>,
@@ -576,6 +576,13 @@ pub enum KeyPress {
     Edit,
     /// The Menu key or Shift+F10: the selected title's right-click menu.
     Menu,
+    /// On the selected row of a plan page: Space ticks it, Del takes it
+    /// out of the plan and Ins puts a title of the All tab into it.
+    Space,
+    Delete,
+    Insert,
+    /// Ctrl+Z while the plan screen's toast shows: its Undo.
+    Undo,
 }
 
 impl App {
@@ -2486,6 +2493,15 @@ impl App {
         self.library.released.settle(now);
         self.library.motion.settle(now);
         self.plans.motion.settle(now);
+        // The Undo toast has had its time.
+        if self
+            .plans
+            .toast
+            .as_ref()
+            .is_some_and(|toast| now >= toast.until)
+        {
+            self.plans.toast = None;
+        }
         if self
             .plans
             .tab_slide
@@ -2602,6 +2618,15 @@ impl App {
                 )
                 | Message::History(_)
                 | Message::Show(_) => self.library.menu = None,
+                // On a plan page, anything the page does but follow along.
+                Message::Plans(message)
+                    if !matches!(
+                        message,
+                        plans::Message::Scrolled(_) | plans::Message::Wheel(_)
+                    ) =>
+                {
+                    self.library.menu = None;
+                }
                 _ => {}
             }
         }
@@ -2993,6 +3018,25 @@ impl App {
                 back: modifiers.shift(),
             },
             Key::Named(Named::Backspace) if modifiers.is_empty() => KeyPress::Backspace,
+            // The selected row of a plan page.
+            Key::Named(Named::Space) if modifiers.is_empty() && plans::row_keys_free(self) => {
+                KeyPress::Space
+            }
+            Key::Named(Named::Delete) if modifiers.is_empty() && plans::row_keys_free(self) => {
+                KeyPress::Delete
+            }
+            Key::Named(Named::Insert) if modifiers.is_empty() && plans::row_keys_free(self) => {
+                KeyPress::Insert
+            }
+            Key::Character(c)
+                if modifiers == keyboard::Modifiers::CTRL
+                    && c.eq_ignore_ascii_case("z")
+                    && free
+                    && self.screen == Screen::Plans
+                    && self.plans.toast.is_some() =>
+            {
+                KeyPress::Undo
+            }
             _ => return None,
         };
         Some(Message::Key(press))
@@ -3382,6 +3426,13 @@ impl App {
                     return entry::update(self, entry::Message::Edit(id));
                 }
             }
+            Message::Key(key @ (KeyPress::Space | KeyPress::Delete | KeyPress::Insert)) => {
+                return plans::row_key(self, key);
+            }
+            Message::Key(KeyPress::Undo) => return plans::update(self, plans::Message::Undo),
+            Message::Key(KeyPress::Menu) if plans::row_keys_free(self) => {
+                return library::menu::open_for_plan_row(self);
+            }
             Message::Key(KeyPress::Menu) => {
                 if self.screen == Screen::Library
                     && self.dialog.is_none()
@@ -3393,13 +3444,27 @@ impl App {
                     return library::menu::open_for_selected(self);
                 }
             }
-            // The menu opens on the library itself, never under a dialog.
-            Message::Library(library::Message::OpenMenu(_) | library::Message::OpenMenuAt(..))
-                if self.dialog.is_some()
-                    || self.plan_dialog.is_some()
-                    || self.token_warning
-                    || self.conflict_open
-                    || self.screen != Screen::Library => {}
+            // The menu opens on the library itself, or for a row of a plan
+            // page on that page, never under a dialog.
+            Message::Library(
+                library::Message::OpenMenu(target) | library::Message::OpenMenuAt(target, _),
+            ) if self.dialog.is_some()
+                || self.plan_dialog.is_some()
+                || self.token_warning
+                || self.conflict_open
+                || self.screen
+                    != match target {
+                        library::menu::Target::PlanRow { .. } => Screen::Plans,
+                        _ => Screen::Library,
+                    } => {}
+            // A plan row's menu closes the plan page's popovers too.
+            Message::Library(
+                message @ (library::Message::OpenMenu(library::menu::Target::PlanRow { .. })
+                | library::Message::OpenMenuAt(library::menu::Target::PlanRow { .. }, _)),
+            ) => {
+                self.plans.close_popovers();
+                self.library.update(message);
+            }
             // Home's Just released: the drill-in's slides, and Dismiss.
             Message::Library(library::Message::ReleasedAll) => {
                 self.library.update(library::Message::ReleasedAll);
@@ -3841,6 +3906,9 @@ impl App {
             || entry::is_busy(self)
         {
             subscriptions.push(time::every(Duration::from_millis(16)).map(|_| Message::Tick));
+        } else if self.plans.toast.is_some() {
+            // The clock that takes the Undo toast away (`updated_at`).
+            subscriptions.push(time::every(Duration::from_millis(250)).map(|_| Message::Tick));
         }
         // The drawer's slide, the Coming soon page's slice slide and the
         // slide between Music's tabs draw every frame while they run.

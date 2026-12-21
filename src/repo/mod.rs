@@ -135,6 +135,15 @@ pub enum Operation {
         plan: String,
         entry: String,
     },
+    /// Puts an item taken out of a plan back where it was (Undo): right
+    /// after the item of the entry `after`, first with none, and last
+    /// when that item is gone meanwhile. An item the entry has there
+    /// again is replaced in place.
+    RestorePlanItem {
+        plan: String,
+        item: PlanItem,
+        after: Option<String>,
+    },
     /// Rates a track on an album, or clears it: only rated tracks are
     /// stored. A track is matched by its lookup id when both have one,
     /// else by title, case ignored; `track_id` is stored with a new
@@ -336,6 +345,9 @@ impl Operation {
             }
             Operation::RemovePlanItem { plan, entry } => {
                 format!("Remove {} from {}", title(entry), plan_title(plan))
+            }
+            Operation::RestorePlanItem { plan, item, .. } => {
+                format!("Put {} back in {}", title(&item.entry), plan_title(plan))
             }
             Operation::SetTrackRating {
                 album,
@@ -732,6 +744,22 @@ impl Operation {
                     return Err(RepoError::MissingEntry(entry));
                 }
             }
+            Operation::RestorePlanItem { plan, item, after } => {
+                let plan = plan_mut(library, &plan)?;
+                if let Some(existing) = plan.items.iter_mut().find(|i| i.entry == item.entry) {
+                    *existing = item;
+                } else {
+                    let at = match after {
+                        None => 0,
+                        Some(after) => plan
+                            .items
+                            .iter()
+                            .position(|i| i.entry == after)
+                            .map_or(plan.items.len(), |at| at + 1),
+                    };
+                    plan.items.insert(at, item);
+                }
+            }
         }
         Ok(())
     }
@@ -1060,6 +1088,14 @@ mod summary_tests {
                     entry: id(DRACULA),
                 },
                 format!("Remove {dracula} from {plan}"),
+            ),
+            (
+                Operation::RestorePlanItem {
+                    plan: id(HALLOWEEN),
+                    item: item.clone(),
+                    after: None,
+                },
+                format!("Put {dracula} back in {plan}"),
             ),
             (
                 Operation::SetTrackRating {

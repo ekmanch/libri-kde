@@ -18,6 +18,7 @@ use crate::browse;
 use crate::model::{Entry, EntryStatus, MediaType, Plan, PlanItem};
 use crate::plans::{self as rules, Season, TimelineState};
 use crate::screens::entry;
+use crate::screens::library::menu::{self, Target};
 use crate::screens::library::{self, Motion, Shown};
 use crate::screens::shell::{self, shell};
 use crate::theme::{self, Tokens, font};
@@ -638,16 +639,65 @@ fn plan_row<'a>(
         );
     }
     let selected = app.plans.selected.as_deref() == Some(entry.id.as_str());
-    column![
-        button(content)
-            .width(Fill)
-            .padding([6, 4])
-            .on_press(msg(Message::Select(entry.id.clone())))
-            .style(ui::row_style(tokens, selected, 8.0))
-            .focusable(8.0, tokens),
-        ui::rule(tokens.line.scale_alpha(0.5)),
-    ]
-    .into()
+    let line = button(content)
+        .width(Fill)
+        .padding([6, 4])
+        .on_press(msg(Message::Select(entry.id.clone())))
+        .style(row_look(app, entry, selected, tokens))
+        .focusable(8.0, tokens);
+    row_place(
+        entry,
+        column![
+            with_menu(app, entry, line),
+            ui::rule(tokens.line.scale_alpha(0.5)),
+        ],
+    )
+}
+
+/// A row with the right-click menu of its entry on this plan page.
+fn with_menu<'a>(
+    app: &App,
+    entry: &Entry,
+    row: Element<'a, AppMessage>,
+) -> Element<'a, AppMessage> {
+    match app.plans.plan_id() {
+        Some(plan) => menu::area(
+            Target::PlanRow {
+                plan: plan.to_owned(),
+                entry: entry.id.clone(),
+            },
+            row,
+        ),
+        None => row,
+    }
+}
+
+/// The row under its id, so the Menu key finds where it is.
+fn row_place<'a>(
+    entry: &Entry,
+    row: impl Into<Element<'a, AppMessage>>,
+) -> Element<'a, AppMessage> {
+    container(row).id(super::row_id(&entry.id)).into()
+}
+
+/// A row's fills: the selection gray when selected, and the hover fill
+/// for as long as the right-click menu is open on it.
+fn row_look(
+    app: &App,
+    entry: &Entry,
+    selected: bool,
+    tokens: &Tokens,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style + use<> {
+    let marked = !selected && app.library.menu_on_plan_row(&entry.id);
+    let base = ui::row_style(tokens, selected, 8.0);
+    let hover = tokens.hover;
+    move |theme, status| {
+        let mut style = base(theme, status);
+        if marked {
+            style.background = Some(Background::Color(hover));
+        }
+        style
+    }
 }
 
 /// The timeline: one row per bucket, the date on the left, a rail filled
@@ -753,22 +803,25 @@ fn timeline_item<'a>(
         ));
     let selected = app.plans.selected.as_deref() == Some(entry.id.as_str());
     let tokens = *tokens;
-    button(content)
+    let look = row_look(app, entry, selected, &tokens);
+    let line = button(content)
         .width(Fill)
         .padding([8, 12])
         .on_press(msg(Message::Select(entry.id.clone())))
         .style(move |theme, status| {
-            let mut style = ui::row_style(&tokens, selected, 8.0)(theme, status);
+            let mut style = look(theme, status);
             if style.background.is_none() {
                 style.background = Some(Background::Color(theme::card_background(&tokens)));
             }
             style
         })
-        .focusable(8.0, &tokens)
+        .focusable(8.0, &tokens);
+    row_place(entry, with_menu(app, entry, line))
 }
 
-/// All of the plan's tags: by type, with "In plan" or a + to add. A
-/// click on a row opens its details; the + only adds.
+/// All of the plan's tags: by type, every row ending in the same button,
+/// a ✓ for a title in the plan and a + for one outside it. A click on a
+/// row opens its details; the button only takes out or adds.
 fn collection<'a>(
     app: &'a App,
     plan: &'a Plan,
@@ -803,22 +856,33 @@ fn collection<'a>(
                         .width(Fill),
                     )
                     .push(text(status).size(12).color(tokens.sub));
-                content = if in_plan {
-                    content.push(pill("In plan", tokens))
+                content = content.push(if in_plan {
+                    ui::tooltip(
+                        in_plan_toggle(tokens, msg(Message::DropItem(entry.id.clone()))),
+                        format!("Remove from {}", plan.title()),
+                        tokens,
+                    )
                 } else {
-                    content.push(plus(tokens, msg(Message::AddItem(entry.id.clone()))))
-                };
+                    ui::tooltip(
+                        plus(tokens, 28.0, msg(Message::AddItem(entry.id.clone()))),
+                        format!("Add to {}", plan.title()),
+                        tokens,
+                    )
+                });
                 let selected = app.plans.selected.as_deref() == Some(entry.id.as_str());
-                column![
-                    button(content)
-                        .width(Fill)
-                        .padding([6, 4])
-                        .on_press(msg(Message::Select(entry.id.clone())))
-                        .style(ui::row_style(tokens, selected, 8.0))
-                        .focusable(8.0, tokens),
-                    ui::rule(tokens.line.scale_alpha(0.5))
-                ]
-                .into()
+                let line = button(content)
+                    .width(Fill)
+                    .padding([6, 4])
+                    .on_press(msg(Message::Select(entry.id.clone())))
+                    .style(row_look(app, entry, selected, tokens))
+                    .focusable(8.0, tokens);
+                row_place(
+                    entry,
+                    column![
+                        with_menu(app, entry, line),
+                        ui::rule(tokens.line.scale_alpha(0.5))
+                    ],
+                )
             });
             section(
                 media,
@@ -870,21 +934,86 @@ pub(super) fn pool_entries<'a>(app: &'a App, plan: &Plan) -> Vec<&'a Entry> {
 /// How many rows "Add to this plan" lists.
 const POOL_ROWS: usize = 40;
 
-/// A 30 px outlined +.
-fn plus<'a>(tokens: &Tokens, on_press: AppMessage) -> Element<'a, AppMessage> {
+/// An outlined +, `size` px: 30 in "Add to this plan", 28 on All.
+fn plus<'a>(tokens: &Tokens, size: f32, on_press: AppMessage) -> Element<'a, AppMessage> {
     let tokens = *tokens;
+    let radius = (size / 4.0).round();
     button(container(ui::icon(Icon::Plus, 14.0, tokens.text)).center(Fill))
-        .width(30)
-        .height(30)
+        .width(size)
+        .height(size)
         .padding(0)
         .on_press(on_press)
         .style(move |_, status| button::Style {
             background: matches!(status, button::Status::Hovered)
                 .then_some(Background::Color(tokens.hover)),
-            border: Border::default().rounded(8).width(1).color(tokens.line),
+            border: Border::default()
+                .rounded(radius)
+                .width(1)
+                .color(tokens.line),
             ..button::Style::default()
         })
-        .focusable(8.0, &tokens)
+        .focusable(radius, &tokens)
+}
+
+/// The All tab's ✓ on a title in the plan, where the others have their
+/// +: the check on the sidebar's selection tint. A click takes the title
+/// out of the plan; the pointer over it only brightens the fill.
+fn in_plan_toggle<'a>(tokens: &Tokens, on_press: AppMessage) -> Element<'a, AppMessage> {
+    let tokens = *tokens;
+    button(container(ui::icon(Icon::Check, 12.0, tokens.text)).center(Fill))
+        .width(28)
+        .height(28)
+        .padding(0)
+        .on_press(on_press)
+        .style(move |_, status| {
+            let fill = match status {
+                button::Status::Hovered | button::Status::Pressed => {
+                    theme::mix_white(tokens.nav_selected, 0.08)
+                }
+                _ => tokens.nav_selected,
+            };
+            button::Style {
+                background: Some(Background::Color(fill)),
+                border: Border::default().rounded(7),
+                ..button::Style::default()
+            }
+        })
+        .focusable(7.0, &tokens)
+}
+
+/// The Undo toast at the foot of the plan screen, over the content's
+/// middle: what was removed, and Undo in the accent ink.
+pub(super) fn toast<'a>(app: &'a App) -> Element<'a, AppMessage> {
+    let Some(toast) = &app.plans.toast else {
+        return space().into();
+    };
+    let tokens = app.tokens();
+    let ink = tokens.ink;
+    let undo = button(text("Undo").size(13.5).font(font::SEMIBOLD))
+        .padding([2, 4])
+        .on_press(msg(Message::Undo))
+        .style(move |_, _| button::Style {
+            text_color: ink,
+            ..button::Style::default()
+        })
+        .focusable(4.0, &tokens);
+    let panel = container(
+        row![
+            text(&toast.text).size(13.5).wrapping(text::Wrapping::None),
+            undo
+        ]
+        .spacing(14)
+        .align_y(Center),
+    )
+    .padding(Padding::new(10.0).left(16).right(12))
+    .style(move |_| ui::panel_style(&tokens, 10.0));
+    container(panel)
+        .width(Fill)
+        .height(Fill)
+        .center_x(Fill)
+        .align_bottom(Fill)
+        .padding(Padding::new(0.0).left(shell::SIDEBAR_WIDTH).bottom(44))
+        .into()
 }
 
 /// "Add to this plan": entries with the plan's tags not in it yet (wanted
@@ -928,7 +1057,7 @@ fn pool<'a>(
                 .width(Fill)
                 .clip(true),
             )
-            .push(plus(tokens, msg(Message::AddItem(entry.id.clone()))));
+            .push(plus(tokens, 30.0, msg(Message::AddItem(entry.id.clone()))));
         column![
             container(content).padding([6, 0]),
             ui::rule(tokens.line.scale_alpha(0.5))

@@ -10,6 +10,10 @@
 //! Add to library, View cover, Unfollow and Not interested. Unfollow names the follow
 //! the title was found for, or opens a submenu when there are several,
 //! and writes the same setting as the Following window.
+//!
+//! A row of a plan page has the title's menu too (2026-12-22), under the
+//! plan's own section or, for a title outside the plan, "Add to <plan>";
+//! the plan screen draws this same layer over itself.
 
 use iced::{Element, Point, Task};
 
@@ -45,6 +49,14 @@ pub enum Target {
     /// or "id#season"): the title's own menu, with Dismiss and Dismiss
     /// all.
     Released(String),
+    /// A row of a plan page, on This plan or All: the title's own menu
+    /// under the plan's section (the tick, Rewatch, the plan note, the
+    /// dates, Move to plan, Remove from this plan), or under "Add to
+    /// <plan>" for a title All lists from outside the plan.
+    PlanRow {
+        plan: String,
+        entry: String,
+    },
 }
 
 impl Target {
@@ -52,7 +64,7 @@ impl Target {
     /// released row names.
     pub fn entry_id(&self) -> Option<&str> {
         match self {
-            Target::Entry(id) => Some(id),
+            Target::Entry(id) | Target::PlanRow { entry: id, .. } => Some(id),
             Target::Released(key) | Target::Part(key) => Some(key.split('#').next().unwrap_or(key)),
             _ => None,
         }
@@ -66,6 +78,8 @@ pub enum Sub {
     Plan,
     /// The follows a found title can be unfollowed by.
     Unfollow,
+    /// The other plans a plan's item can move to.
+    Move,
 }
 
 impl Sub {
@@ -124,6 +138,18 @@ pub enum Action {
     /// A Just released row's "Dismiss" and "Dismiss all".
     Dismiss,
     DismissAll,
+    /// A plan row's "Mark as done" or "Mark as not done".
+    PlanDone,
+    /// Its "Rewatch" (Reread, Replay, Relisten), on or off.
+    PlanRepeat,
+    /// "Plan note…" and "Dates…": the details, at that field.
+    PlanNote,
+    PlanDates,
+    /// A plan of the Move to plan submenu, by its id.
+    MoveToPlan(String),
+    /// "Remove from this plan", and "Add to <plan>" for a title outside.
+    PlanRemove,
+    PlanAdd,
 }
 
 /// A row of the menu, or the line between two groups.
@@ -270,6 +296,48 @@ pub fn items(app: &App, target: &Target) -> Option<(String, Vec<Item>)> {
             items.splice(at..at, [Item::Separator, hide]);
             Some((format!("{title} · {label}"), items))
         }
+        Target::PlanRow { plan, entry } => {
+            // The plan's section, then the usual title menu.
+            let (title, rest) = items(app, &Target::Entry(entry.clone()))?;
+            let plan = library.plan(plan)?;
+            let Some(item) = plan.item_for(entry) else {
+                let add = row(&format!("Add to {}", plan.title()), "Ins", Action::PlanAdd);
+                let items = [add, Item::Separator].into_iter().chain(rest).collect();
+                return Some((title, items));
+            };
+            let media = library.entry(entry)?.media;
+            let done = if item.done {
+                "Mark as not done"
+            } else {
+                "Mark as done"
+            };
+            let repeat = if item.repeat { "On" } else { "Off" };
+            let mut items = vec![
+                row(done, "Space", Action::PlanDone),
+                row(
+                    crate::plans::repeat_label(media),
+                    repeat,
+                    Action::PlanRepeat,
+                ),
+                row("Plan note…", "", Action::PlanNote),
+                row("Dates…", "", Action::PlanDates),
+            ];
+            if !move_targets(app, &plan.id, entry).is_empty() {
+                items.push(opens("Move to plan", "", Sub::Move));
+            }
+            items.push(Item::Row {
+                look: RowLook {
+                    label: "Remove from this plan".into(),
+                    hint: "Del".into(),
+                    danger: true,
+                    ..RowLook::default()
+                },
+                does: Does::Run(Action::PlanRemove),
+            });
+            items.push(Item::Separator);
+            items.extend(rest);
+            Some((format!("{title} · {}", plan.title()), items))
+        }
         Target::Released(key) => {
             // The usual title menu, with the two ways out of the list
             // before Copy title.
@@ -378,6 +446,16 @@ pub fn items(app: &App, target: &Target) -> Option<(String, Vec<Item>)> {
     }
 }
 
+/// The plans an item of `plan` can move to: the others, less those that
+/// have the entry already.
+fn move_targets<'a>(app: &'a App, plan: &str, entry: &str) -> Vec<&'a crate::model::Plan> {
+    let plans = &app.repo.library().plans;
+    plans
+        .iter()
+        .filter(|other| other.id != plan && other.item_for(entry).is_none())
+        .collect()
+}
+
 /// How many albums and songs of the artist are saved.
 fn saved_by(app: &App, name: &str) -> (usize, usize) {
     let mine = app
@@ -413,6 +491,19 @@ pub fn sub_items(app: &App, target: &Target, sub: Sub) -> Vec<SubItem> {
     let Some(entry) = target.entry_id().and_then(|id| library.entry(id)) else {
         return Vec::new();
     };
+    if sub == Sub::Move {
+        let Target::PlanRow { plan, .. } = target else {
+            return Vec::new();
+        };
+        return move_targets(app, plan, &entry.id)
+            .into_iter()
+            .map(|other| SubItem::Row {
+                label: other.title(),
+                on: false,
+                action: Action::MoveToPlan(other.id.clone()),
+            })
+            .collect();
+    }
     match sub {
         Sub::Status => EntryStatus::options_for(entry.media)
             .iter()
@@ -442,7 +533,7 @@ pub fn sub_items(app: &App, target: &Target, sub: Sub) -> Vec<SubItem> {
             });
             rows
         }
-        Sub::Unfollow => Vec::new(),
+        Sub::Unfollow | Sub::Move => Vec::new(),
     }
 }
 
@@ -548,6 +639,7 @@ pub fn run(app: &mut App, action: Action) -> Task<AppMessage> {
                 run_on_entry(app, id, action)
             }
         },
+        Target::PlanRow { plan, entry } => run_on_plan_row(app, plan, entry, action),
         Target::Released(key) => match action {
             Action::Dismiss => app.act(msg(Message::ReleasedDismiss(vec![key]))),
             Action::DismissAll => {
@@ -561,6 +653,70 @@ pub fn run(app: &mut App, action: Action) -> Task<AppMessage> {
             }
         },
     }
+}
+
+/// A plan row's items: the plan's own, and the title's as they go on a
+/// plan page, where the details are the plan's panel and Delete… asks
+/// "this plan or everywhere" for a title in the plan.
+fn run_on_plan_row(app: &mut App, plan: String, id: String, action: Action) -> Task<AppMessage> {
+    let send = |app: &mut App, message: plans::Message| app.act(AppMessage::Plans(message));
+    let in_plan = app
+        .repo
+        .library()
+        .plan(&plan)
+        .is_some_and(|p| p.item_for(&id).is_some());
+    let details = |app: &mut App| {
+        if app.plans.selected.as_deref() == Some(id.as_str()) {
+            Task::none()
+        } else {
+            send(app, plans::Message::Select(id.clone()))
+        }
+    };
+    match action {
+        Action::PlanDone => send(app, plans::Message::ToggleDone(id)),
+        Action::PlanRepeat => {
+            plans::toggle_repeat(app, &plan, &id);
+            Task::none()
+        }
+        Action::PlanNote => plans::edit_note(app, &id),
+        Action::PlanDates => plans::edit_dates(app, &id),
+        Action::MoveToPlan(to) => {
+            plans::move_item(app, &plan, &to, &id);
+            Task::none()
+        }
+        Action::PlanRemove => send(app, plans::Message::DropItem(id)),
+        Action::PlanAdd => send(app, plans::Message::AddItem(id)),
+        Action::Open => details(app),
+        Action::Rate => {
+            let shown = details(app);
+            let open = if app.library.details_rating_open {
+                Task::none()
+            } else {
+                app.act(AppMessage::Entry(entry::Message::ToggleDetailsRating))
+            };
+            Task::batch([shown, open])
+        }
+        Action::Delete if in_plan => send(app, plans::Message::RemoveItem(id)),
+        action => run_on_entry(app, id, action),
+    }
+}
+
+/// The Menu key or Shift+F10 on a plan page: the menu for the selected
+/// row, at the row when the list shows it.
+pub fn open_for_plan_row(app: &App) -> Task<AppMessage> {
+    let (Some(plan), Some(entry)) = (app.plans.plan_id(), app.plans.selected.clone()) else {
+        return Task::none();
+    };
+    let plan = plan.to_owned();
+    let locate = super::reveal::Locate::new(plans::LIST_ID, &plans::row_id(&entry));
+    iced::advanced::widget::operate(locate).map(move |at: Option<Point>| {
+        let at = at.map(|corner| Point::new(corner.x + KEY_INSET, corner.y + KEY_INSET));
+        let target = Target::PlanRow {
+            plan: plan.clone(),
+            entry: entry.clone(),
+        };
+        msg(Message::OpenMenuAt(target, at))
+    })
 }
 
 /// A found title's items: what a click, + Add or the preview's buttons

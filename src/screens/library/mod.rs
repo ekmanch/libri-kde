@@ -1272,6 +1272,12 @@ impl State {
         matches!(&self.menu, Some(menu::Menu { target: menu::Target::Entry(on), .. }) if on == id)
     }
 
+    /// Whether the right-click menu is open on the plan page's row of
+    /// the entry `id`, which keeps the hover fill meanwhile.
+    pub fn menu_on_plan_row(&self, id: &str) -> bool {
+        matches!(&self.menu, Some(menu::Menu { target: menu::Target::PlanRow { entry, .. }, .. }) if entry == id)
+    }
+
     /// Whether the right-click menu is open on the Coming soon row of
     /// the later part with this key.
     pub fn menu_on_part(&self, key: &str) -> bool {

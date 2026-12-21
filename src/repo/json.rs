@@ -59,6 +59,10 @@ pub fn encode(operation: &Operation) -> Value {
             "removePlanItem",
             json!({ "planId": plan, "entryId": entry }),
         ),
+        Operation::RestorePlanItem { plan, item, after } => (
+            "restorePlanItem",
+            json!({ "planId": plan, "item": item, "afterEntryId": after }),
+        ),
         Operation::SetTrackRating {
             album,
             title,
@@ -222,6 +226,11 @@ pub fn decode(value: &Value) -> Result<Operation, String> {
             plan: string("planId")?,
             entry: string("entryId")?,
         },
+        "restorePlanItem" => Operation::RestorePlanItem {
+            plan: string("planId")?,
+            item: field::<PlanItem>(op, value, "item")?,
+            after: value["afterEntryId"].as_str().map(str::to_owned),
+        },
         "rateTrack" => Operation::SetTrackRating {
             album: string("entryId")?,
             title: value["track"]["title"]
@@ -371,11 +380,21 @@ mod tests {
             },
             Operation::SetPlanItem {
                 plan: plan.id.clone(),
-                item,
+                item: item.clone(),
             },
             Operation::RemovePlanItem {
                 plan: plan.id.clone(),
                 entry: id(),
+            },
+            Operation::RestorePlanItem {
+                plan: plan.id.clone(),
+                item: item.clone(),
+                after: Some(id()),
+            },
+            Operation::RestorePlanItem {
+                plan: plan.id.clone(),
+                item,
+                after: None,
             },
             Operation::SetTrackRating {
                 album: "music/album".into(),

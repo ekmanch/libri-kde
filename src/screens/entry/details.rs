@@ -1161,6 +1161,7 @@ fn in_plan<'a>(
         font::REGULAR,
         tokens,
     )
+    .id(plans::NOTE_ID)
     .on_submit(AppMessage::Plans(plans::Message::SaveItemNote));
     let mut note = Column::new().spacing(5).push(field);
     if draft.is_some_and(|draft| draft.trim() != item.note) {
