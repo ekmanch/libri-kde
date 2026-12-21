@@ -28,8 +28,8 @@ use crate::app::{App, Message as AppMessage};
 use crate::artwork::Wants;
 use crate::lookup::split::SeasonSplit;
 use crate::lookup::{
-    self, ArtistHit, GamePlatform, Match, MusicList, MusicPage, MusicRequest, MusicScope,
-    SearchResult, Service,
+    self, ArtistHit, Catalog, GamePlatform, Match, MusicList, MusicPage, MusicRequest, MusicScope,
+    Record, SearchResult, Service, songs,
 };
 use crate::model::{
     BookFormat, Date, Entry, EntryKind, EntryStatus, Library, MediaType, PlanItem, Released,
@@ -252,36 +252,42 @@ pub struct MusicLookup {
     pub asked_years: HashSet<String>,
     /// The search the date asks belong to: they stop once another starts.
     pub epoch: Epoch,
-    /// The extended search for the words and the scope on show.
+    /// What kind of record those albums are, asked with their dates.
+    pub records: HashMap<String, Record>,
+    /// The extended search: whether the lists are the second catalog's.
     pub extended: Extended,
-    /// What it added: the rows the first search had not shown, listed
-    /// under "More results".
-    pub extra: Vec<Match>,
+    /// Everything the list has loaded, as the catalog gave it: the rows
+    /// (`Form::results`) are made from it, the songs one row per song and
+    /// artist (`Form::regroup`).
+    pub hits: Vec<Match>,
+    /// The songs of the list with their releases, in the rows' order
+    /// before the filter; empty for albums.
+    pub groups: Vec<songs::Group>,
+    /// The group of each row, while the rows are songs.
+    pub row_groups: Vec<usize>,
+    /// The song whose releases are listed in place of the rows
+    /// ("2 versions ›"), by its group's key.
+    pub versions: Option<String>,
+    /// What is typed in the filter of an artist's songs.
+    pub filter: String,
 }
 
-/// Where the music lookup's extended search stands. It asks the second
-/// catalog once for the words and the scope (Albums or Songs), and only
-/// when its button is pressed; other words or the other scope start over.
+/// Where the music lookup's extended search stands. Its link asks the
+/// second catalog for the list on show; once that answers, every list
+/// (the search's, an artist's, a song's releases) is the second catalog's
+/// until "Back to standard results" or other words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Extended {
-    /// Not asked: the button is offered.
+    /// The standard results; the link is offered.
     #[default]
     Idle,
-    /// The second catalog is being asked ("Searching…").
+    /// The second catalog is being asked ("Searching…"); the standard
+    /// rows stay meanwhile.
     Searching,
-    /// It added rows under "More results".
-    More,
-    /// It found nothing the first search had not shown.
-    Nothing,
-    /// It could not be asked; the button stays, to try again.
+    /// The lists are the second catalog's ("Extended results").
+    On,
+    /// It could not be asked; the link stays, to try again.
     Failed(lookup::FailureKind),
-}
-
-impl Extended {
-    /// It has answered, with rows or without: "Still not listed?".
-    pub fn has_run(self) -> bool {
-        matches!(self, Extended::More | Extended::Nothing)
-    }
 }
 
 /// The generation of the music search a date ask belongs to, shared with
@@ -319,27 +325,65 @@ impl MusicLookup {
             .or_else(|| self.years.get(MusicLookup::album_key(found)).copied())
     }
 
-    /// The extended search's rows go and it is offered again; an answer
-    /// still on its way is for an older search and is dropped by its
-    /// generation.
-    fn drop_extended(&mut self) {
-        self.extended = Extended::Idle;
-        self.extra.clear();
+    /// A hit with what was asked about its album since: the date and the
+    /// kind of record.
+    fn with_album_facts(&self, found: &Match) -> Match {
+        let key = MusicLookup::album_key(found);
+        Match {
+            released: self.released(found),
+            record: found.record.or_else(|| self.records.get(key).copied()),
+            ..found.clone()
+        }
     }
 
-    /// Whether two rows are one record to the eye: the same title by the
-    /// same artist, and for a song on the same album. The two catalogs
-    /// share no ids.
-    pub fn same_record(a: &Match, b: &Match) -> bool {
-        let same = |a: &Option<String>, b: &Option<String>| {
-            lookup::text::same_title(
-                a.as_deref().unwrap_or_default(),
-                b.as_deref().unwrap_or_default(),
-            )
+    /// The catalog the lists are read from.
+    pub fn catalog(&self) -> Catalog {
+        if self.extended == Extended::On {
+            Catalog::Extended
+        } else {
+            Catalog::Standard
+        }
+    }
+
+    /// The standard results again, and the link offered; an answer of
+    /// the second catalog still on its way is dropped by its generation
+    /// or its catalog.
+    fn drop_extended(&mut self) {
+        self.extended = Extended::Idle;
+    }
+
+    /// The song whose releases are listed, when one is.
+    pub fn versions_open(&self) -> Option<&songs::Group> {
+        let key = self.versions.as_deref()?;
+        self.groups.iter().find(|group| group.key == key)
+    }
+
+    /// How many releases the song of row `index` is on; 1 for an album's
+    /// row and inside a song's releases.
+    pub fn versions_of(&self, index: usize) -> usize {
+        if self.versions.is_some() {
+            return 1;
+        }
+        self.row_groups
+            .get(index)
+            .and_then(|group| self.groups.get(*group))
+            .map_or(1, |group| group.versions.len())
+    }
+
+    /// The section a row of an artist's songs opens: the first row of
+    /// each.
+    pub fn section_at(&self, index: usize) -> Option<songs::Section> {
+        if self.artist.is_none() || self.versions.is_some() {
+            return None;
+        }
+        let section = |row: usize| {
+            self.row_groups
+                .get(row)
+                .and_then(|group| self.groups.get(*group))
+                .map(songs::Group::section)
         };
-        lookup::text::same_title(&a.title, &b.title)
-            && same(&a.creator, &b.creator)
-            && same(&a.album, &b.album)
+        let own = section(index)?;
+        (index == 0 || section(index - 1) != Some(own)).then_some(own)
     }
 }
 
@@ -370,12 +414,8 @@ pub enum Pending {
         generation: u64,
         request: MusicRequest,
     },
-    /// The second music catalog asked for the words and the scope.
-    Extended {
-        generation: u64,
-        query: String,
-        scope: MusicScope,
-    },
+    /// The filter of an artist's songs takes the keyboard.
+    FocusFilter,
     /// The dates of the albums of music rows that came without one, asked
     /// one by one until another search starts.
     MusicYears {
@@ -647,18 +687,21 @@ pub enum Message {
         request: MusicRequest,
         result: Result<MusicPage, lookup::Failure>,
     },
-    /// The date of a music row's album came.
+    /// The date of a music row's album came, and what kind of record it
+    /// is.
     MusicYear {
         album: String,
         released: Option<Released>,
+        record: Option<Record>,
     },
     /// "Try extended search": the second music catalog is asked.
     ExtendedSearch,
-    /// Its answer came.
-    Extended {
-        generation: u64,
-        result: Result<Vec<Match>, lookup::Failure>,
-    },
+    /// "Back to standard results".
+    StandardResults,
+    /// A song row's "2 versions ›": its releases, in place of the rows.
+    OpenVersions(usize),
+    /// The filter of an artist's songs was typed in.
+    SongFilter(String),
     /// A matching artist's "All albums ›" or "All songs ›".
     OpenArtist(usize),
     /// "‹ Back to results for …": the search's list again.
@@ -982,89 +1025,145 @@ impl Form {
         &self.results.matches
     }
 
-    /// What the extended search added, under "More results".
-    pub fn extra(&self) -> &[Match] {
-        if self.media == MediaType::Music {
-            &self.music.extra
-        } else {
-            &[]
-        }
-    }
-
-    /// Every row of the lookup's list, as the arrow keys walk it: the
-    /// matches, then what the extended search added.
+    /// Every row of the lookup's list, as the arrow keys walk it.
     pub fn rows(&self) -> impl Iterator<Item = &Match> {
-        self.matches().iter().chain(self.extra())
+        self.matches().iter()
     }
 
     /// Whether extended search is offered: after every finished music
-    /// search, with rows or without, until it has answered; never inside
-    /// one artist's list.
+    /// search, with rows or without, in an artist's list and a song's
+    /// releases too, until the extended results are on show.
     pub fn offers_extended(&self) -> bool {
         self.media == MediaType::Music
             && (self.editing.is_none() || self.again)
-            && self.music.artist.is_none()
             && !self.query.trim().is_empty()
             && !self.searching
             && self.lookup_state() == lookup::LookupState::Results
-            && !self.music.extended.has_run()
+            && self.music.extended != Extended::On
     }
 
-    /// Asks the second music catalog for the words and the scope on show:
-    /// at once from the fake or when the answer is remembered.
+    /// Asks the second music catalog for the list on show (the search's
+    /// or the open artist's): at once from the fake or when the answer is
+    /// remembered. The standard rows stay until it answers.
     fn extended_search(&mut self, ctx: &Context) {
         if !self.offers_extended() || self.music.extended == Extended::Searching {
             return;
         }
-        let (query, scope) = (self.query.trim().to_owned(), self.scope());
+        let request = MusicRequest {
+            list: self.music_list(),
+            scope: self.scope(),
+            cursor: 0,
+            catalog: Catalog::Extended,
+        };
+        self.music.extended = Extended::Searching;
         let ready = if ctx.service.is_instant() {
-            Some(ctx.service.extended_music(&query, scope))
+            Some(ctx.service.music_page(&request))
         } else {
-            ctx.service.cached_extended(&query, scope).map(Ok)
+            ctx.service.cached_music(&request).map(Ok)
         };
         if let Some(result) = ready {
-            self.extended_answer(self.search_generation, result);
+            self.music_answer(self.search_generation, request, result, ctx);
             return;
         }
-        self.music.extended = Extended::Searching;
-        self.pending.push(Pending::Extended {
+        self.pending.push(Pending::Music {
             generation: self.search_generation,
-            query,
-            scope,
+            request,
         });
     }
 
-    /// The second catalog's answer: what the first search does not show
-    /// is listed under "More results". One for older words or the other
-    /// scope is ignored.
-    fn extended_answer(&mut self, generation: u64, result: Result<Vec<Match>, lookup::Failure>) {
-        if generation != self.search_generation || self.media != MediaType::Music {
+    /// "Back to standard results": the standard catalog's results for the
+    /// same words. An artist of the second catalog is no artist of the
+    /// first, so the list is the search's again.
+    fn standard_results(&mut self, ctx: &Context) {
+        if self.music.extended != Extended::On {
             return;
         }
-        let found = match result {
-            Ok(found) => found,
-            Err(failure) => {
-                self.music.extended = Extended::Failed(failure.kind);
-                return;
-            }
-        };
-        let mut fresh: Vec<Match> = Vec::new();
-        for hit in found {
-            if !self
-                .matches()
-                .iter()
-                .chain(&fresh)
-                .any(|m| MusicLookup::same_record(m, &hit))
-            {
-                fresh.push(hit);
-            }
+        self.music.drop_extended();
+        self.music.artist = None;
+        self.picked = None;
+        self.music_search(ctx, true);
+    }
+
+    /// How many albums or songs the music list holds, a song counted
+    /// once however many releases it is on: an artist's songs as they are
+    /// loaded, a search's by the catalog's count less the releases folded
+    /// into the songs so far. `None` while an artist's albums are not
+    /// counted.
+    pub fn music_count(&self) -> Option<usize> {
+        let music = &self.music;
+        if self.scope() != MusicScope::Songs {
+            return music
+                .total
+                .or_else(|| music.next.is_none().then_some(music.hits.len()));
         }
-        self.music.extended = if fresh.is_empty() {
-            Extended::Nothing
+        let songs = music.groups.len();
+        if music.artist.is_some() {
+            return Some(songs);
+        }
+        let folded = music.hits.len().saturating_sub(songs);
+        Some(
+            music
+                .total
+                .unwrap_or(music.hits.len())
+                .saturating_sub(folded)
+                .max(songs),
+        )
+    }
+
+    /// The rows from what the music list has loaded: an album each as it
+    /// came; the songs one row per song and artist (`lookup::songs`), a
+    /// search's ranked by the words typed and an artist's in their
+    /// sections, narrowed by the filter; or, with a song's releases open,
+    /// those. Run again whenever a page, an album's date or kind, the
+    /// filter or the open song changes; the picked row stays picked.
+    fn regroup(&mut self) {
+        if self.media != MediaType::Music {
+            return;
+        }
+        let query = self.query.trim().to_owned();
+        let songs_listed = self.scope() == MusicScope::Songs;
+        let music = &mut self.music;
+        music.row_groups.clear();
+        if !songs_listed {
+            music.groups.clear();
+            music.versions = None;
+            self.results.matches = music.hits.clone();
         } else {
-            Extended::More
-        };
-        self.music.extra = fresh;
+            let mut groups = songs::group(music.hits.iter().map(|m| music.with_album_facts(m)));
+            if music.artist.is_some() {
+                songs::by_section(&mut groups);
+            } else {
+                songs::rank(&mut groups, &query);
+            }
+            music.groups = groups;
+            let mut rows: Vec<Match> = Vec::new();
+            if let Some(open) = music.versions_open() {
+                rows.extend(open.versions.iter().map(|m| Match {
+                    title: songs::base_title(&m.title).to_owned(),
+                    ..m.clone()
+                }));
+            } else {
+                music.versions = None;
+                let filter = if music.artist.is_some() {
+                    music.filter.trim()
+                } else {
+                    ""
+                };
+                for (index, group) in music.groups.iter().enumerate() {
+                    if filter.is_empty() || songs::title_holds(group, filter) {
+                        rows.push(group.row());
+                        music.row_groups.push(index);
+                    }
+                }
+            }
+            self.results.matches = rows;
+        }
+        self.picked = self.picked_match.as_ref().and_then(|p| {
+            self.results
+                .matches
+                .iter()
+                .position(|m| m.source == p.source)
+        });
     }
 
     /// The match the form was filled from, while its id is the form's.
@@ -1187,7 +1286,18 @@ impl Form {
     /// back at its top). The fake and a remembered page answer on the spot.
     fn music_search(&mut self, ctx: &Context, now: bool) {
         self.search_generation += 1;
-        self.music.drop_extended();
+        // An ask of the second catalog still on its way was for the list
+        // before this one.
+        if self.music.extended != Extended::On {
+            self.music.drop_extended();
+        }
+        // The rows stay while a typed search is on its way: the songs
+        // again, not the releases of one or what a filter left.
+        let narrowed = self.music.versions.take().is_some() || !self.music.filter.is_empty();
+        self.music.filter.clear();
+        if narrowed {
+            self.regroup();
+        }
         self.music.epoch.set(self.search_generation);
         self.fetching = None;
         self.music.next = None;
@@ -1196,17 +1306,25 @@ impl Form {
         self.music.more_failed = false;
         if now {
             self.pending.push(Pending::ScrollTop);
+            // An artist's songs open with their filter ready to type in.
+            if self.music.artist.is_some() && self.scope() == MusicScope::Songs {
+                self.pending.push(Pending::FocusFilter);
+            }
         }
         let request = MusicRequest {
             list: self.music_list(),
             scope: self.scope(),
             cursor: 0,
+            catalog: self.music.catalog(),
         };
         if matches!(&request.list, MusicList::Search(q) if q.is_empty()) {
             self.results = SearchResult {
                 complete: true,
                 ..SearchResult::default()
             };
+            self.music.hits.clear();
+            self.music.groups.clear();
+            self.music.row_groups.clear();
             self.music.artists.clear();
             self.searching = false;
             return;
@@ -1223,6 +1341,9 @@ impl Form {
         self.searching = true;
         if now {
             self.results = SearchResult::default();
+            self.music.hits.clear();
+            self.music.groups.clear();
+            self.music.row_groups.clear();
             self.music.artists.clear();
             self.pending.push(Pending::Music {
                 generation: self.search_generation,
@@ -1246,6 +1367,7 @@ impl Form {
             list: self.music_list(),
             scope: self.scope(),
             cursor,
+            catalog: self.music.catalog(),
         };
         self.music.loading_more = true;
         self.music.more_failed = false;
@@ -1260,10 +1382,13 @@ impl Form {
         });
     }
 
-    /// A page of the music lookup: the first replaces the rows and the
-    /// artists, a later one adds to them (an artist's songs once each, as
-    /// a single repeats its album's). Then the dates of the rows that came
-    /// without one are asked.
+    /// A page of the music lookup: the first replaces what the list had
+    /// loaded and the artists, a later one adds to it, and the rows are
+    /// made again (`regroup`). The second catalog's first answer while its
+    /// link reads "Searching…" turns the extended results on; its failure
+    /// leaves the standard rows and the link. Then the dates and kinds of
+    /// the albums of rows that came without are asked, and an artist's
+    /// songs are read to their end, so the filter finds every one.
     fn music_answer(
         &mut self,
         generation: u64,
@@ -1278,6 +1403,25 @@ impl Form {
             return;
         }
         let first = request.cursor == 0;
+        if request.catalog != self.music.catalog() {
+            let asked = first
+                && request.catalog == Catalog::Extended
+                && self.music.extended == Extended::Searching;
+            if !asked {
+                return;
+            }
+            if let Err(failure) = &result {
+                self.music.extended = Extended::Failed(failure.kind);
+                return;
+            }
+            self.music.extended = Extended::On;
+            self.music.versions = None;
+            self.music.filter.clear();
+            self.music.loading_more = false;
+            self.music.more_failed = false;
+            self.picked = None;
+            self.pending.push(Pending::ScrollTop);
+        }
         if first {
             self.searching = false;
         } else {
@@ -1297,6 +1441,9 @@ impl Form {
                     asked: usize::from(set_up),
                     complete: true,
                 };
+                self.music.hits.clear();
+                self.music.groups.clear();
+                self.music.row_groups.clear();
                 self.music.artists.clear();
                 return;
             }
@@ -1305,7 +1452,6 @@ impl Form {
                 return;
             }
         };
-        let artist_songs = self.music.artist.is_some() && request.scope == MusicScope::Songs;
         if first {
             self.results = SearchResult {
                 matches: Vec::new(),
@@ -1313,6 +1459,7 @@ impl Form {
                 asked: 1,
                 complete: true,
             };
+            self.music.hits.clear();
             self.music.artists = if self.music.artist.is_none() {
                 page.artists
             } else {
@@ -1321,42 +1468,28 @@ impl Form {
         }
         let came = page.matches.len();
         for found in page.matches {
-            if artist_songs
-                && self
-                    .results
-                    .matches
-                    .iter()
-                    .any(|m| lookup::text::same_title(&m.title, &found.title))
-            {
-                continue;
+            if !self.music.hits.iter().any(|m| m.source == found.source) {
+                self.music.hits.push(found);
             }
-            self.results.matches.push(found);
         }
-        // A later page may list what the extended search added.
-        let matches = &self.results.matches;
-        self.music
-            .extra
-            .retain(|hit| !matches.iter().any(|m| MusicLookup::same_record(m, hit)));
         self.music.next = page.next;
-        self.music.total = page
-            .total
-            .or_else(|| page.next.is_none().then_some(self.results.matches.len()));
-        self.picked = self
-            .picked_match
-            .as_ref()
-            .and_then(|p| self.rows().position(|m| m.source == p.source));
+        self.music.total = page.total;
+        self.regroup();
         self.ask_years(ctx);
-        // Deezer drops what is not available from a page, so a short one
-        // may not fill the list enough to scroll: the next comes at once.
-        if came < lookup::MUSIC_PAGE / 2 && self.music.next.is_some() {
+        // An artist's songs come whole. Elsewhere a short page (the
+        // catalog drops what is not available) may not fill the list
+        // enough to scroll, so the next comes at once.
+        let artist_songs = self.music.artist.is_some() && request.scope == MusicScope::Songs;
+        if self.music.next.is_some() && (artist_songs || came < lookup::MUSIC_PAGE / 2) {
             self.more_music(ctx);
         }
     }
 
-    /// Asks the dates of the albums of rows that came without one.
+    /// Asks the dates and the kinds of the albums of rows that came
+    /// without a date.
     fn ask_years(&mut self, ctx: &Context) {
         let mut albums: Vec<String> = Vec::new();
-        for found in &self.results.matches {
+        for found in &self.music.hits {
             let key = MusicLookup::album_key(found);
             if found.released.is_some()
                 || self.music.years.contains_key(key)
@@ -1373,8 +1506,8 @@ impl Form {
         self.music.asked_years.extend(albums.iter().cloned());
         if ctx.service.is_instant() {
             for album in albums {
-                if let Ok(Some(released)) = ctx.service.album_released(&album) {
-                    self.music.years.insert(album, released);
+                if let Ok((released, record)) = ctx.service.album_facts(&album) {
+                    self.album_facts(album, released, record);
                 }
             }
             return;
@@ -1384,6 +1517,23 @@ impl Form {
             epoch: self.music.epoch.clone(),
             generation: self.search_generation,
         });
+    }
+
+    /// An album's date and kind came: the rows of its songs take them,
+    /// and the songs are grouped and ordered again by them.
+    fn album_facts(&mut self, album: String, released: Option<Released>, record: Option<Record>) {
+        if released.is_none() && record.is_none() {
+            return;
+        }
+        if let Some(released) = released {
+            self.music.years.insert(album.clone(), released);
+        }
+        if let Some(record) = record {
+            self.music.records.insert(album, record);
+        }
+        if self.media == MediaType::Music && self.scope() == MusicScope::Songs {
+            self.regroup();
+        }
     }
 
     /// The music lookup's scope changed (the switch, Shift+arrows or the
@@ -1412,6 +1562,7 @@ impl Form {
                     list: self.music_list(),
                     scope: self.scope(),
                     cursor: 0,
+                    catalog: self.music.catalog(),
                 },
             });
             return;
@@ -2963,39 +3114,31 @@ fn start_pending(
                 },
             )
         }
-        Pending::Extended {
-            generation,
-            query,
-            scope,
-        } => {
-            let service = service.clone();
-            Task::perform(
-                crate::app::blocking(move || Ok(service.extended_music(&query, scope))),
-                move |result| {
-                    AppMessage::Entry(Message::Extended {
-                        generation,
-                        result: result.unwrap_or_else(|e| Err(lookup::Failure::other(e))),
-                    })
-                },
-            )
-        }
+        Pending::FocusFilter => iced::widget::operation::focus(form::FILTER_ID),
         Pending::MusicYears {
             albums,
             epoch,
             generation,
         } => {
             let service = service.clone();
-            crate::app::steps(move |step: &mut dyn FnMut((String, Option<Released>))| {
+            type Facts = (String, Option<Released>, Option<Record>);
+            crate::app::steps(move |step: &mut dyn FnMut(Facts)| {
                 for album in albums {
                     if !epoch.is(generation) {
                         return;
                     }
-                    if let Ok(released) = service.album_released(&album) {
-                        step((album, released));
+                    if let Ok((released, record)) = service.album_facts(&album) {
+                        step((album, released, record));
                     }
                 }
             })
-            .map(|(album, released)| AppMessage::Entry(Message::MusicYear { album, released }))
+            .map(|(album, released, record)| {
+                AppMessage::Entry(Message::MusicYear {
+                    album,
+                    released,
+                    record,
+                })
+            })
         }
         Pending::ScrollTop => iced::widget::operation::snap_to(
             form::LOOKUP_LIST_ID,
@@ -3304,8 +3447,10 @@ fn update_form(form: &mut Form, message: Message, ctx: &Context) -> Option<Vec<O
         Message::Query(query) => {
             form.query = query;
             form.picked = None;
-            // Typing goes back to the search from an artist's list.
+            // Typing goes back to the search from an artist's list, and
+            // to the standard results.
             if form.music.artist.take().is_some() {
+                form.music.drop_extended();
                 form.music_search(ctx, true);
                 return None;
             }
@@ -3323,13 +3468,11 @@ fn update_form(form: &mut Form, message: Message, ctx: &Context) -> Option<Vec<O
         } => form.music_answer(generation, request, result, ctx),
         Message::MusicYear {
             album,
-            released: Some(released),
-        } => {
-            form.music.years.insert(album, released);
-        }
-        Message::MusicYear { released: None, .. } => {}
+            released,
+            record,
+        } => form.album_facts(album, released, record),
         Message::ExtendedSearch => form.extended_search(ctx),
-        Message::Extended { generation, result } => form.extended_answer(generation, result),
+        Message::StandardResults => form.standard_results(ctx),
         Message::OpenArtist(index) => {
             if let Some(artist) = form.music.artists.get(index).cloned() {
                 form.music.artist = Some(artist);
@@ -3337,8 +3480,33 @@ fn update_form(form: &mut Form, message: Message, ctx: &Context) -> Option<Vec<O
                 form.music_search(ctx, true);
             }
         }
+        Message::OpenVersions(index) => {
+            let music = &form.music;
+            let key = music
+                .row_groups
+                .get(index)
+                .and_then(|group| music.groups.get(*group))
+                .filter(|group| music.versions.is_none() && group.versions.len() > 1)
+                .map(|group| group.key.clone());
+            if let Some(key) = key {
+                form.music.versions = Some(key);
+                form.regroup();
+                form.pending.push(Pending::ScrollTop);
+            }
+        }
+        Message::SongFilter(filter) => {
+            if form.music.artist.is_some() && form.music.versions.is_none() {
+                form.music.filter = filter;
+                form.regroup();
+                form.pending.push(Pending::ScrollTop);
+            }
+        }
+        // Out of a song's releases first, then out of an artist's list.
         Message::BackToResults => {
-            if form.music.artist.take().is_some() {
+            if form.music.versions.take().is_some() {
+                form.regroup();
+                form.pending.push(Pending::ScrollTop);
+            } else if form.music.artist.take().is_some() {
                 form.picked = None;
                 form.music_search(ctx, true);
             }
@@ -3355,6 +3523,8 @@ fn update_form(form: &mut Form, message: Message, ctx: &Context) -> Option<Vec<O
         }
         Message::Debounce(generation) => form.start_search(generation, ctx),
         Message::SearchStep { generation, result } => form.searched(generation, result, ctx),
+        // The music list on show again, in the catalog it is from.
+        Message::RetryLookup if form.media == MediaType::Music => form.music_search(ctx, true),
         Message::RetryLookup => form.search(ctx),
         Message::Pick(index) => {
             let found = form.rows().nth(index).cloned();
@@ -6651,7 +6821,7 @@ mod tests {
         let f = form(&app);
         assert_eq!(f.scope(), MusicScope::Albums, "albums by default");
         assert!(f.matches().iter().all(|m| m.kind == Some(EntryKind::Album)));
-        assert_eq!(f.music.total, Some(f.matches().len()));
+        assert_eq!(f.music_count(), Some(f.matches().len()));
         let names: Vec<&str> = f.music.artists.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, ["Ghost", "Ghostface Killah", "Ghost Town"]);
 
@@ -6661,7 +6831,7 @@ mod tests {
         let f = form(&app);
         assert_eq!(f.kind, EntryKind::Song);
         assert!(f.matches().iter().all(|m| m.kind == Some(EntryKind::Song)));
-        assert_eq!(f.music.total, Some(42));
+        assert_eq!(f.music_count(), Some(42));
         assert_eq!(f.matches().len(), lookup::MUSIC_PAGE, "one page at first");
         // Shift+arrows move it only while the search field has focus.
         send(
@@ -6703,7 +6873,7 @@ mod tests {
     }
 
     #[test]
-    fn an_artist_lists_only_their_music_newest_first_and_goes_back() {
+    fn an_artist_lists_only_their_music_and_goes_back() {
         let mut app = app();
         music_search(&mut app, "ghost");
         send(&mut app, Message::OpenArtist(0));
@@ -6711,27 +6881,37 @@ mod tests {
         assert_eq!(f.music.artist.as_ref().unwrap().name, "Ghost");
         assert!(f.music.artists.is_empty());
         let titles: Vec<&str> = f.matches().iter().map(|m| m.title.as_str()).collect();
-        assert_eq!(titles[0], "Skeletá");
+        assert_eq!(titles[0], "Skeletá", "the albums newest first");
         assert_eq!(titles.len(), 7);
         assert!(
             f.matches()
                 .iter()
                 .all(|m| m.creator.as_deref() == Some("Ghost"))
         );
-        // The switch keeps working inside the artist, and pages.
+        // The switch keeps working inside the artist. The songs come
+        // whole, page after page without a scroll, the oldest album's
+        // first and the EP's after the albums'.
         send(&mut app, Message::Kind(EntryKind::Song));
         let f = form(&app);
         assert_eq!(f.music.artist.as_ref().unwrap().name, "Ghost");
-        assert_eq!(f.matches()[0].title, "Peacefield");
-        assert_eq!(f.music.total, Some(31));
-        send(&mut app, Message::LookupScrolled(true));
-        assert_eq!(form(&app).matches().len(), 31);
+        assert_eq!((f.matches().len(), f.music.next), (31, None));
+        assert_eq!(f.music_count(), Some(31));
+        assert_eq!(f.matches()[0].album.as_deref(), Some("Opus Eponymous"));
+        assert_eq!(f.music.section_at(0), Some(songs::Section::Albums));
+        let ep = f
+            .matches()
+            .iter()
+            .position(|m| m.title == "Mary on a Cross")
+            .unwrap();
+        assert_eq!(f.music.section_at(ep), Some(songs::Section::Singles));
+        assert_eq!(ep, 29, "after every album's songs");
+        assert!(shows(&app, "Ghost · 31 songs"));
         // Back to the search's songs, with the artists.
         send(&mut app, Message::BackToResults);
         let f = form(&app);
         assert!(f.music.artist.is_none());
         assert_eq!(f.music.artists.len(), 3);
-        assert_eq!(f.music.total, Some(42));
+        assert_eq!(f.music_count(), Some(42));
         // Typing in an artist's list goes back to the search too.
         send(&mut app, Message::OpenArtist(1));
         send(&mut app, Message::Query("ghost town".into()));
@@ -6755,19 +6935,16 @@ mod tests {
         app.lookups = Arc::new(Service::with(vec![Arc::new(lookup::fake::Fake)], false));
         music_search(&mut app, "ghost");
         let generation = form(&app).search_generation;
-        let request = MusicRequest {
-            list: MusicList::Search("ghost".into()),
-            scope: MusicScope::Songs,
-            cursor: 0,
-        };
+        let request = MusicRequest::first(MusicList::Search("ghost".into()), MusicScope::Songs);
         send(&mut app, Message::Kind(EntryKind::Song));
         let generation = generation + 1;
         assert_eq!(form(&app).search_generation, generation);
         assert!(form(&app).searching);
-        // Deezer's search rows carry no date.
+        // A search's rows carry no date and no kind of record.
         let mut page = lookup::fake::music_page(&request, lookup::MUSIC_PAGE);
         for found in &mut page.matches {
             found.released = None;
+            found.record = None;
         }
         send(
             &mut app,
@@ -6785,19 +6962,206 @@ mod tests {
         send(
             &mut app,
             Message::MusicYear {
-                album,
+                album: album.clone(),
                 released: Released::parse("2025-04-25"),
+                record: Some(lookup::Record::Ep),
             },
         );
-        assert_eq!(
-            form(&app).music.released(&first).map(|r| r.year),
-            Some(2025)
-        );
+        let f = form(&app);
+        assert_eq!(f.music.released(&first).map(|r| r.year), Some(2025));
+        // The rows are made again with what came: the song's row has the
+        // date and the kind.
+        let row = f
+            .matches()
+            .iter()
+            .find(|m| m.source == first.source)
+            .unwrap();
+        assert_eq!(row.released.map(|r| r.year), Some(2025));
+        assert_eq!(row.record, Some(lookup::Record::Ep));
     }
+
+    fn titles(app: &App) -> Vec<&str> {
+        form(app)
+            .matches()
+            .iter()
+            .map(|m| m.title.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_song_is_one_row_with_its_versions_behind_it() {
+        let mut app = app();
+        music_search(&mut app, "dreams");
+        send(&mut app, Message::Kind(EntryKind::Song));
+        // Nine releases, seven songs: the exact titles first, the older
+        // studio album's before the newer's; then the titles that start
+        // so; then what only an artist or another word matches.
+        assert_eq!(
+            titles(&app),
+            [
+                "Dreams",
+                "Dreams",
+                "Dreams (Will Come Alive)",
+                "Dreams (Live)",
+                "Holli Be Home",
+                "Under the Sun",
+                "Bad Dreams"
+            ]
+        );
+        let f = form(&app);
+        assert_eq!(f.music.hits.len(), 9);
+        assert_eq!(f.music_count(), Some(7));
+        assert!(shows(&app, "7 songs · ↑ ↓ to move, Enter to pick"));
+        let artists: Vec<&str> = f.matches()[..2]
+            .iter()
+            .filter_map(|m| m.creator.as_deref())
+            .collect();
+        assert_eq!(artists, ["Fleetwood Mac", "The Cranberries"]);
+        // The row is the original release, its title without the note.
+        assert_eq!(f.matches()[0].album.as_deref(), Some("Rumours"));
+        assert!(shows(&app, "Song · Fleetwood Mac · Rumours · 1977"));
+        assert_eq!(
+            (0..7).map(|i| f.music.versions_of(i)).collect::<Vec<_>>(),
+            [2, 2, 1, 1, 1, 1, 1]
+        );
+        assert!(shows(&app, "2 versions"));
+
+        // The grouped row fills the form with the original.
+        send(&mut app, Message::Pick(0));
+        let f = form(&app);
+        assert_eq!(
+            (f.title.as_str(), f.creator.as_str(), f.album.as_str()),
+            ("Dreams", "Fleetwood Mac", "Rumours")
+        );
+        assert_eq!(f.released, "1977-02-04");
+
+        // A row on one release has no list to open.
+        send(&mut app, Message::OpenVersions(2));
+        assert!(form(&app).music.versions.is_none());
+        // "2 versions ›" lists the releases in place: the original with
+        // its badge, then the rest.
+        send(&mut app, Message::OpenVersions(0));
+        let f = form(&app);
+        let albums: Vec<&str> = f
+            .matches()
+            .iter()
+            .filter_map(|m| m.album.as_deref())
+            .collect();
+        assert_eq!(albums, ["Rumours", "Greatest Hits"]);
+        assert_eq!(f.picked, Some(0), "the original is the row that was picked");
+        for words in [
+            "Dreams · Fleetwood Mac · 2 versions",
+            "Back to results for \u{201c}dreams\u{201d}",
+            "Rumours",
+            "Album · 1977 · 4:17",
+            "Original",
+            "Greatest Hits",
+            "Album · 1988 · 4:14",
+            "Compilation",
+        ] {
+            assert!(shows(&app, words), "{words}");
+        }
+        assert!(
+            !shows(&app, "All songs"),
+            "no artist rows among the releases"
+        );
+        // The arrow keys walk the releases, and a release fills the form.
+        send(&mut app, Message::MovePick(1));
+        let f = form(&app);
+        assert_eq!(f.picked, Some(1));
+        assert_eq!(
+            (f.title.as_str(), f.album.as_str(), f.released.as_str()),
+            ("Dreams", "Greatest Hits", "1988-11-21")
+        );
+        // Back to the rows, where that release is no row.
+        send(&mut app, Message::BackToResults);
+        let f = form(&app);
+        assert!(f.music.versions.is_none() && f.music.artist.is_none());
+        assert_eq!((f.matches().len(), f.picked), (7, None));
+        assert_eq!(f.music.artists.len(), 2, "the artists are there again");
+        send(&mut app, Message::MovePick(1));
+        assert_eq!(form(&app).album, "Rumours");
+    }
+
+    #[test]
+    fn an_artists_songs_are_in_sections_with_a_filter() {
+        let mut app = app();
+        music_search(&mut app, "fleetwood mac");
+        send(&mut app, Message::Kind(EntryKind::Song));
+        send(&mut app, Message::OpenArtist(0));
+        assert_eq!(
+            titles(&app),
+            [
+                "Second Hand News",
+                "Dreams",
+                "Don't Stop",
+                "Go Your Own Way",
+                "The Chain",
+                "Sara",
+                "Tusk",
+                "Albatross",
+                "Rhiannon",
+                "The Chain (Live)",
+                "Dreams (Live)"
+            ]
+        );
+        let f = form(&app);
+        let sections: Vec<(usize, songs::Section)> = (0..11)
+            .filter_map(|i| Some((i, f.music.section_at(i)?)))
+            .collect();
+        assert_eq!(
+            sections,
+            [
+                (0, songs::Section::Albums),
+                (7, songs::Section::Singles),
+                (8, songs::Section::Others)
+            ]
+        );
+        for words in [
+            "Fleetwood Mac · 11 songs",
+            "ALBUMS",
+            "SINGLES AND EPS",
+            "LIVE AND COMPILATIONS",
+            "Song · Rumours · 1977",
+        ] {
+            assert!(shows(&app, words), "{words}");
+        }
+
+        // The filter narrows by title; a section left empty is hidden.
+        send(&mut app, Message::SongFilter("drea".into()));
+        assert_eq!(titles(&app), ["Dreams", "Dreams (Live)"]);
+        assert!(shows(&app, "Fleetwood Mac · 11 songs · 2 match"));
+        assert!(shows(&app, "ALBUMS") && shows(&app, "LIVE AND COMPILATIONS"));
+        assert!(!shows(&app, "SINGLES AND EPS"));
+        // A song's releases open from the filtered rows, and lead back
+        // to them.
+        assert_eq!(form(&app).music.versions_of(0), 2);
+        send(&mut app, Message::OpenVersions(0));
+        assert!(shows(&app, "Back to all songs") && shows(&app, "Original"));
+        assert_eq!(form(&app).matches().len(), 2);
+        send(&mut app, Message::BackToResults);
+        let f = form(&app);
+        assert!(f.music.artist.is_some() && f.music.versions.is_none());
+        assert_eq!(titles(&app), ["Dreams", "Dreams (Live)"]);
+        send(&mut app, Message::SongFilter("zzz".into()));
+        assert!(shows(&app, "No songs match.") && form(&app).matches().is_empty());
+        assert!(shows(&app, "Fleetwood Mac · 11 songs · 0 match"));
+        // Out of the artist's list, the filter is gone.
+        send(&mut app, Message::BackToResults);
+        let f = form(&app);
+        assert!(f.music.artist.is_none() && f.music.filter.is_empty());
+        // The albums have no filter and no sections.
+        send(&mut app, Message::Kind(EntryKind::Album));
+        send(&mut app, Message::OpenArtist(0));
+        assert!(shows(&app, "Fleetwood Mac · 5 albums, newest first"));
+        assert!(!shows(&app, "ALBUMS"));
+        assert_eq!(form(&app).music.section_at(0), None);
+    }
+
     const OATS: &str = "oats in the water ben howard";
 
     #[test]
-    fn extended_search_lists_what_the_first_search_did_not_show() {
+    fn extended_search_replaces_the_results_until_it_is_left() {
         let mut app = app();
         music_search(&mut app, OATS);
         send(&mut app, Message::Kind(EntryKind::Song));
@@ -6805,105 +7169,171 @@ mod tests {
         assert!(f.matches().is_empty(), "the first search finds nothing");
         assert!(f.offers_extended());
         assert!(shows(&app, "No songs found.") && shows(&app, "Try extended search"));
-        assert!(shows(&app, "Not listed?"));
+        assert!(shows(&app, "Not listed?") && !shows(&app, "Extended results"));
 
         send(&mut app, Message::ExtendedSearch);
         let f = form(&app);
-        assert_eq!(f.music.extended, Extended::More);
-        assert!(
-            !f.offers_extended(),
-            "asked once for the words and the scope"
+        assert_eq!(f.music.extended, Extended::On);
+        assert!(!f.offers_extended());
+        // Ranked by the words: the song, its live take, then the rest of
+        // the artist the words name.
+        assert_eq!(
+            titles(&app),
+            [
+                "Oats In The Water",
+                "Oats In The Water (Live)",
+                "In Dreams",
+                "Rivers In Your Mouth",
+                "Under The Same Sun",
+                "Only Love"
+            ]
         );
-        let titles: Vec<&str> = f.extra().iter().map(|m| m.title.as_str()).collect();
-        assert_eq!(titles, ["Oats In the Water", "Oats In the Water (Live)"]);
-        assert!(shows(&app, "MORE RESULTS") && shows(&app, "Still not listed?"));
-        assert!(!shows(&app, "Try extended search") && !shows(&app, "No songs found."));
-        assert!(shows(&app, "Song · Ben Howard · Burgh Island · 2012"));
+        assert_eq!(
+            f.music.versions_of(5),
+            2,
+            "grouped as the standard rows are"
+        );
+        assert_eq!(f.matches()[5].album.as_deref(), Some("Every Kingdom"));
+        let names: Vec<&str> = f.music.artists.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Ben Howard"]);
+        for words in [
+            "Extended results",
+            "Back to standard results",
+            "Still not listed?",
+            "6 songs · ↑ ↓ to move, Enter to pick",
+            "Song · Ben Howard · The Burgh Island EP · 2012",
+        ] {
+            assert!(shows(&app, words), "{words}");
+        }
+        for words in ["Try extended search", "Match not shown?", "No songs found."] {
+            assert!(!shows(&app, words), "{words}");
+        }
+        // No source is named anywhere.
+        for words in ["Deezer", "Apple Music", "Apple", "iTunes"] {
+            assert!(!shows(&app, words), "{words}");
+        }
 
-        // A row under "More results" fills the form as any match does,
-        // and the arrow keys walk on into them.
+        // A row fills the form as any match does.
         send(&mut app, Message::Pick(0));
         let f = form(&app);
         assert_eq!(f.picked, Some(0));
         assert_eq!(
             (f.title.as_str(), f.creator.as_str(), f.album.as_str()),
-            ("Oats In the Water", "Ben Howard", "Burgh Island")
+            ("Oats In The Water", "Ben Howard", "The Burgh Island EP")
         );
         assert_eq!(f.released, "2012");
         assert_eq!(f.source.as_deref(), Some("itunes:track:1700000002"));
         assert_eq!(f.cover_from, None, "the cover is the match's own");
         send(&mut app, Message::MovePick(1));
-        assert_eq!(form(&app).title, "Oats In the Water (Live)");
-        send(&mut app, Message::MovePick(1));
-        assert_eq!(form(&app).picked, Some(0), "and round to the first");
+        assert_eq!(form(&app).title, "Oats In The Water (Live)");
 
-        // The other scope drops the rows and offers it again; so do other
-        // words.
+        // A song's releases and an artist's list are the second
+        // catalog's too, under the banner.
+        send(&mut app, Message::OpenVersions(5));
+        let f = form(&app);
+        let albums: Vec<&str> = f
+            .matches()
+            .iter()
+            .filter_map(|m| m.album.as_deref())
+            .collect();
+        assert_eq!(albums, ["Every Kingdom", "Every Kingdom (Deluxe Edition)"]);
+        assert!(shows(&app, "Extended results") && shows(&app, "Deluxe"));
+        send(&mut app, Message::BackToResults);
+        send(&mut app, Message::OpenArtist(0));
+        let f = form(&app);
+        assert_eq!(f.music.extended, Extended::On);
+        assert_eq!(f.music.artist.as_ref().unwrap().name, "Ben Howard");
+        assert_eq!(f.matches().len(), 6);
+        assert!(f.matches().iter().all(|m| m.source.starts_with("itunes:")));
+        assert!(shows(&app, "Extended results") && shows(&app, "Ben Howard · 6 songs"));
+        send(&mut app, Message::SongFilter("oats".into()));
+        assert_eq!(form(&app).matches().len(), 2);
+        // The other scope stays in the extended results.
         send(&mut app, Message::Kind(EntryKind::Album));
         let f = form(&app);
-        assert!(f.extra().is_empty() && f.music.extended == Extended::Idle);
-        assert!(f.offers_extended());
+        assert_eq!((f.music.extended, f.matches().len()), (Extended::On, 5));
         send(&mut app, Message::Kind(EntryKind::Song));
-        send(&mut app, Message::ExtendedSearch);
-        assert_eq!(form(&app).extra().len(), 2);
-        send(&mut app, Message::Query("oats in the water".into()));
+
+        // "Back to standard results": the same words in the standard
+        // catalog, out of the artist, with the link offered again.
+        send(&mut app, Message::StandardResults);
         let f = form(&app);
-        assert!(f.extra().is_empty() && f.music.extended == Extended::Idle);
+        assert_eq!(f.music.extended, Extended::Idle);
+        assert!(f.music.artist.is_none() && f.matches().is_empty());
+        assert_eq!(f.query, OATS);
+        assert!(shows(&app, "No songs found.") && shows(&app, "Try extended search"));
+        assert!(!shows(&app, "Extended results"));
+        // Other words are the standard results again.
+        send(&mut app, Message::ExtendedSearch);
+        assert_eq!(form(&app).music.extended, Extended::On);
+        send(&mut app, Message::Query("oats in the water".into()));
+        assert_eq!(form(&app).music.extended, Extended::Idle);
     }
 
     #[test]
-    fn extended_search_with_nothing_new_says_so() {
+    fn extended_search_is_offered_in_every_list_and_takes_the_place_of_the_rows() {
         let mut app = app();
         music_search(&mut app, "ghost");
+        let standard = form(&app).matches().len();
+        assert!(standard > 1);
         assert!(shows(&app, "Match not shown?") && shows(&app, "Try extended search"));
         send(&mut app, Message::ExtendedSearch);
         let f = form(&app);
-        // The second catalog lists an album the first search shows too.
-        assert_eq!(f.music.extended, Extended::Nothing);
-        assert!(f.extra().is_empty() && !f.offers_extended());
-        assert!(shows(&app, "Extended search found nothing more."));
-        assert!(shows(&app, "Still not listed?") && !shows(&app, "MORE RESULTS"));
-        // Inside one artist's list it is not offered at all.
+        // The second catalog lists one album, which the first lists too:
+        // it is the whole list now, not a row under the others.
+        assert_eq!(f.music.extended, Extended::On);
+        assert_eq!(titles(&app), ["Skeletá"]);
+        assert_eq!(f.matches()[0].source, "itunes:album:1700000005");
+        assert!(f.music.artists.is_empty());
+        send(&mut app, Message::StandardResults);
+        assert_eq!(form(&app).matches().len(), standard);
+        assert_eq!(form(&app).music.artists.len(), 3);
+
+        // Inside an artist's list the link is offered too, and asks the
+        // second catalog for that artist. It has nothing of Ghost's.
         send(&mut app, Message::OpenArtist(0));
-        assert!(!form(&app).offers_extended());
-        assert!(!shows(&app, "Match not shown?") && shows(&app, "Not listed?"));
-        // With no rows either, the message says both.
-        send(&mut app, Message::Query("zzzz".into()));
+        assert!(form(&app).offers_extended());
+        assert!(shows(&app, "Match not shown?"));
         send(&mut app, Message::ExtendedSearch);
-        assert!(shows(
-            &app,
-            "No albums found, also not in the extended search."
-        ));
+        let f = form(&app);
+        assert_eq!(f.music.extended, Extended::On);
+        assert!(f.music.artist.is_some() && f.matches().is_empty());
+        assert!(shows(&app, "No albums found in the extended results."));
+        assert!(shows(&app, "Back to standard results"));
+        send(&mut app, Message::StandardResults);
+        let f = form(&app);
+        assert!(f.music.artist.is_none());
+        assert_eq!(f.matches().len(), standard);
     }
 
     /// The Add dialog's songs for the oats search, answered as a real
     /// lookup answers: by message.
-    fn slow_oats(app: &mut App) -> u64 {
+    fn slow_oats(app: &mut App) -> (u64, MusicRequest) {
         app.lookups = Arc::new(Service::with(vec![Arc::new(lookup::fake::Fake)], false));
         music_search(app, OATS);
         send(app, Message::Kind(EntryKind::Song));
         let generation = form(app).search_generation;
-        let request = MusicRequest {
-            list: MusicList::Search(OATS.into()),
-            scope: MusicScope::Songs,
-            cursor: 0,
-        };
+        let request = MusicRequest::first(MusicList::Search(OATS.into()), MusicScope::Songs);
         let result = Ok(lookup::fake::music_page(&request, lookup::MUSIC_PAGE));
         send(
             app,
             Message::MusicPage {
                 generation,
-                request,
+                request: request.clone(),
                 result,
             },
         );
-        generation
+        let extended = MusicRequest {
+            catalog: Catalog::Extended,
+            ..request
+        };
+        (generation, extended)
     }
 
     #[test]
     fn extended_search_reads_searching_and_spins_until_the_answer() {
         let mut app = app();
-        let generation = slow_oats(&mut app);
+        let (generation, request) = slow_oats(&mut app);
         assert!(!is_busy(&app));
         send(&mut app, Message::ExtendedSearch);
         let f = form(&app);
@@ -6911,6 +7341,7 @@ mod tests {
         assert!(f.pending.is_empty(), "the ask was started");
         assert!(f.offers_extended(), "the button stays in place");
         assert!(shows(&app, "Searching\u{2026}") && !shows(&app, "Try extended search"));
+        assert!(!shows(&app, "Extended results"), "not before it answers");
         // The window ticks while it runs, and a tick turns the ring.
         assert!(is_busy(&app));
         let before = app.ring_phase;
@@ -6920,45 +7351,51 @@ mod tests {
         send(&mut app, Message::ExtendedSearch);
         assert_eq!(form(&app).music.extended, Extended::Searching);
 
-        let found = lookup::fake::extended_music(OATS, MusicScope::Songs);
+        let result = Ok(lookup::fake::music_page(&request, lookup::MUSIC_PAGE));
         send(
             &mut app,
-            Message::Extended {
+            Message::MusicPage {
                 generation,
-                result: Ok(found),
+                request,
+                result,
             },
         );
         let f = form(&app);
-        assert_eq!(f.music.extended, Extended::More);
-        assert_eq!(f.extra().len(), 2);
+        assert_eq!(f.music.extended, Extended::On);
+        assert_eq!(f.matches().len(), 6);
+        assert!(shows(&app, "Extended results"));
         assert!(!is_busy(&app), "the ticks stop with the search");
     }
 
     #[test]
     fn an_extended_answer_for_old_words_is_ignored_and_a_failure_can_be_retried() {
         let mut app = app();
-        let generation = slow_oats(&mut app);
+        let (generation, request) = slow_oats(&mut app);
         send(&mut app, Message::ExtendedSearch);
         // Other words meanwhile: the answer for the old ones is dropped.
         send(&mut app, Message::Query("oats".into()));
         assert_eq!(form(&app).music.extended, Extended::Idle);
+        let result = Ok(lookup::fake::music_page(&request, lookup::MUSIC_PAGE));
         send(
             &mut app,
-            Message::Extended {
+            Message::MusicPage {
                 generation,
-                result: Ok(lookup::fake::extended_music(OATS, MusicScope::Songs)),
+                request,
+                result,
             },
         );
         let f = form(&app);
-        assert!(f.extra().is_empty() && f.music.extended == Extended::Idle);
+        assert!(f.matches().is_empty() && f.music.extended == Extended::Idle);
 
-        // A failure says so and leaves the button, to try again.
-        let generation = slow_oats(&mut app);
+        // A failure says so and leaves the standard rows and the button,
+        // to try again.
+        let (generation, request) = slow_oats(&mut app);
         send(&mut app, Message::ExtendedSearch);
         send(
             &mut app,
-            Message::Extended {
+            Message::MusicPage {
                 generation,
+                request,
                 result: Err(lookup::Failure::new(lookup::FailureKind::Offline, "")),
             },
         );
@@ -6973,44 +7410,9 @@ mod tests {
             "Extended search could not connect. Check your connection."
         ));
         assert!(shows(&app, "Try extended search") && shows(&app, "Not listed?"));
+        assert!(shows(&app, "No songs found."), "the standard answer stays");
         send(&mut app, Message::ExtendedSearch);
         assert_eq!(form(&app).music.extended, Extended::Searching);
-    }
-
-    #[test]
-    fn a_later_page_takes_its_rows_out_of_more_results() {
-        let mut app = app();
-        music_search(&mut app, "ghost");
-        send(&mut app, Message::Kind(EntryKind::Song));
-        let f = form(&app);
-        assert!(f.music.next.is_some());
-        // A song the next page lists, as the second catalog names it.
-        let request = MusicRequest {
-            list: MusicList::Search("ghost".into()),
-            scope: MusicScope::Songs,
-            cursor: f.music.next.unwrap(),
-        };
-        let later = lookup::fake::music_page(&request, lookup::MUSIC_PAGE).matches[0].clone();
-        let generation = f.search_generation;
-        let other = Match {
-            source: "itunes:track:2".into(),
-            ..Match::new(MediaType::Music, "Somewhere Else", "itunes:track:2")
-        };
-        let same = Match {
-            source: "itunes:track:1".into(),
-            ..later
-        };
-        if let Some(Dialog::Form(form)) = &mut app.dialog {
-            form.extended_answer(generation, Ok(vec![same, other]));
-            assert_eq!(form.extra().len(), 2);
-        }
-        send(&mut app, Message::LookupScrolled(true));
-        let titles: Vec<&str> = form(&app)
-            .extra()
-            .iter()
-            .map(|m| m.title.as_str())
-            .collect();
-        assert_eq!(titles, ["Somewhere Else"]);
     }
 
     const KIND_OF_BLUE: &str = "music/kind-of-blue-miles-davis";

@@ -288,6 +288,7 @@ fn deezer_pages_a_search_and_an_artists_albums_and_songs() {
         list: MusicList::Search("ghost".into()),
         scope,
         cursor,
+        catalog: libri::lookup::Catalog::Standard,
     };
     let first = service.music_page(&search(MusicScope::Albums, 0)).unwrap();
     let names: Vec<&str> = first.artists.iter().map(|a| a.name.as_str()).collect();
@@ -314,6 +315,7 @@ fn deezer_pages_a_search_and_an_artists_albums_and_songs() {
         },
         scope,
         cursor: 0,
+        catalog: libri::lookup::Catalog::Standard,
     };
     let albums = service.music_page(&artist(MusicScope::Albums)).unwrap();
     let years: Vec<u16> = albums.matches.iter().filter_map(|m| m.year()).collect();
@@ -345,6 +347,7 @@ fn deezer_search_shows_a_song_on_its_single_and_on_its_album() {
             list: MusicList::Search("the amazing".into()),
             scope: MusicScope::Songs,
             cursor: 0,
+            catalog: libri::lookup::Catalog::Standard,
         })
         .unwrap();
     let copies: Vec<&str> = page
@@ -363,6 +366,7 @@ fn deezer_search_shows_a_song_on_its_single_and_on_its_album() {
             list: MusicList::Search("Panda desiigner".into()),
             scope: MusicScope::Songs,
             cursor: 0,
+            catalog: libri::lookup::Catalog::Standard,
         })
         .unwrap();
     let copies: Vec<&str> = page
@@ -382,6 +386,7 @@ fn deezer_search_shows_a_song_on_its_single_and_on_its_album() {
             list: MusicList::Search("tainted love marilyn manson".into()),
             scope: MusicScope::Songs,
             cursor: 0,
+            catalog: libri::lookup::Catalog::Standard,
         })
         .unwrap();
     let rows: Vec<(&str, &str)> = page
@@ -399,6 +404,7 @@ fn deezer_search_shows_a_song_on_its_single_and_on_its_album() {
             list: MusicList::Search("picture you".into()),
             scope: MusicScope::Songs,
             cursor: 0,
+            catalog: libri::lookup::Catalog::Standard,
         })
         .unwrap();
     let copies: Vec<&str> = page
@@ -410,6 +416,70 @@ fn deezer_search_shows_a_song_on_its_single_and_on_its_album() {
     println!("Picture You on {copies:?}");
     assert!(copies.contains(&"deezer:album:679137691"), "the single");
     assert!(copies.contains(&"deezer:album:9682786"), "the album");
+}
+
+/// The song search as the Add dialog ranks it (2026-12-21): Deezer's
+/// plain search with its title-and-artist search for the splits of the
+/// words, one row per song, the original release first.
+#[test]
+#[ignore = "asks Deezer; run with --ignored"]
+fn deezer_songs_are_grouped_and_ranked_by_the_words() {
+    use libri::lookup::{MusicList, MusicRequest, MusicScope, songs};
+    let service = Service::real(&Keys::default(), None);
+    for (words, title, artist) in [
+        ("dreams fleetwood mac", "Dreams", "Fleetwood Mac"),
+        ("blinding lights weeknd", "Blinding Lights", "The Weeknd"),
+    ] {
+        let page = service
+            .music_page(&MusicRequest::first(
+                MusicList::Search(words.into()),
+                MusicScope::Songs,
+            ))
+            .unwrap();
+        let marked = page.matches.iter().filter(|m| m.field_hit).count();
+        println!(
+            "{words}: {} hits, {marked} from the field search",
+            page.matches.len()
+        );
+        assert!(marked > 0, "the title-and-artist search found some");
+        assert!(page.matches.iter().all(|m| m.duration.is_some()));
+        // The albums' dates and kinds, as the dialog asks them after.
+        let hits = page.matches.into_iter().map(|m| {
+            let (released, record) = service
+                .album_facts(m.album_source.as_deref().unwrap())
+                .unwrap_or_default();
+            libri::lookup::Match {
+                released: m.released.or(released),
+                record: m.record.or(record),
+                ..m
+            }
+        });
+        let mut groups = songs::group(hits);
+        songs::rank(&mut groups, words);
+        for group in groups.iter().take(4) {
+            let row = group.row();
+            println!(
+                "  {} {} · {} · {} versions",
+                group.score,
+                row.title,
+                row.creator.as_deref().unwrap_or("?"),
+                group.versions.len()
+            );
+            for m in &group.versions {
+                println!(
+                    "      {} · {} · {:?} · {:?}",
+                    m.album.as_deref().unwrap_or("?"),
+                    m.year_text(),
+                    m.record,
+                    songs::edition(m)
+                );
+            }
+        }
+        let first = groups[0].row();
+        assert_eq!(first.title, title);
+        assert_eq!(first.creator.as_deref(), Some(artist));
+        assert!(groups[0].versions.len() > 1, "on several releases");
+    }
 }
 
 #[test]
@@ -496,10 +566,18 @@ fn extended_search_finds_a_song_deezer_does_not_show() {
             list: MusicList::Search(words.into()),
             scope: MusicScope::Songs,
             cursor: 0,
+            catalog: libri::lookup::Catalog::Standard,
         })
         .unwrap();
     println!("Deezer: {} songs", page.matches.len());
-    let found = service.extended_music(words, MusicScope::Songs).unwrap();
+    let extended = MusicRequest {
+        list: MusicList::Search(words.into()),
+        scope: MusicScope::Songs,
+        cursor: 0,
+        catalog: libri::lookup::Catalog::Extended,
+    };
+    let answer = service.music_page(&extended).unwrap();
+    let found = answer.matches.clone();
     for hit in &found {
         println!(
             "{} · {} · {} · {} ({})",
@@ -526,10 +604,37 @@ fn extended_search_finds_a_song_deezer_does_not_show() {
         "Deezer does not show it"
     );
     // Asked once: the second ask is the remembered answer.
-    assert_eq!(
-        service.cached_extended(words, MusicScope::Songs),
-        Some(found.clone())
-    );
+    assert_eq!(service.cached_music(&extended), Some(answer.clone()));
+    // The artist the words name is offered, and their songs come from
+    // Apple too, by its id or (asked from inside a Deezer artist) by the
+    // name alone.
+    let names: Vec<&str> = answer.artists.iter().map(|a| a.name.as_str()).collect();
+    println!("artists: {names:?}");
+    let ben = answer
+        .artists
+        .iter()
+        .find(|a| a.name == "Ben Howard")
+        .expect("Ben Howard among the artists");
+    for source in [ben.source.clone(), "deezer:artist:1".to_owned()] {
+        let songs = service
+            .music_page(&MusicRequest {
+                list: MusicList::Artist {
+                    source,
+                    name: "Ben Howard".into(),
+                },
+                scope: MusicScope::Songs,
+                cursor: 0,
+                catalog: libri::lookup::Catalog::Extended,
+            })
+            .unwrap();
+        println!(
+            "Ben Howard: {} songs, next {:?}",
+            songs.matches.len(),
+            songs.next
+        );
+        assert!(songs.matches.len() > 20 && songs.next.is_none());
+        assert!(songs.matches.iter().all(|m| m.duration.is_some()));
+    }
 
     let apple = service.source_of(&song.source).expect("Apple Music");
     assert_eq!(apple.name(), "Apple Music");

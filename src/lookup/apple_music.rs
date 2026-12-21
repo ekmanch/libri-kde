@@ -1,11 +1,13 @@
 //! Apple Music through the iTunes Search API, the second music catalog
 //! (the phone's `itunes_music.dart`, its DESIGN.md 10c "Apple Music on
 //! demand"). Nothing asks it on its own: only the Add dialog's extended
-//! search, and the entries saved from it, whose ids are
-//! "itunes:album:1440650711" and "itunes:track:1440650834" (a plain
-//! "itunes:6756269989" is an Apple Books id). It serves no type, so no
-//! search, automatic match, artist list or daily check reaches it; an
-//! entry's cover, date and track list find it by the entry's id. It asks
+//! search, whose lists it then answers (`music_page`: a search with the
+//! artists the words name, an artist's albums or songs), and the entries
+//! saved from it, whose ids are "itunes:album:1440650711" and
+//! "itunes:track:1440650834" (a plain "itunes:6756269989" is an Apple
+//! Books id; "itunes:artist:<id>" is only an artist row's). It serves no
+//! type, so no plain search, automatic match or daily check reaches it;
+//! an entry's cover, date and track list find it by the entry's id. It asks
 //! on the books lookup's client, since the two share Apple's twenty
 //! requests a minute. An empty answer from one store is no reliable miss,
 //! so a search asks every store and merges by id, and a lookup by id asks
@@ -15,13 +17,19 @@ use serde_json::Value;
 
 use super::books::{ITunes, LARGE_ARTWORK, ROW_ARTWORK};
 use super::http::{int_at, str_at};
-use super::{Failure, FailureKind, Hits, Match, MusicScope, Reply, Source, TrackInfo};
+use super::text::{same_title, title_words};
+use super::{
+    ArtistHit, Failure, FailureKind, Hits, MATCHING_ARTISTS, Match, MusicList, MusicPage,
+    MusicRequest, MusicScope, Record, Reply, Source, TrackInfo,
+};
 use crate::model::{EntryKind, MediaType, Released};
 
 /// The storefronts asked, in order: the owner's, then the largest.
 const STORES: [&str; 2] = ["SE", "US"];
 /// How many rows one store is asked for.
 const SEARCH_LIMIT: &str = "50";
+/// How many artists a search asks for, to pick the namesakes from.
+const ARTIST_LIMIT: &str = "10";
 
 pub struct AppleMusic {
     api: ITunes,
@@ -54,6 +62,17 @@ fn without_record_note(name: &str) -> &str {
         .trim_end()
 }
 
+/// What the note says the record is; Apple says nothing of an album.
+fn record(name: &str) -> Option<Record> {
+    if name.ends_with(" - Single") {
+        Some(Record::Single)
+    } else if name.ends_with(" - EP") {
+        Some(Record::Ep)
+    } else {
+        None
+    }
+}
+
 fn released(item: &Value) -> Option<Released> {
     str_at(item, "releaseDate")
         .and_then(|d| d.split('T').next())
@@ -75,6 +94,10 @@ fn row(item: &Value, title: &str, source: String, kind: EntryKind) -> Match {
     Match {
         creator: str_at(item, "artistName").map(str::to_owned),
         released: released(item),
+        record: str_at(item, "collectionName").and_then(record),
+        duration: int_at(item, "trackTimeMillis")
+            .and_then(|ms| u32::try_from(ms / 1000).ok())
+            .filter(|seconds| *seconds > 0),
         kind: Some(kind),
         tags: str_at(item, "primaryGenreName")
             .map(str::to_owned)
@@ -84,6 +107,19 @@ fn row(item: &Value, title: &str, source: String, kind: EntryKind) -> Match {
         large_cover_url: artwork.map(|a| ITunes::artwork_at(a, LARGE_ARTWORK)),
         ..Match::new(MediaType::Music, title, source)
     }
+}
+
+/// An artist of a search, by Apple's id.
+pub fn artist(item: &Value) -> Option<ArtistHit> {
+    if str_at(item, "wrapperType") != Some("artist") {
+        return None;
+    }
+    Some(ArtistHit {
+        source: format!("itunes:artist:{}", int_at(item, "artistId")?),
+        name: str_at(item, "artistName")?.to_owned(),
+        picture_url: None,
+        albums: None,
+    })
 }
 
 pub fn album(item: &Value) -> Option<Match> {
@@ -185,6 +221,83 @@ impl AppleMusic {
         Ok(self.lookup(id, None)?.iter().find_map(read))
     }
 
+    /// The artists the search names, the one named exactly as it first,
+    /// three at most: an id, a name and nothing else, since the search
+    /// has no photo and no count. An answer that does not come is no
+    /// artists.
+    fn matching_artists(&self, term: &str) -> Vec<ArtistHit> {
+        let mut hits: Vec<ArtistHit> = Vec::new();
+        for store in STORES {
+            let Ok(items) = self.api.objects(
+                "/search",
+                &[
+                    ("term", term),
+                    ("media", "music"),
+                    ("entity", "musicArtist"),
+                    ("country", store),
+                    ("limit", ARTIST_LIMIT),
+                ],
+            ) else {
+                break;
+            };
+            hits = items.iter().filter_map(artist).collect();
+            if !hits.is_empty() {
+                break;
+            }
+        }
+        // Apple's search is loose ("Three 6 Mafia" for "oats in the water
+        // ben howard"): an artist is one the words name in full.
+        let typed = title_words(term);
+        hits.retain(|hit| {
+            let name = title_words(&hit.name);
+            !name.is_empty() && name.iter().all(|word| typed.contains(word))
+        });
+        // Stable, so the rest keep Apple's order.
+        hits.sort_by_key(|hit| !same_title(&hit.name, term));
+        hits.truncate(MATCHING_ARTISTS);
+        hits
+    }
+
+    /// Apple's id of the artist a list is of: the id itself when the
+    /// artist came from this catalog, else the artist of that name (the
+    /// extended search asked from inside an artist of the standard one).
+    fn artist_id(&self, source: &str, name: &str) -> Option<String> {
+        if let Some(id) = source.strip_prefix("itunes:artist:") {
+            return Some(id.to_owned());
+        }
+        self.matching_artists(name)
+            .into_iter()
+            .find(|hit| same_title(&hit.name, name))
+            .and_then(|hit| hit.source.strip_prefix("itunes:artist:").map(str::to_owned))
+    }
+
+    /// One artist's albums or songs, as many as Apple gives for an id
+    /// (two hundred), newest first.
+    fn artist_page(&self, source: &str, name: &str, scope: MusicScope) -> Reply<MusicPage> {
+        let Some(id) = self.artist_id(source, name) else {
+            return Ok(MusicPage {
+                total: Some(0),
+                ..MusicPage::default()
+            });
+        };
+        let (entity, read): (&str, fn(&Value) -> Option<Match>) = match scope {
+            MusicScope::Albums => ("album", album),
+            MusicScope::Songs => ("song", track),
+        };
+        let mut matches: Vec<Match> = self
+            .lookup(&id, Some(entity))?
+            .iter()
+            .filter_map(read)
+            .collect();
+        matches.sort_by_key(|m| std::cmp::Reverse(m.released.map(Released::available_from)));
+        Ok(MusicPage {
+            total: Some(matches.len()),
+            matches,
+            next: None,
+            artists: Vec::new(),
+        })
+    }
+
     /// `term` in every store, merged by id.
     fn search_stores(&self, term: &str, scope: MusicScope) -> Reply<Vec<Match>> {
         let (entity, read): (&str, fn(&Value) -> Option<Match>) = match scope {
@@ -274,8 +387,29 @@ impl Source for AppleMusic {
         Ok(self.record(album_source)?.and_then(|m| m.released))
     }
 
-    fn extended_music(&self, query: &str, scope: MusicScope) -> Option<Reply<Vec<Match>>> {
-        Some(self.search_stores(query.trim(), scope))
+    fn is_second_catalog(&self) -> bool {
+        true
+    }
+
+    /// The extended search's lists: a search is one page of every store's
+    /// rows with the artists named so, an artist's list one page of what
+    /// Apple gives for the id.
+    fn music_page(&self, request: &MusicRequest, _limit: usize) -> Reply<MusicPage> {
+        if request.cursor > 0 {
+            return Ok(MusicPage::default());
+        }
+        match &request.list {
+            MusicList::Search(query) => {
+                let matches = self.search_stores(query.trim(), request.scope)?;
+                Ok(MusicPage {
+                    total: Some(matches.len()),
+                    matches,
+                    next: None,
+                    artists: self.matching_artists(query.trim()),
+                })
+            }
+            MusicList::Artist { source, name } => self.artist_page(source, name, request.scope),
+        }
     }
 }
 

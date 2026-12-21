@@ -327,8 +327,8 @@ fn music_lookup(app: &mut App, query: &str, songs: bool, artist: Option<usize>) 
     let _ = app.update(Message::Entry(entry::Message::Pick(0)));
 }
 
-/// The open music lookup's extended search as it is while Apple is
-/// asked, the ring an eighth of a turn on.
+/// The open music lookup's extended search as it is while the second
+/// catalog is asked, the ring an eighth of a turn on.
 fn extended_running(app: &mut App) {
     if let Some(entry::Dialog::Form(form)) = &mut app.dialog {
         form.music.extended = entry::Extended::Searching;
@@ -2117,9 +2117,10 @@ fn capture_every_screen() {
         ),
         (
             Screen::Library,
-            ("add-music-extended-nothing", |app| {
-                music_lookup(app, "ghost", false, None);
+            ("add-music-extended-artist", |app| {
+                music_lookup(app, "oats in the water ben howard", true, None);
                 let _ = app.update(Message::Entry(entry::Message::ExtendedSearch));
+                let _ = app.update(Message::Entry(entry::Message::OpenArtist(0)));
             }),
         ),
         (
@@ -2140,6 +2141,32 @@ fn capture_every_screen() {
             ("add-music-extended-results", |app| {
                 music_lookup(app, "oats in the water ben howard", true, None);
                 let _ = app.update(Message::Entry(entry::Message::ExtendedSearch));
+            }),
+        ),
+        // The song search (FigCraft 2026-12-21: "Add › Song, results",
+        // "Add › Song, versions", "Add › Music, all songs, filter").
+        (
+            Screen::Library,
+            ("add-song-results", |app| {
+                show_type(app, MediaType::Music);
+                let _ = app.update(Message::Entry(entry::Message::Add));
+                let _ = app.update(Message::Entry(entry::Message::Type(MediaType::Music)));
+                let _ = app.update(Message::Entry(entry::Message::Query("dreams".into())));
+                let _ = app.update(Message::Entry(entry::Message::Kind(EntryKind::Song)));
+            }),
+        ),
+        (
+            Screen::Library,
+            ("add-song-versions", |app| {
+                music_lookup(app, "dreams", true, None);
+                let _ = app.update(Message::Entry(entry::Message::OpenVersions(0)));
+            }),
+        ),
+        (
+            Screen::Library,
+            ("add-music-all-songs-filter", |app| {
+                music_lookup(app, "fleetwood mac", true, Some(0));
+                let _ = app.update(Message::Entry(entry::Message::SongFilter("dreams".into())));
                 let _ = app.update(Message::Entry(entry::Message::Pick(0)));
             }),
         ),

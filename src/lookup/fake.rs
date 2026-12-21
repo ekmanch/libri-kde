@@ -5,9 +5,9 @@
 
 use super::split::{self, SeasonSpan, SeasonSplit};
 use super::{
-    ArtistHit, CreatorMatch, Episode, FollowKind, GamePlatform, Hits, MATCHING_ARTISTS, Match,
-    MusicList, MusicPage, MusicRequest, MusicScope, Reply, SeriesPart, SeriesParts, Source,
-    TrackInfo,
+    ArtistHit, Catalog, CreatorMatch, Episode, FollowKind, GamePlatform, Hits, MATCHING_ARTISTS,
+    Match, MusicList, MusicPage, MusicRequest, MusicScope, Record, Reply, SeriesPart, SeriesParts,
+    Source, TrackInfo,
 };
 use crate::model::{Date, Entry, EntryKind, MediaType, Released, Season, Series, text};
 use crate::public_rating::{Ask, Provider, PublicRating};
@@ -981,6 +981,10 @@ const ARTISTS: &[(&str, u32)] = &[
     ("Ghostface Killah", 402_118),
     ("Ghost Town", 52_340),
     ("Massive Attack", 1_204_377),
+    ("Fleetwood Mac", 4_310_552),
+    ("The Cranberries", 2_870_113),
+    ("Dreams", 18_204),
+    ("The Dreams", 9_377),
 ];
 
 type AlbumRow = (
@@ -1143,6 +1147,82 @@ const ALBUMS: &[AlbumRow] = &[
         ],
     ),
     (
+        "Fleetwood Mac",
+        "Rumours",
+        "1977-02-04",
+        "fake:album:rumours",
+        &[
+            "Second Hand News",
+            "Dreams (2004 Remaster)",
+            "Don't Stop",
+            "Go Your Own Way",
+            "The Chain",
+        ],
+    ),
+    (
+        "Fleetwood Mac",
+        "Tusk",
+        "1979-10-12",
+        "fake:album:tusk",
+        &["Sara", "Tusk"],
+    ),
+    (
+        "Fleetwood Mac",
+        "Greatest Hits",
+        "1988-11-21",
+        "fake:album:fleetwood-mac-greatest-hits",
+        &["Rhiannon", "Dreams", "Go Your Own Way", "Sara"],
+    ),
+    (
+        "Fleetwood Mac",
+        "The Dance",
+        "1997-08-19",
+        "fake:album:the-dance",
+        &["The Chain (Live)", "Dreams (Live)"],
+    ),
+    (
+        "Fleetwood Mac",
+        "Albatross",
+        "1968-11-22",
+        "fake:album:albatross",
+        &["Albatross"],
+    ),
+    (
+        "The Cranberries",
+        "Everybody Else Is Doing It, So Why Can't We?",
+        "1993-03-01",
+        "fake:album:everybody-else-is-doing-it",
+        &["Dreams", "Linger"],
+    ),
+    (
+        "The Cranberries",
+        "Stars: The Best of 1992–2002",
+        "2002-09-16",
+        "fake:album:stars-the-best-of",
+        &["Dreams", "Linger", "Zombie"],
+    ),
+    (
+        "2 Brothers On the 4th Floor",
+        "Best of 2 Brothers",
+        "1994-06-06",
+        "fake:album:best-of-2-brothers",
+        &["Dreams (Will Come Alive)"],
+    ),
+    (
+        "The Dreams",
+        "Revolt",
+        "2010-01-25",
+        "fake:album:revolt",
+        &["Under the Sun"],
+    ),
+    (
+        "Dreams",
+        "Dreams",
+        "1970-10-01",
+        "fake:album:dreams-1970",
+        &["Holli Be Home"],
+    ),
+    (
         "Massive Attack",
         "Mezzanine",
         "1998-04-20",
@@ -1151,12 +1231,39 @@ const ALBUMS: &[AlbumRow] = &[
     ),
 ];
 
+/// The records of the fixture that are no album.
+fn record_of(album_source: &str) -> Record {
+    match album_source {
+        "fake:album:seven-inches" => Record::Ep,
+        "fake:album:albatross" => Record::Single,
+        _ => Record::Album,
+    }
+}
+
+/// A song's length: the mockup's for Dreams, else made up from its name
+/// and the same on every run.
+fn duration_of(song: &str, album: &str) -> u32 {
+    match (song, album) {
+        ("Dreams (2004 Remaster)", "Rumours") => 257,
+        ("Dreams", "Greatest Hits") => 254,
+        _ => {
+            150 + song
+                .bytes()
+                .chain(album.bytes())
+                .map(u32::from)
+                .sum::<u32>()
+                % 150
+        }
+    }
+}
+
 fn album_match(row: &AlbumRow) -> Match {
     let (artist, title, released, source, _) = *row;
     by_source(source).unwrap_or_else(|| Match {
         creator: Some(artist.to_owned()),
         released: Released::parse(released),
         kind: Some(EntryKind::Album),
+        record: Some(record_of(source)),
         description: format!("An album by {artist}."),
         cover_url: Some(format!("fake://cover/{source}")),
         ..Match::new(MediaType::Music, title, source)
@@ -1165,18 +1272,32 @@ fn album_match(row: &AlbumRow) -> Match {
 
 fn song_matches(row: &AlbumRow) -> impl Iterator<Item = Match> + '_ {
     let (artist, album, released, source, songs) = *row;
-    songs.iter().map(move |song| Match {
-        creator: Some(artist.to_owned()),
-        released: Released::parse(released),
-        kind: Some(EntryKind::Song),
-        album: Some(album.to_owned()),
-        album_source: Some(source.to_owned()),
-        cover_url: Some(format!("fake://cover/{source}")),
-        ..Match::new(
-            MediaType::Music,
-            *song,
-            format!("fake:track:{}", text::slugify(&format!("{artist} {song}"))),
-        )
+    // A song on a second record has that record in its id.
+    let earlier = ALBUMS
+        .iter()
+        .take_while(move |other| other.3 != source)
+        .filter(move |other| other.0 == artist);
+    songs.iter().map(move |song| {
+        let id = if earlier.clone().any(|other| other.4.contains(song)) {
+            format!("{artist} {song} {album}")
+        } else {
+            format!("{artist} {song}")
+        };
+        Match {
+            creator: Some(artist.to_owned()),
+            released: Released::parse(released),
+            kind: Some(EntryKind::Song),
+            album: Some(album.to_owned()),
+            album_source: Some(source.to_owned()),
+            record: Some(record_of(source)),
+            duration: Some(duration_of(song, album)),
+            cover_url: Some(format!("fake://cover/{source}")),
+            ..Match::new(
+                MediaType::Music,
+                *song,
+                format!("fake:track:{}", text::slugify(&id)),
+            )
+        }
     })
 }
 
@@ -1184,6 +1305,9 @@ fn song_matches(row: &AlbumRow) -> impl Iterator<Item = Match> + '_ {
 /// or artist holds the query, and artists whose name does; an artist's
 /// list is theirs, newest first.
 pub fn music_page(request: &MusicRequest, limit: usize) -> MusicPage {
+    if request.catalog == Catalog::Extended {
+        return extended_page(request);
+    }
     let holds = |text: &str, query: &str| text.to_lowercase().contains(query);
     let (rows, artists): (Vec<Match>, Vec<ArtistHit>) = match &request.list {
         MusicList::Search(query) => {
@@ -1241,67 +1365,197 @@ pub fn music_page(request: &MusicRequest, limit: usize) -> MusicPage {
     }
 }
 
-/// The fake's second music catalog (the mockup's "oats" boards, the
-/// phone's fake): "oats in the water" finds the song on Burgh Island and
-/// a live take, which the first search lists neither of; "ghost" finds
-/// only what the first search shows, so nothing more; any other search
-/// finds nothing.
-pub fn extended_music(query: &str, scope: MusicScope) -> Vec<Match> {
-    let query = query.trim().to_lowercase();
-    let songs = scope == MusicScope::Songs;
-    let song = |title: &str, artist: &str, album: &str, year: u16, id: u32, album_id: u32| Match {
+/// The second catalog's own songs (the mockup's "oats" boards): the
+/// title, the artist, the album, its year and record, and the ids.
+type ExtendedRow = (
+    &'static str,
+    &'static str,
+    &'static str,
+    u16,
+    Option<Record>,
+    u32,
+    u32,
+);
+
+const EXTENDED: &[ExtendedRow] = &[
+    (
+        "Oats In The Water",
+        "Ben Howard",
+        "The Burgh Island EP",
+        2012,
+        Some(Record::Ep),
+        1_700_000_002,
+        1_700_000_001,
+    ),
+    (
+        "Oats In The Water (Live)",
+        "Ben Howard",
+        "Live at Glastonbury",
+        2014,
+        None,
+        1_700_000_004,
+        1_700_000_003,
+    ),
+    (
+        "Only Love",
+        "Ben Howard",
+        "Every Kingdom (Deluxe Edition)",
+        2011,
+        None,
+        1_700_000_011,
+        1_700_000_010,
+    ),
+    (
+        "Only Love",
+        "Ben Howard",
+        "Every Kingdom",
+        2011,
+        None,
+        1_700_000_013,
+        1_700_000_012,
+    ),
+    (
+        "Under The Same Sun",
+        "Ben Howard",
+        "Every Kingdom (Deluxe Edition)",
+        2011,
+        None,
+        1_700_000_014,
+        1_700_000_010,
+    ),
+    (
+        "In Dreams",
+        "Ben Howard",
+        "I Forget Where We Were",
+        2014,
+        None,
+        1_700_000_021,
+        1_700_000_020,
+    ),
+    (
+        "Rivers In Your Mouth",
+        "Ben Howard",
+        "I Forget Where We Were",
+        2014,
+        None,
+        1_700_000_022,
+        1_700_000_020,
+    ),
+];
+
+fn extended_song(row: &ExtendedRow) -> Match {
+    let (title, artist, album, year, record, id, album_id) = *row;
+    Match {
         creator: Some(artist.to_owned()),
         released: Released::parse(&year.to_string()),
         kind: Some(EntryKind::Song),
         album: Some(album.to_owned()),
         album_source: Some(format!("itunes:album:{album_id}")),
+        record,
+        duration: Some(duration_of(title, album)),
         cover_url: Some(format!("fake://cover/itunes:album:{album_id}")),
         ..Match::new(MediaType::Music, title, format!("itunes:track:{id}"))
+    }
+}
+
+fn extended_album(row: &ExtendedRow) -> Match {
+    let (_, artist, album, year, record, _, album_id) = *row;
+    Match {
+        creator: Some(artist.to_owned()),
+        released: Released::parse(&year.to_string()),
+        kind: Some(EntryKind::Album),
+        record,
+        cover_url: Some(format!("fake://cover/itunes:album:{album_id}")),
+        ..Match::new(MediaType::Music, album, format!("itunes:album:{album_id}"))
+    }
+}
+
+/// A list of the fake's second music catalog (the phone's fake): a
+/// search finds the songs every word of which is in the title, the artist
+/// or the album, and all of an artist the words name, with that artist
+/// above them, so "oats in the water ben howard" finds the song the first
+/// search has not, and Ben Howard's others; "ghost" finds the first
+/// catalog's newest Ghost album or its first song under this catalog's
+/// id; any other search finds nothing. An artist's list is theirs.
+fn extended_page(request: &MusicRequest) -> MusicPage {
+    let songs = request.scope == MusicScope::Songs;
+    let albums_of = |rows: Vec<&ExtendedRow>| {
+        let mut albums: Vec<Match> = Vec::new();
+        for row in rows {
+            let album = extended_album(row);
+            if !albums.iter().any(|a| a.source == album.source) {
+                albums.push(album);
+            }
+        }
+        albums
     };
-    if query.contains("oats in the water") && songs {
-        return vec![
-            song(
-                "Oats In the Water",
-                "Ben Howard",
-                "Burgh Island",
-                2012,
-                1_700_000_002,
-                1_700_000_001,
-            ),
-            song(
-                "Oats In the Water (Live)",
-                "Ben Howard",
-                "Live at Glastonbury",
-                2014,
-                1_700_000_004,
-                1_700_000_003,
-            ),
-        ];
-    }
-    if query.starts_with("ghost") {
-        // What the first search lists too, under the other catalog's id.
-        return ALBUMS
-            .iter()
-            .filter(|row| row.0 == "Ghost")
-            .take(1)
-            .flat_map(|row| {
-                let album = Match {
-                    source: "itunes:album:1700000005".into(),
-                    ..album_match(row)
-                };
-                let first_song = song_matches(row).take(1).map(|m| Match {
-                    source: "itunes:track:1700000006".into(),
-                    ..m
-                });
-                if songs {
-                    first_song.collect::<Vec<_>>()
-                } else {
-                    vec![album]
+    let (matches, artists): (Vec<Match>, Vec<ArtistHit>) = match &request.list {
+        _ if request.cursor > 0 => (Vec::new(), Vec::new()),
+        MusicList::Search(query) => {
+            let query = query.trim().to_lowercase();
+            let typed = super::text::title_words(&query);
+            let named = |artist: &str| {
+                let name = super::text::title_words(artist);
+                !name.is_empty() && name.iter().all(|w| typed.contains(w))
+            };
+            let rows: Vec<&ExtendedRow> = EXTENDED
+                .iter()
+                .filter(|row| {
+                    let words = super::text::title_words(&format!("{} {} {}", row.0, row.1, row.2));
+                    named(row.1) || (!typed.is_empty() && typed.iter().all(|w| words.contains(w)))
+                })
+                .collect();
+            let mut artists: Vec<ArtistHit> = Vec::new();
+            for row in &rows {
+                if named(row.1) && !artists.iter().any(|a| a.name == row.1) {
+                    artists.push(ArtistHit {
+                        source: format!("itunes:artist:{}", text::slugify(row.1)),
+                        name: row.1.to_owned(),
+                        picture_url: None,
+                        albums: None,
+                    });
                 }
-            })
-            .collect();
+            }
+            let mut matches = if songs {
+                rows.into_iter().map(extended_song).collect()
+            } else {
+                albums_of(rows)
+            };
+            if query.starts_with("ghost") {
+                // What the first search lists too, under this catalog's id.
+                let row = ALBUMS.iter().find(|row| row.0 == "Ghost");
+                matches.extend(row.and_then(|row| {
+                    if songs {
+                        song_matches(row).next().map(|m| Match {
+                            source: "itunes:track:1700000006".into(),
+                            ..m
+                        })
+                    } else {
+                        Some(Match {
+                            source: "itunes:album:1700000005".into(),
+                            ..album_match(row)
+                        })
+                    }
+                }));
+            }
+            (matches, artists)
+        }
+        MusicList::Artist { name, .. } => {
+            let rows: Vec<&ExtendedRow> = EXTENDED.iter().filter(|row| row.1 == name).collect();
+            let matches = if songs {
+                rows.into_iter().map(extended_song).collect()
+            } else {
+                albums_of(rows)
+            };
+            (matches, Vec::new())
+        }
+    };
+    MusicPage {
+        total: Some(matches.len()),
+        matches,
+        next: None,
+        artists,
     }
-    Vec::new()
 }
 
 /// The fake as a source.
@@ -1483,8 +1737,15 @@ impl Source for Fake {
         Ok(music_page(request, limit))
     }
 
-    fn extended_music(&self, query: &str, scope: MusicScope) -> Option<Reply<Vec<Match>>> {
-        Some(Ok(extended_music(query, scope)))
+    fn is_second_catalog(&self) -> bool {
+        true
+    }
+
+    fn album_record(&self, album_source: &str) -> Reply<Option<Record>> {
+        Ok(ALBUMS
+            .iter()
+            .any(|row| row.3 == album_source)
+            .then(|| record_of(album_source)))
     }
 
     fn public_rating(&self, ask: &Ask) -> Reply<Option<PublicRating>> {

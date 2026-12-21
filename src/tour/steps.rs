@@ -1444,6 +1444,25 @@ fn add_and_edit(steps: &mut Steps, picks: &Picks) {
         )
         .then(|c| c.entry(entry::Message::Kind(EntryKind::Song)))
         .then(|c| c.entry(entry::Message::ExtendedSearch));
+    steps
+        .add(
+            "add",
+            "add-song-versions",
+            "Add: the releases of a song (\"2 versions\")",
+            |c| c.add(MediaType::Music, "dreams fleetwood mac"),
+        )
+        .then(|c| c.entry(entry::Message::Kind(EntryKind::Song)))
+        .then(|c| c.entry(entry::Message::OpenVersions(0)));
+    steps
+        .add(
+            "add",
+            "add-music-all-songs-filter",
+            "Add: an artist's songs in their sections, filtered",
+            |c| c.add(MediaType::Music, "fleetwood mac"),
+        )
+        .then(|c| c.entry(entry::Message::Kind(EntryKind::Song)))
+        .then(|c| c.entry(entry::Message::OpenArtist(0)))
+        .then(|c| c.entry(entry::Message::SongFilter("dreams".into())));
     steps.add(
         "add",
         "add-by-hand",

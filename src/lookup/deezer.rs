@@ -15,7 +15,8 @@ use super::http::{self, Http, int_at, objects_at, str_at};
 use super::text::{pick_by_title_and_year, same_title};
 use super::{
     ArtistHit, CreatorMatch, Failure, FailureKind, FollowKind, Hits, MATCHING_ARTISTS, Match,
-    MusicList, MusicPage, MusicRequest, MusicScope, Reply, Source, TrackInfo, is_recent_or_ahead,
+    MusicList, MusicPage, MusicRequest, MusicScope, Record, Reply, Source, TrackInfo,
+    is_recent_or_ahead, songs,
 };
 use crate::model::{Date, EntryKind, MediaType, Released};
 
@@ -47,6 +48,8 @@ const HIDDEN_ALBUMS: usize = 6;
 /// How many albums a song search asks the album search for, to look for
 /// those copies on.
 const NAMED_ALBUMS: &str = "10";
+/// How many songs one title-and-artist search is asked for.
+const FIELD_HITS: &str = "10";
 
 impl Deezer {
     pub fn new() -> Deezer {
@@ -124,10 +127,29 @@ impl Deezer {
         Some(Match {
             creator: Deezer::artist_name(item),
             kind: Some(EntryKind::Album),
+            record: Deezer::record(item),
             cover_url: Deezer::cover(item, Size::Medium),
             large_cover_url: Deezer::cover(item, Size::Big),
             ..Match::new(MediaType::Music, title, format!("deezer:album:{id}"))
         })
+    }
+
+    /// What Deezer calls an album, where its record says; a search's
+    /// song hit does not.
+    fn record(album: &Value) -> Option<Record> {
+        match str_at(album, "record_type")? {
+            "album" => Some(Record::Album),
+            "single" => Some(Record::Single),
+            "ep" => Some(Record::Ep),
+            "compile" => Some(Record::Compilation),
+            _ => None,
+        }
+    }
+
+    fn duration(track: &Value) -> Option<u32> {
+        int_at(track, "duration")
+            .and_then(|seconds| u32::try_from(seconds).ok())
+            .filter(|seconds| *seconds > 0)
     }
 
     fn track(item: &Value) -> Option<Match> {
@@ -139,6 +161,9 @@ impl Deezer {
             kind: Some(EntryKind::Song),
             album: str_at(album, "title").map(str::to_owned),
             album_source: int_at(album, "id").map(|id| format!("deezer:album:{id}")),
+            released: Deezer::released(album),
+            record: Deezer::record(album),
+            duration: Deezer::duration(item),
             cover_url: Deezer::cover(album, Size::Medium),
             large_cover_url: Deezer::cover(album, Size::Big),
             ..Match::new(MediaType::Music, title, format!("deezer:track:{id}"))
@@ -330,6 +355,8 @@ impl Deezer {
                     album: str_at(album, "title").map(str::to_owned),
                     album_source: Some(format!("deezer:album:{album_id}")),
                     released: Deezer::released(album),
+                    record: Deezer::record(album),
+                    duration: Deezer::duration(item),
                     cover_url: Deezer::cover(album, Size::Medium),
                     large_cover_url: Deezer::cover(album, Size::Big),
                     ..Match::new(MediaType::Music, title, format!("deezer:track:{id}"))
@@ -466,6 +493,56 @@ impl Deezer {
         str_at(album, "release_date").and_then(Released::parse)
     }
 
+    /// Deezer's own query syntax for a song by an artist.
+    fn track_query(title: &str, artist: &str) -> String {
+        format!("track:\"{title}\" artist:\"{artist}\"")
+    }
+
+    /// The song hits of the plain search with those of the
+    /// title-and-artist searches for the same words (`songs::field_splits`)
+    /// that it did not list, and the ids of all the latter. A field
+    /// search that does not come only leaves its hits out.
+    fn with_field_hits(&self, mut hits: Vec<Value>, query: &str) -> (Vec<Value>, HashSet<i64>) {
+        let mut found: HashSet<i64> = HashSet::new();
+        for (title, artist) in songs::field_splits(query) {
+            let asked = Deezer::track_query(&title, &artist);
+            let Ok(more) = self.list("/search/track", &[("q", &asked), ("limit", FIELD_HITS)])
+            else {
+                continue;
+            };
+            for hit in more {
+                let Some(id) = int_at(&hit, "id") else {
+                    continue;
+                };
+                found.insert(id);
+                if !hits.iter().any(|h| int_at(h, "id") == Some(id)) {
+                    hits.push(hit);
+                }
+            }
+        }
+        (hits, found)
+    }
+
+    /// The matches of song hits, those of `found` and their copies on
+    /// other albums marked as the title-and-artist search's.
+    fn mark_field_hits(found: &HashSet<i64>, matches: &mut [Match]) {
+        if found.is_empty() {
+            return;
+        }
+        let ids: HashSet<String> = found
+            .iter()
+            .map(|id| format!("deezer:track:{id}"))
+            .collect();
+        let keys: HashSet<String> = matches
+            .iter()
+            .filter(|m| ids.contains(&m.source))
+            .map(songs::key)
+            .collect();
+        for found in matches.iter_mut() {
+            found.field_hit = keys.contains(&songs::key(found));
+        }
+    }
+
     /// Deezer's own query syntax, for an album by a known artist.
     fn album_query(title: &str, artist: Option<&str>) -> String {
         match artist.filter(|a| !a.is_empty()) {
@@ -594,6 +671,12 @@ impl Source for Deezer {
                     self.page(path, &[("q", query), ("index", &index), ("limit", &count)])?;
                 let matches = match request.scope {
                     MusicScope::Albums => items.iter().filter_map(Deezer::album).collect(),
+                    MusicScope::Songs if cursor == 0 => {
+                        let (items, found) = self.with_field_hits(items, query);
+                        let mut matches = self.songs(&items, query);
+                        Deezer::mark_field_hits(&found, &mut matches);
+                        matches
+                    }
                     MusicScope::Songs => self.songs(&items, query),
                 };
                 let artists = if cursor == 0 {
@@ -632,6 +715,12 @@ impl Source for Deezer {
                 }
             }
         }
+    }
+
+    fn album_record(&self, album_source: &str) -> Reply<Option<Record>> {
+        Ok(self
+            .album_of(album_source)?
+            .and_then(|album| Deezer::record(&album)))
     }
 
     fn album_released(&self, album_source: &str) -> Reply<Option<Released>> {

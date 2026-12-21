@@ -19,6 +19,7 @@ mod iso;
 mod keys;
 #[cfg(test)]
 pub mod recorded;
+pub mod songs;
 pub mod split;
 mod steam;
 pub mod store;
@@ -185,6 +186,35 @@ pub struct Match {
     /// when it is not directing or creating: "Executive producer". Never
     /// stored on an entry.
     pub credit_role: Option<String>,
+    /// What kind of record a song's album (or an album itself) is, when
+    /// the catalog says. Never stored.
+    pub record: Option<Record>,
+    /// A song's length in seconds. Never stored.
+    pub duration: Option<u32>,
+    /// A song the catalog's own title-and-artist search found for the
+    /// words typed (`songs::field_splits`), which ranks it higher. Never
+    /// stored.
+    pub field_hit: bool,
+}
+
+/// What a music catalog calls a record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Record {
+    Album,
+    Single,
+    Ep,
+    Compilation,
+}
+
+impl Record {
+    /// "Album", "Single" or "EP", as a release's line starts.
+    pub fn noun(self) -> &'static str {
+        match self {
+            Record::Album | Record::Compilation => "Album",
+            Record::Single => "Single",
+            Record::Ep => "EP",
+        }
+    }
 }
 
 impl Match {
@@ -220,6 +250,9 @@ impl Match {
             searched_platform: None,
             platform_releases: Vec::new(),
             credit_role: None,
+            record: None,
+            duration: None,
+            field_hit: false,
         }
     }
 
@@ -548,14 +581,37 @@ pub enum MusicList {
     Artist { source: String, name: String },
 }
 
-/// One page of a music list: the list, albums or songs, and where the
-/// page starts (an offset, or for an artist's songs the album the walk
-/// is at; whatever `MusicPage::next` gave).
+/// Which music catalog a list is read from: the standard one, or the
+/// second one behind the Add dialog's extended search. The dialog never
+/// names either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Catalog {
+    #[default]
+    Standard,
+    Extended,
+}
+
+/// One page of a music list: the list, albums or songs, where the page
+/// starts (an offset, or for an artist's songs the album the walk is at;
+/// whatever `MusicPage::next` gave) and the catalog asked.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MusicRequest {
     pub list: MusicList,
     pub scope: MusicScope,
     pub cursor: usize,
+    pub catalog: Catalog,
+}
+
+impl MusicRequest {
+    /// The first page of a list in the standard catalog.
+    pub fn first(list: MusicList, scope: MusicScope) -> MusicRequest {
+        MusicRequest {
+            list,
+            scope,
+            cursor: 0,
+            catalog: Catalog::Standard,
+        }
+    }
 }
 
 /// A page of a music list: its matches, how many the list holds when the
@@ -761,11 +817,16 @@ pub trait Source: Send + Sync {
         Ok(None)
     }
 
-    /// Every album or song a second music catalog finds for `query`, for
-    /// the Add dialog's extended search; `None` from a source that is no
-    /// second catalog.
-    fn extended_music(&self, _query: &str, _scope: MusicScope) -> Option<Reply<Vec<Match>>> {
-        None
+    /// What kind of record the album with lookup id `album_source` is,
+    /// for a search row that does not say (the music source only).
+    fn album_record(&self, _album_source: &str) -> Reply<Option<Record>> {
+        Ok(None)
+    }
+
+    /// Whether this is the second music catalog, whose `music_page`
+    /// answers the Add dialog's extended search.
+    fn is_second_catalog(&self) -> bool {
+        false
     }
 
     /// A photo of the artist called `name`, or `None` when the source has
@@ -956,9 +1017,6 @@ pub struct Service {
     /// The music pages answered this session, so switching between albums
     /// and songs, or going back from an artist, asks nothing again.
     music_cache: Mutex<Vec<(MusicRequest, MusicPage)>>,
-    /// The second music catalog's answers this session, by scope and
-    /// query: it is asked once for each.
-    extended_cache: Mutex<Vec<(String, Vec<Match>)>>,
     /// The fake answers at once and never touches the network, so the
     /// app asks it on the spot instead of from a task.
     instant: bool,
@@ -1006,7 +1064,6 @@ impl Service {
             sources,
             cache: Mutex::new(Vec::new()),
             music_cache: Mutex::new(Vec::new()),
-            extended_cache: Mutex::new(Vec::new()),
             instant,
         }
     }
@@ -1263,13 +1320,27 @@ impl Service {
             .map(|(_, page)| page.clone())
     }
 
-    /// A page of a music list from the music source, remembered for the
-    /// session; "not set up" when there is no music source.
+    /// The catalog a music list is read from: the music source, or the
+    /// second catalog for the extended search.
+    fn catalog(&self, catalog: Catalog) -> Option<&dyn Source> {
+        match catalog {
+            Catalog::Standard => self.music(),
+            Catalog::Extended => self
+                .sources
+                .iter()
+                .find(|s| s.is_second_catalog() && s.is_configured())
+                .map(|s| s.as_ref()),
+        }
+    }
+
+    /// A page of a music list from its catalog, remembered for the
+    /// session (a failure is not, so it can be tried again); "not set up"
+    /// when there is no such catalog.
     pub fn music_page(&self, request: &MusicRequest) -> Reply<MusicPage> {
         if let Some(page) = self.cached_music(request) {
             return Ok(page);
         }
-        let Some(source) = self.music() else {
+        let Some(source) = self.catalog(request.catalog) else {
             return Err(Failure::new(
                 FailureKind::NotConfigured,
                 "no music source is set up",
@@ -1285,58 +1356,23 @@ impl Service {
         Ok(page)
     }
 
-    fn extended_key(query: &str, scope: MusicScope) -> String {
-        format!("{scope:?}|{}", query.trim().to_lowercase())
-    }
-
-    /// A remembered answer of the second music catalog.
-    pub fn cached_extended(&self, query: &str, scope: MusicScope) -> Option<Vec<Match>> {
-        let key = Service::extended_key(query, scope);
-        let cache = self
-            .extended_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        cache
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, m)| m.clone())
-    }
-
-    /// Every album or song the second music catalog finds for `query`
-    /// (the Add dialog's extended search), asked once a session for a
-    /// query and scope; a failure is not remembered, so it can be tried
-    /// again. "Not set up" when no source is a second catalog.
-    pub fn extended_music(&self, query: &str, scope: MusicScope) -> Reply<Vec<Match>> {
-        if let Some(known) = self.cached_extended(query, scope) {
-            return Ok(known);
-        }
-        let found = self
-            .sources
-            .iter()
-            .filter(|s| s.is_configured())
-            .find_map(|s| s.extended_music(query.trim(), scope))
-            .unwrap_or_else(|| {
-                Err(Failure::new(
-                    FailureKind::NotConfigured,
-                    "no second music catalog is set up",
-                ))
-            })?;
-        let mut cache = self
-            .extended_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        cache.push((Service::extended_key(query, scope), found.clone()));
-        while cache.len() > CACHE_SIZE {
-            cache.remove(0);
-        }
-        Ok(found)
-    }
-
     /// When the album with `album_source` came out, from its source.
     pub fn album_released(&self, album_source: &str) -> Reply<Option<Released>> {
         match self.source_of(album_source) {
             Some(source) => source.album_released(album_source),
             None => Ok(None),
+        }
+    }
+
+    /// When the album came out and what kind of record it is, from its
+    /// source: what a search row's album is asked after the rows.
+    pub fn album_facts(&self, album_source: &str) -> Reply<(Option<Released>, Option<Record>)> {
+        match self.source_of(album_source) {
+            Some(source) => Ok((
+                source.album_released(album_source)?,
+                source.album_record(album_source)?,
+            )),
+            None => Ok((None, None)),
         }
     }
 

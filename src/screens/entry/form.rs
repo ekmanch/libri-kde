@@ -14,7 +14,7 @@ use iced::{Background, Border, Center, Color, Element, Fill, Padding};
 use super::{CategoriesDialog, Extended, Form, Message, NewTag, Overlap, Replace, ReplaceChoice};
 use crate::app::{App, Message as AppMessage};
 use crate::browse;
-use crate::lookup::{self, ArtistHit, GamePlatform, Match, MusicScope};
+use crate::lookup::{self, ArtistHit, GamePlatform, Match, MusicScope, songs};
 use crate::model::{BookFormat, EntryKind, EntryStatus, MediaType, TagCategory, text as rules};
 use crate::screens::entry::SeasonDraft;
 use crate::tags::PickerState;
@@ -425,39 +425,81 @@ fn lookup<'a>(app: &'a App, form: &'a Form, tokens: &Tokens) -> Element<'a, AppM
     let music = form.media == MediaType::Music;
     let scope = form.scope();
     let artist = form.music.artist.as_ref();
-    let extra = form.extra();
     let extended = form.music.extended;
-    let head = if music && state.shows_rows() && !matches.is_empty() && !query.is_empty() {
-        music_head(form, scope)
-    } else if again {
-        "Pick a match. It replaces the creator, year, description and pages; your title, note, \
+    let on_extended = music && extended == Extended::On;
+    // A song's releases, listed in place of the rows.
+    let versions = form.music.versions_open().filter(|_| music);
+    // An artist's songs have a filter, which may leave no row.
+    let filtered = music
+        && artist.is_some()
+        && scope == MusicScope::Songs
+        && versions.is_none()
+        && !form.music.hits.is_empty();
+    let head =
+        if music && state.shows_rows() && (!matches.is_empty() || filtered) && !query.is_empty() {
+            music_head(form, scope)
+        } else if again {
+            "Pick a match. It replaces the creator, year, description and pages; your title, note, \
          status and tags stay."
-            .to_owned()
-    } else if query.is_empty() && artist.is_none() {
-        "Type a title to look it up online.".to_owned()
-    } else if state == lookup::LookupState::Loading {
-        format!("Looking up \u{201c}{query}\u{201d}\u{2026}")
-    } else if state.shows_rows() && !matches.is_empty() {
-        let n = matches.len();
-        let found = if n == 1 {
-            "1 match".to_owned()
+                .to_owned()
+        } else if query.is_empty() && artist.is_none() {
+            "Type a title to look it up online.".to_owned()
+        } else if state == lookup::LookupState::Loading {
+            format!("Looking up \u{201c}{query}\u{201d}\u{2026}")
+        } else if state.shows_rows() && !matches.is_empty() {
+            let n = matches.len();
+            let found = if n == 1 {
+                "1 match".to_owned()
+            } else {
+                format!("{n} matches")
+            };
+            match platform {
+                Some(platform) => format!("On {platform} · {found} · ↑ ↓ to move, Enter to pick"),
+                None => format!("{found} · ↑ ↓ to move, Enter to pick"),
+            }
         } else {
-            format!("{n} matches")
+            String::new()
         };
-        match platform {
-            Some(platform) => format!("On {platform} · {found} · ↑ ↓ to move, Enter to pick"),
-            None => format!("{found} · ↑ ↓ to move, Enter to pick"),
-        }
-    } else {
-        String::new()
-    };
 
     // The rows, a message, or the loading placeholders.
     let mut list = Column::new().spacing(4);
-    // Inside an artist's list, the way back to the search's.
-    if artist.is_some() {
-        list = list.push(back_to_results(query, tokens));
+    // Over the rows and always in view, clear of their scrollbar: the way
+    // back and an artist's filter.
+    let mut top = Column::new().spacing(4);
+    // Inside an artist's list, the way back to the search's; inside a
+    // song's releases, the way back to the list they were opened from.
+    if versions.is_some() && artist.is_some() {
+        top = top.push(back_to_results(
+            format!("Back to all {}", scope.noun(2)),
+            tokens,
+        ));
+    } else if artist.is_some() || versions.is_some() {
+        top = top.push(back_to_results(
+            if query.is_empty() {
+                "Back to results".to_owned()
+            } else {
+                format!("Back to results for \u{201c}{query}\u{201d}")
+            },
+            tokens,
+        ));
     }
+    // An artist's songs: the filter, right under the way back.
+    if music && artist.is_some() && scope == MusicScope::Songs && versions.is_none() {
+        top = top.push(
+            container(ui::search_field_at(
+                32.0,
+                "Filter songs",
+                &form.music.filter,
+                |filter| msg(Message::SongFilter(filter)),
+                None,
+                None,
+                Some(FILTER_ID),
+                tokens,
+            ))
+            .padding(Padding::new(0.0).bottom(4)),
+        );
+    }
+    let no_match = filtered && matches.is_empty() && !form.music.filter.trim().is_empty();
     let message: Option<(String, bool)> = match state {
         _ if query.is_empty() && artist.is_none() => None,
         lookup::LookupState::Loading => None,
@@ -482,16 +524,13 @@ fn lookup<'a>(app: &'a App, form: &'a Form, tokens: &Tokens) -> Element<'a, AppM
                 .into(),
             true,
         )),
-        // What the extended search added is listed without the first
-        // search's rows.
-        _ if matches.is_empty() && !extra.is_empty() => None,
+        _ if no_match => Some(("No songs match.".to_owned(), false)),
         _ if matches.is_empty() => Some((
             match platform {
                 Some(platform) => format!("No games called that on {platform}."),
-                None if music && extended == Extended::Nothing => format!(
-                    "No {} found, also not in the extended search.",
-                    scope.noun(2)
-                ),
+                None if on_extended => {
+                    format!("No {} found in the extended results.", scope.noun(2))
+                }
                 None if music => format!("No {} found.", scope.noun(2)),
                 None => format!("No matches among {noun}."),
             },
@@ -501,7 +540,8 @@ fn lookup<'a>(app: &'a App, form: &'a Form, tokens: &Tokens) -> Element<'a, AppM
     };
     // Extended search is offered under the rows as a link, and under "No
     // albums found." as a button.
-    let offered = music && state == lookup::LookupState::Results && form.offers_extended();
+    let offered =
+        music && state == lookup::LookupState::Results && form.offers_extended() && !no_match;
     if state == lookup::LookupState::Loading && (!query.is_empty() || artist.is_some()) {
         for _ in 0..3 {
             list = list.push(placeholder_row(form.media, tokens));
@@ -527,23 +567,27 @@ fn lookup<'a>(app: &'a App, form: &'a Form, tokens: &Tokens) -> Element<'a, AppM
         list = list.push(container(block).padding([8, 4]));
     } else {
         // The artists whose names match, above a music search's rows.
-        if music && artist.is_none() && !form.music.artists.is_empty() {
+        if music && artist.is_none() && versions.is_none() && !form.music.artists.is_empty() {
             for (index, hit) in form.music.artists.iter().enumerate() {
                 list = list.push(artist_row(app, hit, index, scope, tokens));
             }
             list = list.push(space().height(4));
         }
         for (index, found) in matches.iter().enumerate() {
-            list = list.push(match_row(app, form, index, found, platform, tokens));
-        }
-        // What the extended search added, with no word on where a row
-        // came from.
-        if !extra.is_empty() {
-            list = list.push(more_results(tokens));
-            for (index, found) in extra.iter().enumerate() {
-                let index = matches.len() + index;
-                list = list.push(match_row(app, form, index, found, platform, tokens));
+            // An artist's songs are in sections, each under its header.
+            if let Some(section) = form.music.section_at(index).filter(|_| music) {
+                list = list.push(
+                    container(ui::section_header(section.label(), tokens)).padding(
+                        Padding::new(8.0)
+                            .top(if index == 0 { 6.0 } else { 14.0 })
+                            .bottom(4),
+                    ),
+                );
             }
+            list = list.push(match versions {
+                Some(_) => version_row(app, form, index, found, tokens),
+                None => match_row(app, form, index, found, platform, tokens),
+            });
         }
         if music && !matches.is_empty() {
             if form.music.more_failed {
@@ -580,7 +624,7 @@ fn lookup<'a>(app: &'a App, form: &'a Form, tokens: &Tokens) -> Element<'a, AppM
         }
     }
 
-    let asks = if music && extended.has_run() {
+    let asks = if on_extended {
         "Still not listed?"
     } else {
         "Not listed?"
@@ -631,6 +675,11 @@ fn lookup<'a>(app: &'a App, form: &'a Form, tokens: &Tokens) -> Element<'a, AppM
         let scopes = [("Albums", MusicScope::Albums), ("Songs", MusicScope::Songs)]
             .map(|(label, s)| (label, scope == s, msg(Message::Kind(s.kind()))));
         pane = pane.push(container(ui::segmented(scopes, 30.0, tokens)).width(192));
+        // While the lists are the second catalog's, the banner says so
+        // and leads back.
+        if on_extended {
+            pane = pane.push(extended_banner(tokens));
+        }
     }
     let rows = ui::scroll(list)
         .id(LOOKUP_LIST_ID)
@@ -641,19 +690,13 @@ fn lookup<'a>(app: &'a App, form: &'a Form, tokens: &Tokens) -> Element<'a, AppM
             let left = content.height - bounds.height - viewport.absolute_offset().y;
             msg(Message::LookupScrolled(left < NEAR_END))
         });
-    pane = pane.push(text(head).size(12).color(tokens.sub)).push(rows);
-    // Under the list and always in view: the extended search, or what
-    // came of it.
-    if music && state.shows_rows() && (!matches.is_empty() || !extra.is_empty()) {
-        if offered {
-            pane = pane.push(extended_line(app, extended, tokens));
-        } else if extended == Extended::Nothing {
-            pane = pane.push(
-                text("Extended search found nothing more.")
-                    .size(13)
-                    .color(tokens.sub),
-            );
-        }
+    pane = pane
+        .push(text(head).size(12).color(tokens.sub))
+        .push(top.push(rows).height(Fill));
+    // Under the list and always in view: the extended search, until its
+    // results are the ones on show.
+    if music && state.shows_rows() && !matches.is_empty() && offered {
+        pane = pane.push(extended_line(app, extended, tokens));
     }
     pane = pane.push(container(foot).center_x(Fill));
     let chrome = tokens.dialog_chrome;
@@ -715,6 +758,15 @@ fn match_row<'a>(
     if form.fetching.as_deref() == Some(found.source.as_str()) {
         content = content.push(ui::spinner(14.0, tokens.sub, app.splash_phase));
     }
+    // A song on several releases: the way to them, at the row's end.
+    let releases = form.music.versions_of(index);
+    if music && releases > 1 {
+        content = content.push(row_link(
+            format!("{releases} versions"),
+            msg(Message::OpenVersions(index)),
+            tokens,
+        ));
+    }
     button(content)
         .width(Fill)
         .padding(8)
@@ -723,11 +775,154 @@ fn match_row<'a>(
         .focusable(10.0, tokens)
 }
 
+/// A link at the end of a lookup row, in the ink with a small chevron
+/// ("2 versions ›"): a press of it is its own, not the row's.
+fn row_link<'a>(label: String, on_press: AppMessage, tokens: &Tokens) -> Element<'a, AppMessage> {
+    let hover = tokens.hover;
+    button(
+        row![
+            text(label).size(13).font(font::SEMIBOLD).color(tokens.ink),
+            ui::icon(Icon::ChevronRight, 12.0, tokens.ink),
+        ]
+        .spacing(4)
+        .align_y(Center),
+    )
+    .padding([2, 4])
+    .on_press(on_press)
+    .style(move |_, status| button::Style {
+        background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+            .then_some(Background::Color(hover)),
+        border: Border::default().rounded(6),
+        ..button::Style::default()
+    })
+    .focusable(6.0, tokens)
+}
+
+/// A song's length as "4:17".
+fn minutes(seconds: u32) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// One release of a song, in its releases' list: the album's cover and
+/// name, "Album · 1977 · 4:17", and a badge: "Original" on the first, in
+/// the accent, and what the others are ("Compilation", "Live", "Deluxe",
+/// "Single") in the chip's gray. A press fills the form with that
+/// release.
+fn version_row<'a>(
+    app: &'a App,
+    form: &'a Form,
+    index: usize,
+    found: &'a Match,
+    tokens: &Tokens,
+) -> Element<'a, AppMessage> {
+    let picked = form.picked == Some(index);
+    let handle = found
+        .cover_url
+        .as_deref()
+        .and_then(|url| app.artwork.image(url));
+    let cover = ui::plain_cover(handle, theme::cover_color(&found.source), 44.0, 44.0, 5.0);
+    let mut parts = vec![
+        found
+            .record
+            .map_or("Album", lookup::Record::noun)
+            .to_owned(),
+    ];
+    parts.extend(form.music.released(found).map(|r| r.year.to_string()));
+    parts.extend(found.duration.map(minutes));
+    let words = column![
+        text(found.album.as_deref().unwrap_or(&found.title))
+            .size(14.5)
+            .font(font::SEMIBOLD),
+        text(parts.join(" · ")).size(12.5).color(tokens.sub),
+    ]
+    .spacing(2)
+    .width(Fill);
+    let mut content = row![cover, words].spacing(12).align_y(Center);
+    if form.fetching.as_deref() == Some(found.source.as_str()) {
+        content = content.push(ui::spinner(14.0, tokens.sub, app.splash_phase));
+    }
+    let badge = if index == 0 {
+        Some(("Original", tokens.accent, tokens.on_accent))
+    } else {
+        songs::edition(found)
+            .badge()
+            .map(|label| (label, tokens.raised, tokens.sub))
+    };
+    if let Some((label, fill, ink)) = badge {
+        content = content.push(
+            container(text(label).size(11).font(font::BOLD).color(ink))
+                .padding([2, 6])
+                .style(move |_| container::background(fill).border(Border::default().rounded(4))),
+        );
+    }
+    button(content)
+        .width(Fill)
+        .padding(8)
+        .on_press(msg(Message::Pick(index)))
+        .style(ui::row_style(tokens, picked, 10.0))
+        .focusable(10.0, tokens)
+}
+
+/// "Extended results" and "Back to standard results" under the Albums |
+/// Songs switch, while the lists are the second catalog's. Neither
+/// catalog is named anywhere: they may change.
+fn extended_banner<'a>(tokens: &Tokens) -> Element<'a, AppMessage> {
+    let (fill, hover) = (tokens.nav_selected, tokens.hover);
+    let back = button(
+        text("Back to standard results")
+            .size(13)
+            .font(font::SEMIBOLD)
+            .color(tokens.ink),
+    )
+    .padding(0)
+    .on_press(msg(Message::StandardResults))
+    .style(move |_, status| button::Style {
+        background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+            .then_some(Background::Color(hover)),
+        border: Border::default().rounded(4),
+        ..button::Style::default()
+    })
+    .focusable(4.0, tokens);
+    container(
+        row![
+            text("Extended results")
+                .size(13)
+                .font(font::BOLD)
+                .color(tokens.text),
+            space::horizontal(),
+            back,
+        ]
+        .align_y(Center),
+    )
+    .width(Fill)
+    .padding([9, 12])
+    .style(move |_| container::background(fill).border(Border::default().rounded(8)))
+    .into()
+}
+
 /// The music lookup's count line: "412 albums · ↑ ↓ to move, Enter to
-/// pick" for a search, "Ghost · 98 songs, newest first" in an artist's.
+/// pick" for a search, where a song counts once however many releases it
+/// is on; "Ghost · 98 albums, newest first" in an artist's albums;
+/// "Fleetwood Mac · 412 songs" in their songs, and "· 2 match" after it
+/// while the filter holds text; "Dreams · Fleetwood Mac · 2 versions" in
+/// a song's releases.
 fn music_head(form: &Form, scope: MusicScope) -> String {
+    if let Some(open) = form.music.versions_open() {
+        let song = open.original();
+        let mut parts = vec![songs::base_title(&song.title).to_owned()];
+        parts.extend(song.creator.clone());
+        parts.push(format!("{} versions", open.versions.len()));
+        return parts.join(" · ");
+    }
     let shown = form.matches().len();
-    match (&form.music.artist, form.music.total) {
+    match (&form.music.artist, form.music_count()) {
+        (Some(artist), Some(total)) if scope == MusicScope::Songs => {
+            let mut head = format!("{} · {} {}", artist.name, grouped(total), scope.noun(total));
+            if !form.music.filter.trim().is_empty() {
+                head.push_str(&format!(" · {} match", grouped(shown)));
+            }
+            head
+        }
         (Some(artist), Some(total)) => {
             format!(
                 "{} · {} {}, newest first",
@@ -824,13 +1019,10 @@ fn artist_row<'a>(
         .focusable(10.0, tokens)
 }
 
-/// "‹ Back to results for “ghost”" at the top of an artist's list.
-fn back_to_results<'a>(query: &str, tokens: &Tokens) -> Element<'a, AppMessage> {
-    let label = if query.is_empty() {
-        "Back to results".to_owned()
-    } else {
-        format!("Back to results for \u{201c}{query}\u{201d}")
-    };
+/// "‹ Back to results for “ghost”" at the top of an artist's list or
+/// of a song's releases; "‹ Back to all songs" at the top of the
+/// releases of a song of an artist's list.
+fn back_to_results<'a>(label: String, tokens: &Tokens) -> Element<'a, AppMessage> {
     let content = row![
         ui::icon(Icon::ChevronLeft, 16.0, tokens.sub),
         text(label).size(13.5).color(tokens.sub),
@@ -946,28 +1138,6 @@ fn extended_button<'a>(app: &App, extended: Extended, tokens: &Tokens) -> Elemen
             ui::button_style(ButtonKind::Outline, &tokens, status)
         })
         .focusable(8.0, &tokens)
-}
-
-/// The "More results" divider over what the extended search added: small
-/// capitals and a line to the edge.
-fn more_results<'a>(tokens: &Tokens) -> Element<'a, AppMessage> {
-    let line = tokens.line;
-    container(
-        row![
-            text("MORE RESULTS")
-                .size(11)
-                .font(font::SEMIBOLD)
-                .color(tokens.sub),
-            container(space())
-                .width(Fill)
-                .height(1)
-                .style(move |_| container::background(line)),
-        ]
-        .spacing(10)
-        .align_y(Center),
-    )
-    .padding(Padding::new(2.0).top(10).bottom(4))
-    .into()
 }
 
 /// "Loading more…" under the music rows while the next page comes.
@@ -1227,6 +1397,8 @@ fn form_cover(app: &App, form: &Form) -> (Option<iced::widget::image::Handle>, C
 pub const LOOKUP_ID: &str = "entry-lookup";
 /// The lookup's list of rows.
 pub const LOOKUP_LIST_ID: &str = "entry-lookup-list";
+/// The filter of an artist's songs, focused when their list opens.
+pub const FILTER_ID: &str = "entry-lookup-filter";
 
 /// The cover and the fields, in two columns where they pair up.
 fn fields<'a>(app: &'a App, form: &'a Form, tokens: &Tokens) -> Element<'a, AppMessage> {

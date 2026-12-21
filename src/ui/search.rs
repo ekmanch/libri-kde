@@ -17,6 +17,30 @@ pub fn search_field<'a, Message: Clone + 'a>(
     id: Option<&'static str>,
     tokens: &Tokens,
 ) -> Element<'a, Message> {
+    search_field_at(
+        36.0,
+        placeholder,
+        value,
+        on_input,
+        shortcut,
+        on_clear,
+        id,
+        tokens,
+    )
+}
+
+/// `search_field` at another height: the 32 px filter inside a list.
+#[allow(clippy::too_many_arguments)]
+pub fn search_field_at<'a, Message: Clone + 'a>(
+    height: f32,
+    placeholder: &str,
+    value: &'a str,
+    on_input: impl Fn(String) -> Message + 'a,
+    shortcut: Option<&'a str>,
+    on_clear: Option<Message>,
+    id: Option<&'static str>,
+    tokens: &Tokens,
+) -> Element<'a, Message> {
     let tokens = *tokens;
     let on_clear = on_clear.filter(|_| !value.is_empty());
     let outline = if on_clear.is_some() {
@@ -69,7 +93,7 @@ pub fn search_field<'a, Message: Clone + 'a>(
         );
     }
     container(content)
-        .height(36)
+        .height(height)
         .width(Fill)
         .padding([0, 10])
         .align_y(Center)

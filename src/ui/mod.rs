@@ -58,7 +58,7 @@ pub use picture::picture;
 pub use popover::{Align, Edge, Placement, Popover};
 pub use rating::{public_rating, rating, track_rating};
 pub use rows::Rows;
-pub use search::search_field;
+pub use search::{search_field, search_field_at};
 pub use season::{season_pill, status_pill};
 pub use section_rail::{RailLabel, SectionRail};
 pub use segmented::segmented;
