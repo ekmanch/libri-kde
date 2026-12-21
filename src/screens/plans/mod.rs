@@ -115,6 +115,9 @@ pub struct Toast {
     pub plan: String,
     pub item: PlanItem,
     pub after: Option<String>,
+    /// The plan the item moved to ("Moved Klaus to Halloween 2026"),
+    /// which Undo takes it out of again; none after a removal.
+    pub moved_to: Option<String>,
     pub until: Instant,
 }
 
@@ -602,6 +605,20 @@ pub fn update(app: &mut App, message: Message) -> Task<AppMessage> {
         }
         Message::Undo => {
             if let Some(toast) = app.plans.toast.take() {
+                let entry = toast.item.entry.clone();
+                // A move back: out of the plan it went to, with what its
+                // tick changed.
+                if let Some(to) = toast.moved_to {
+                    app.apply(Operation::RemovePlanItem {
+                        plan: to.clone(),
+                        entry: entry.clone(),
+                    });
+                    if let Some(before) = app.plans.before_done.remove(&(to, entry.clone())) {
+                        app.plans
+                            .before_done
+                            .insert((toast.plan.clone(), entry), before);
+                    }
+                }
                 app.apply(Operation::RestorePlanItem {
                     plan: toast.plan,
                     item: toast.item,
@@ -911,21 +928,39 @@ pub fn remove_item(app: &mut App, plan: &str, entry: &str) {
         plan: plan.to_owned(),
         item,
         after,
+        moved_to: None,
         until: app.now + TOAST_TIME,
     });
 }
 
 /// Moves the entry's item from one plan to another, with its tick,
-/// repeat, note and dates; nothing when the other plan has the entry.
+/// repeat, note and dates, and shows the toast, whose Undo puts it back
+/// where it was; nothing when the other plan has the entry.
 pub fn move_item(app: &mut App, from: &str, to: &str, entry: &str) {
     save_item_note(app);
     let library = app.repo.library();
-    let Some(item) = library.plan(from).and_then(|p| p.item_for(entry)).cloned() else {
+    let Some(source) = library.plan(from) else {
         return;
     };
-    if library.plan(to).is_none_or(|p| p.item_for(entry).is_some()) {
+    let Some(at) = source.items.iter().position(|item| item.entry == entry) else {
         return;
-    }
+    };
+    let Some(target) = library.plan(to).filter(|p| p.item_for(entry).is_none()) else {
+        return;
+    };
+    let item = source.items[at].clone();
+    let after = at.checked_sub(1).map(|at| source.items[at].entry.clone());
+    let title = library
+        .entry(entry)
+        .map_or_else(|| entry.to_owned(), |e| e.title.clone());
+    let toast = Toast {
+        text: format!("Moved {title} to {}", target.title()),
+        plan: from.to_owned(),
+        item: item.clone(),
+        after,
+        moved_to: Some(to.to_owned()),
+        until: app.now + TOAST_TIME,
+    };
     if app.plans.page == Page::Plan(from.to_owned()) && app.plans.selected.as_deref() == Some(entry)
     {
         app.plans.selected = None;
@@ -949,6 +984,7 @@ pub fn move_item(app: &mut App, from: &str, to: &str, entry: &str) {
             .before_done
             .insert((to.to_owned(), entry.to_owned()), before);
     }
+    app.plans.toast = Some(toast);
 }
 
 /// Rewatch (Reread, Replay, Relisten) on or off for the entry's item.
@@ -2215,7 +2251,64 @@ mod tests {
         assert_eq!(moved.len(), halloween.len() + 1);
         assert_eq!(moved.last(), Some(&item));
         assert_eq!(app.plans.selected, None);
-        assert_eq!(app.plans.toast, None, "a move is no removal");
+        let toast = app.plans.toast.clone().expect("the toast");
+        assert_eq!(toast.text, "Moved Klaus to Halloween 2026");
+    }
+
+    #[test]
+    fn undoing_a_move_puts_the_item_back_where_it_was_and_out_of_the_other_plan() {
+        let mut app = app();
+        send(&mut app, Message::ShowPlan(CHRISTMAS.into()));
+        let day = Date::parse("2026-12-20").unwrap();
+        let item = PlanItem {
+            entry: KLAUS.into(),
+            done: true,
+            repeat: true,
+            note: "With the family.".into(),
+            when: Some(PlanWhen { from: day, to: day }),
+        };
+        app.apply(Operation::SetPlanItem {
+            plan: CHRISTMAS.into(),
+            item: item.clone(),
+        });
+        let christmas = items_of(&app, CHRISTMAS);
+        let halloween = items_of(&app, "halloween-2026");
+        assert_eq!(christmas[1], item, "in the middle of the plan");
+        let start = Instant::now();
+        let move_it = |app: &mut App, at: Instant| {
+            let _ = app.update_at(menu_message(library::Message::OpenMenu(row(KLAUS))), at);
+            let _ = app.update_at(
+                menu_message(library::Message::Menu(library::menu::Action::MoveToPlan(
+                    "halloween-2026".into(),
+                ))),
+                at,
+            );
+        };
+
+        move_it(&mut app, start);
+        assert_eq!(items_of(&app, "halloween-2026").last(), Some(&item));
+        send(&mut app, Message::Undo);
+        assert_eq!(items_of(&app, CHRISTMAS), christmas);
+        assert_eq!(items_of(&app, "halloween-2026"), halloween);
+        assert_eq!(app.plans.toast, None);
+
+        // Ctrl+Z is the toast's Undo, for its six seconds.
+        move_it(&mut app, start);
+        let ctrl_z = || {
+            AppMessage::KeyPressed(
+                iced::keyboard::Key::Character("z".into()),
+                Modifiers::CTRL,
+                None,
+            )
+        };
+        let _ = app.update_at(ctrl_z(), start + Duration::from_secs(5));
+        assert_eq!(items_of(&app, CHRISTMAS), christmas);
+        assert_eq!(items_of(&app, "halloween-2026"), halloween);
+        move_it(&mut app, start);
+        let _ = app.update_at(ctrl_z(), start + Duration::from_secs(7));
+        assert_eq!(app.plans.toast, None);
+        assert_eq!(items_of(&app, "halloween-2026").last(), Some(&item));
+        assert!(items_of(&app, CHRISTMAS).iter().all(|i| i.entry != KLAUS));
     }
 
     #[test]
