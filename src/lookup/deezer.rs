@@ -498,14 +498,31 @@ impl Deezer {
         format!("track:\"{title}\" artist:\"{artist}\"")
     }
 
+    /// The same with the title as plain words. Deezer answers this from
+    /// another index than the plain search and the strict one: it finds
+    /// The Hills on Beauty Behind The Madness for "the hills weeknd",
+    /// which the plain search lists from The Highlights alone and the
+    /// strict one not at all (2026-12-21). It answers the same however
+    /// the words are split, so one split is asked.
+    fn loose_query(title: &str, artist: &str) -> String {
+        format!("{title} artist:\"{artist}\"")
+    }
+
     /// The song hits of the plain search with those of the
-    /// title-and-artist searches for the same words (`songs::field_splits`)
-    /// that it did not list, and the ids of all the latter. A field
-    /// search that does not come only leaves its hits out.
+    /// title-and-artist searches for the same words (`songs::field_splits`:
+    /// the loose form once, the strict form for every split) that it did
+    /// not list, and the ids of all the latter. A field search that does
+    /// not come only leaves its hits out.
     fn with_field_hits(&self, mut hits: Vec<Value>, query: &str) -> (Vec<Value>, HashSet<i64>) {
         let mut found: HashSet<i64> = HashSet::new();
-        for (title, artist) in songs::field_splits(query) {
-            let asked = Deezer::track_query(&title, &artist);
+        let splits = songs::field_splits(query);
+        let loose = splits
+            .first()
+            .map(|(title, artist)| Deezer::loose_query(title, artist));
+        let strict = splits
+            .iter()
+            .map(|(title, artist)| Deezer::track_query(title, artist));
+        for asked in loose.into_iter().chain(strict) {
             let Ok(more) = self.list("/search/track", &[("q", &asked), ("limit", FIELD_HITS)])
             else {
                 continue;

@@ -429,6 +429,9 @@ fn deezer_songs_are_grouped_and_ranked_by_the_words() {
     for (words, title, artist) in [
         ("dreams fleetwood mac", "Dreams", "Fleetwood Mac"),
         ("blinding lights weeknd", "Blinding Lights", "The Weeknd"),
+        // The plain search lists it from The Highlights alone, and the
+        // strict title-and-artist search not at all.
+        ("the hills weeknd", "The Hills", "The Weeknd"),
     ] {
         let page = service
             .music_page(&MusicRequest::first(
@@ -481,6 +484,13 @@ fn deezer_songs_are_grouped_and_ranked_by_the_words() {
         assert_eq!(first.title, title);
         assert_eq!(first.creator.as_deref(), Some(artist));
         assert!(groups[0].versions.len() > 1, "on several releases");
+        if title == "The Hills" {
+            assert_eq!(
+                first.album.as_deref(),
+                Some("Beauty Behind The Madness"),
+                "the studio album is the original"
+            );
+        }
     }
 }
 
