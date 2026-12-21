@@ -1463,6 +1463,41 @@ fn add_and_edit(steps: &mut Steps, picks: &Picks) {
         .then(|c| c.entry(entry::Message::Kind(EntryKind::Song)))
         .then(|c| c.entry(entry::Message::OpenArtist(0)))
         .then(|c| c.entry(entry::Message::SongFilter("dreams".into())));
+    steps
+        .add(
+            "add",
+            "add-song-results-checking",
+            "Add: a song search while the releases are checked (held)",
+            |c| c.add(MediaType::Music, "dreams fleetwood mac"),
+        )
+        .then(|c| c.entry(entry::Message::Kind(EntryKind::Song)))
+        .then(|c| c.entry(entry::Message::HoldSongs(Some(entry::Held::Checking))));
+    steps
+        .add(
+            "add",
+            "add-song-versions-checking",
+            "Add: the releases of a song while more may come (held)",
+            |c| c.add(MediaType::Music, "dreams fleetwood mac"),
+        )
+        .then(|c| c.entry(entry::Message::Kind(EntryKind::Song)))
+        .then(|c| c.entry(entry::Message::OpenVersions(0)))
+        .then(|c| c.entry(entry::Message::HoldSongs(Some(entry::Held::Checking))));
+    steps
+        .add(
+            "add",
+            "add-music-all-songs-loading",
+            "Add: an artist's songs still loading, filtered (held)",
+            |c| c.add(MediaType::Music, "fleetwood mac"),
+        )
+        .then(|c| c.entry(entry::Message::Kind(EntryKind::Song)))
+        .then(|c| c.entry(entry::Message::OpenArtist(0)))
+        .then(|c| c.entry(entry::Message::SongFilter("dreams".into())))
+        .then(|c| {
+            c.entry(entry::Message::HoldSongs(Some(entry::Held::Loading {
+                loaded: 180,
+                total: 412,
+            })))
+        });
     steps.add(
         "add",
         "add-by-hand",

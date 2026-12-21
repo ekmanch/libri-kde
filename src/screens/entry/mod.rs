@@ -250,6 +250,12 @@ pub struct MusicLookup {
     pub years: HashMap<String, Released>,
     /// The albums whose dates were asked already.
     pub asked_years: HashSet<String>,
+    /// The albums whose ask was answered, with facts or without: a song
+    /// is checked once each of its releases is.
+    pub answered: HashSet<String>,
+    /// A state held for a look (the captures and the tour), which the
+    /// fake's instant answers never show.
+    pub held: Option<Held>,
     /// The search the date asks belong to: they stop once another starts.
     pub epoch: Epoch,
     /// What kind of record those albums are, asked with their dates.
@@ -270,6 +276,15 @@ pub struct MusicLookup {
     pub versions: Option<String>,
     /// What is typed in the filter of an artist's songs.
     pub filter: String,
+}
+
+/// A state of the song lists held for a look (`Message::HoldSongs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    /// The releases are still being checked: no song is settled.
+    Checking,
+    /// An artist's songs are still coming: so many of so many.
+    Loading { loaded: usize, total: usize },
 }
 
 /// Where the music lookup's extended search stands. Its link asks the
@@ -336,6 +351,27 @@ impl MusicLookup {
         }
     }
 
+    /// Whether a release's date and kind are in: its own, or its album's
+    /// ask answered.
+    fn known(&self, found: &Match) -> bool {
+        self.held != Some(Held::Checking)
+            && (found.released.is_some() || self.answered.contains(MusicLookup::album_key(found)))
+    }
+
+    /// An artist's songs are still coming, page after page: more songs,
+    /// and more releases of the songs listed, may follow. A page that
+    /// failed ends the wait ("Could not load more.").
+    pub fn loading_songs(&self) -> bool {
+        self.artist.is_some()
+            && (matches!(self.held, Some(Held::Loading { .. }))
+                || ((self.next.is_some() || self.loading_more) && !self.more_failed))
+    }
+
+    /// A song of the list is not settled yet: its row may still change.
+    pub fn checking(&self) -> bool {
+        self.groups.iter().any(|group| !group.checked)
+    }
+
     /// The catalog the lists are read from.
     pub fn catalog(&self) -> Catalog {
         if self.extended == Extended::On {
@@ -358,8 +394,12 @@ impl MusicLookup {
         self.groups.iter().find(|group| group.key == key)
     }
 
-    /// How many releases the song of row `index` is on; 1 for an album's
-    /// row and inside a song's releases.
+    /// How many releases the song of row `index` is on, once that can be
+    /// said: in a search when the song is settled, so the count, the link
+    /// and the original come together; in an artist's songs as soon as
+    /// the releases found are known, the list they open saying that more
+    /// may come. 1 until then, for an album's row and inside a song's
+    /// releases.
     pub fn versions_of(&self, index: usize) -> usize {
         if self.versions.is_some() {
             return 1;
@@ -367,6 +407,10 @@ impl MusicLookup {
         self.row_groups
             .get(index)
             .and_then(|group| self.groups.get(*group))
+            .filter(|group| {
+                group.checked
+                    || (self.artist.is_some() && group.versions.iter().all(|m| self.known(m)))
+            })
             .map_or(1, |group| group.versions.len())
     }
 
@@ -700,6 +744,9 @@ pub enum Message {
     StandardResults,
     /// A song row's "2 versions ›": its releases, in place of the rows.
     OpenVersions(usize),
+    /// Holds the song lists in a state for a look (the captures and the
+    /// tour); `None` lets go.
+    HoldSongs(Option<Held>),
     /// The filter of an artist's songs was typed in.
     SongFilter(String),
     /// A matching artist's "All albums ›" or "All songs ›".
@@ -1115,7 +1162,8 @@ impl Form {
     /// search's ranked by the words typed and an artist's in their
     /// sections, narrowed by the filter; or, with a song's releases open,
     /// those. Run again whenever a page, an album's date or kind, the
-    /// filter or the open song changes; the picked row stays picked.
+    /// filter or the open song changes; the picked row stays picked, and
+    /// in a search stays where it is.
     fn regroup(&mut self) {
         if self.media != MediaType::Music {
             return;
@@ -1129,16 +1177,47 @@ impl Form {
             music.versions = None;
             self.results.matches = music.hits.clone();
         } else {
+            // The picked song and its row, which stays where it is while
+            // a search's rows settle.
+            let pinned = self
+                .picked
+                .filter(|_| music.artist.is_none() && music.versions.is_none())
+                .and_then(|row| Some((row, music.groups.get(*music.row_groups.get(row)?)?)))
+                .map(|(row, group)| (row, group.key.clone()));
             let mut groups = songs::group(music.hits.iter().map(|m| music.with_album_facts(m)));
+            // A song is settled, its original told, once every release
+            // found is known and no more are on their way.
+            let whole = !music.loading_songs();
+            for group in &mut groups {
+                if whole && group.versions.iter().all(|m| music.known(m)) {
+                    group.settle();
+                }
+                // The song the form was filled from keeps showing the
+                // release picked.
+                if let Some(picked) = &self.picked_match
+                    && let Some(at) = group
+                        .versions
+                        .iter()
+                        .position(|m| m.source == picked.source)
+                {
+                    group.shown = at;
+                }
+            }
             if music.artist.is_some() {
                 songs::by_section(&mut groups);
             } else {
                 songs::rank(&mut groups, &query);
+                if let Some((row, key)) = pinned
+                    && let Some(at) = groups.iter().position(|group| group.key == key)
+                {
+                    let group = groups.remove(at);
+                    groups.insert(row.min(groups.len()), group);
+                }
             }
             music.groups = groups;
             let mut rows: Vec<Match> = Vec::new();
             if let Some(open) = music.versions_open() {
-                rows.extend(open.versions.iter().map(|m| Match {
+                rows.extend(open.releases().into_iter().map(|m| Match {
                     title: songs::base_title(&m.title).to_owned(),
                     ..m.clone()
                 }));
@@ -1299,6 +1378,12 @@ impl Form {
             self.regroup();
         }
         self.music.epoch.set(self.search_generation);
+        // The asks the search before this one left unanswered stopped
+        // with it: they are asked again when a row needs them.
+        let music = &mut self.music;
+        music
+            .asked_years
+            .retain(|album| music.answered.contains(album));
         self.fetching = None;
         self.music.next = None;
         self.music.total = None;
@@ -1448,7 +1533,9 @@ impl Form {
                 return;
             }
             Err(_) => {
+                // The wait is over: the songs settle on what came.
                 self.music.more_failed = true;
+                self.regroup();
                 return;
             }
         };
@@ -1460,6 +1547,8 @@ impl Form {
                 complete: true,
             };
             self.music.hits.clear();
+            self.music.groups.clear();
+            self.music.row_groups.clear();
             self.music.artists = if self.music.artist.is_none() {
                 page.artists
             } else {
@@ -1506,9 +1595,8 @@ impl Form {
         self.music.asked_years.extend(albums.iter().cloned());
         if ctx.service.is_instant() {
             for album in albums {
-                if let Ok((released, record)) = ctx.service.album_facts(&album) {
-                    self.album_facts(album, released, record);
-                }
+                let (released, record) = ctx.service.album_facts(&album).unwrap_or_default();
+                self.album_facts(album, released, record);
             }
             return;
         }
@@ -1519,12 +1607,11 @@ impl Form {
         });
     }
 
-    /// An album's date and kind came: the rows of its songs take them,
-    /// and the songs are grouped and ordered again by them.
+    /// An album's ask was answered, with its date and kind or without:
+    /// the rows of its songs take them, and the songs are grouped and
+    /// ordered again, those whose releases are all answered settled.
     fn album_facts(&mut self, album: String, released: Option<Released>, record: Option<Record>) {
-        if released.is_none() && record.is_none() {
-            return;
-        }
+        self.music.answered.insert(album.clone());
         if let Some(released) = released {
             self.music.years.insert(album.clone(), released);
         }
@@ -1624,6 +1711,11 @@ impl Form {
             self.fill(&found, ctx.library, ctx.platform);
         }
         self.picked_match = Some(found.clone());
+        // The song picked before shows its original again; this one keeps
+        // the release picked.
+        if self.media == MediaType::Music && self.scope() == MusicScope::Songs {
+            self.regroup();
+        }
         self.date_by_platforms(true);
         self.choices = None;
         self.choices_loading = false;
@@ -3127,9 +3219,10 @@ fn start_pending(
                     if !epoch.is(generation) {
                         return;
                     }
-                    if let Ok((released, record)) = service.album_facts(&album) {
-                        step((album, released, record));
-                    }
+                    // An ask that failed is an answer too: its songs are
+                    // settled without it.
+                    let (released, record) = service.album_facts(&album).unwrap_or_default();
+                    step((album, released, record));
                 }
             })
             .map(|(album, released, record)| {
@@ -3332,6 +3425,8 @@ pub fn is_busy(app: &App) -> bool {
             || form.searching
             || form.choices_loading
             || form.music.loading_more
+            || form.music.loading_songs()
+            || form.music.checking()
             || form.music.extended == Extended::Searching)
 }
 
@@ -3471,6 +3566,10 @@ fn update_form(form: &mut Form, message: Message, ctx: &Context) -> Option<Vec<O
             released,
             record,
         } => form.album_facts(album, released, record),
+        Message::HoldSongs(held) => {
+            form.music.held = held;
+            form.regroup();
+        }
         Message::ExtendedSearch => form.extended_search(ctx),
         Message::StandardResults => form.standard_results(ctx),
         Message::OpenArtist(index) => {
@@ -3486,7 +3585,7 @@ fn update_form(form: &mut Form, message: Message, ctx: &Context) -> Option<Vec<O
                 .row_groups
                 .get(index)
                 .and_then(|group| music.groups.get(*group))
-                .filter(|group| music.versions.is_none() && group.versions.len() > 1)
+                .filter(|_| music.versions.is_none() && music.versions_of(index) > 1)
                 .map(|group| group.key.clone());
             if let Some(key) = key {
                 form.music.versions = Some(key);
@@ -7073,13 +7172,22 @@ mod tests {
             (f.title.as_str(), f.album.as_str(), f.released.as_str()),
             ("Dreams", "Greatest Hits", "1988-11-21")
         );
-        // Back to the rows, where that release is no row.
+        // Back to the rows, where the song's row shows the release picked
+        // and is the row picked.
         send(&mut app, Message::BackToResults);
         let f = form(&app);
         assert!(f.music.versions.is_none() && f.music.artist.is_none());
-        assert_eq!((f.matches().len(), f.picked), (7, None));
+        assert_eq!((f.matches().len(), f.picked), (7, Some(0)));
+        assert_eq!(f.matches()[0].album.as_deref(), Some("Greatest Hits"));
+        assert_eq!(f.music.versions_of(0), 2);
         assert_eq!(f.music.artists.len(), 2, "the artists are there again");
+        // Once another row is picked it shows its original again, and a
+        // pick of it fills the form with that.
         send(&mut app, Message::MovePick(1));
+        let f = form(&app);
+        assert_eq!(f.picked, Some(1));
+        assert_eq!(f.matches()[0].album.as_deref(), Some("Rumours"));
+        send(&mut app, Message::MovePick(-1));
         assert_eq!(form(&app).album, "Rumours");
     }
 
@@ -7145,7 +7253,10 @@ mod tests {
         assert_eq!(titles(&app), ["Dreams", "Dreams (Live)"]);
         send(&mut app, Message::SongFilter("zzz".into()));
         assert!(shows(&app, "No songs match.") && form(&app).matches().is_empty());
-        assert!(shows(&app, "Fleetwood Mac · 11 songs · 0 match"));
+        assert!(shows(&app, "Fleetwood Mac · 11 songs · No matches"));
+        assert!(!shows(&app, "0 match"));
+        send(&mut app, Message::SongFilter("second".into()));
+        assert!(shows(&app, "Fleetwood Mac · 11 songs · 1 match"));
         // Out of the artist's list, the filter is gone.
         send(&mut app, Message::BackToResults);
         let f = form(&app);
@@ -7156,6 +7267,140 @@ mod tests {
         assert!(shows(&app, "Fleetwood Mac · 5 albums, newest first"));
         assert!(!shows(&app, "ALBUMS"));
         assert_eq!(form(&app).music.section_at(0), None);
+    }
+
+    #[test]
+    fn nothing_is_the_original_until_every_release_is_checked() {
+        let mut app = app();
+        music_search(&mut app, "dreams");
+        send(&mut app, Message::Kind(EntryKind::Song));
+        let settled = titles(&app).len();
+        assert!(!form(&app).music.checking());
+        assert!(shows(&app, "2 versions") && !shows(&app, "Checking releases"));
+        assert!(!is_busy(&app));
+
+        // While the releases are still being checked the rows are there,
+        // each on the release found first, with no count and no link, and
+        // the line over them says so.
+        send(&mut app, Message::HoldSongs(Some(Held::Checking)));
+        let f = form(&app);
+        assert!(f.music.checking());
+        assert_eq!(f.matches().len(), settled);
+        assert_eq!(f.music.versions_of(0), 1);
+        assert!(shows(&app, "7 songs · Checking releases\u{2026}"));
+        assert!(!shows(&app, "versions") && !shows(&app, "Enter to pick"));
+        assert!(is_busy(&app), "the ring turns");
+        // No list of releases opens from a row that offers none.
+        send(&mut app, Message::OpenVersions(0));
+        assert!(form(&app).music.versions.is_none());
+
+        // A row picked meanwhile stays where it is when the rows settle,
+        // on the release it was picked on.
+        let last = form(&app).matches().len() - 1;
+        send(&mut app, Message::Pick(last));
+        let picked = form(&app).matches()[last].source.clone();
+        send(&mut app, Message::HoldSongs(None));
+        let f = form(&app);
+        assert!(!f.music.checking());
+        assert_eq!(f.picked, Some(last));
+        assert_eq!(f.matches()[last].source, picked);
+        assert!(shows(&app, "2 versions"));
+        assert!(shows(&app, "7 songs · ↑ ↓ to move, Enter to pick"));
+    }
+
+    #[test]
+    fn the_releases_of_a_song_have_no_badge_while_more_may_come() {
+        let mut app = app();
+        music_search(&mut app, "fleetwood mac");
+        send(&mut app, Message::Kind(EntryKind::Song));
+        send(&mut app, Message::OpenArtist(0));
+        send(&mut app, Message::SongFilter("dreams".into()));
+        let loading = Held::Loading {
+            loaded: 180,
+            total: 412,
+        };
+        send(&mut app, Message::HoldSongs(Some(loading)));
+        // The artist's songs are still coming: the line counts them, and
+        // the filter's rows end in a line saying more may match.
+        assert!(shows(
+            &app,
+            "Fleetwood Mac · Loading songs\u{2026} 180 of 412"
+        ));
+        assert!(shows(&app, "Still loading, more may match\u{2026}"));
+        assert!(!shows(&app, "2 match") && !shows(&app, "No songs match."));
+        assert!(is_busy(&app));
+        // A filter with no row yet is no "No matches" while more come.
+        send(&mut app, Message::SongFilter("zzz".into()));
+        assert!(shows(&app, "Still loading, more may match\u{2026}"));
+        assert!(!shows(&app, "No matches") && !shows(&app, "No songs"));
+        send(&mut app, Message::SongFilter("dreams".into()));
+
+        // The link is there for the releases found so far, and their
+        // list says it is not whole: the order found, no badges.
+        assert_eq!(form(&app).music.versions_of(0), 2);
+        send(&mut app, Message::OpenVersions(0));
+        let f = form(&app);
+        let found: Vec<String> = f.matches().iter().filter_map(|m| m.album.clone()).collect();
+        assert_eq!(found.len(), 2);
+        for words in [
+            "Dreams · Fleetwood Mac · Checking releases\u{2026}",
+            "Looking for more releases\u{2026}",
+            "Back to all songs",
+        ] {
+            assert!(shows(&app, words), "{words}");
+        }
+        for badge in ["Original", "Compilation", "2 versions"] {
+            assert!(!shows(&app, badge), "{badge}");
+        }
+        // A release picked meanwhile stays the one picked when the list
+        // settles: the original on top with its badge, the rest after.
+        let later = found.iter().position(|a| a == "Greatest Hits").unwrap();
+        send(&mut app, Message::Pick(later));
+        send(&mut app, Message::HoldSongs(None));
+        let f = form(&app);
+        let albums: Vec<&str> = f
+            .matches()
+            .iter()
+            .filter_map(|m| m.album.as_deref())
+            .collect();
+        assert_eq!(albums, ["Rumours", "Greatest Hits"]);
+        assert_eq!(f.picked, Some(1));
+        assert_eq!(f.album, "Greatest Hits");
+        for words in [
+            "Dreams · Fleetwood Mac · 2 versions",
+            "Original",
+            "Compilation",
+        ] {
+            assert!(shows(&app, words), "{words}");
+        }
+        assert!(!shows(&app, "Looking for more releases"));
+        assert!(!is_busy(&app));
+    }
+
+    #[test]
+    fn an_album_ask_left_unanswered_is_asked_again_and_a_failed_one_settles() {
+        let mut app = app();
+        music_search(&mut app, "dreams");
+        send(&mut app, Message::Kind(EntryKind::Song));
+        let Some(Dialog::Form(f)) = &mut app.dialog else {
+            panic!("no form");
+        };
+        // An ask the search before left on its way is forgotten with it.
+        f.music.asked_years.insert("fake:album:never".into());
+        send(&mut app, Message::Query("dreams fleetwood".into()));
+        assert!(!form(&app).music.asked_years.contains("fake:album:never"));
+        // An answer with nothing in it is an answer: its songs settle.
+        send(
+            &mut app,
+            Message::MusicYear {
+                album: "fake:album:nothing".into(),
+                released: None,
+                record: None,
+            },
+        );
+        let f = form(&app);
+        assert!(f.music.answered.contains("fake:album:nothing"));
+        assert!(!f.music.checking());
     }
 
     const OATS: &str = "oats in the water ben howard";

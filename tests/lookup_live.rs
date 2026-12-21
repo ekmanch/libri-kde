@@ -455,6 +455,8 @@ fn deezer_songs_are_grouped_and_ranked_by_the_words() {
             }
         });
         let mut groups = songs::group(hits);
+        // Every album answered: the songs are settled.
+        groups.iter_mut().for_each(songs::Group::settle);
         songs::rank(&mut groups, words);
         for group in groups.iter().take(4) {
             let row = group.row();
@@ -465,7 +467,7 @@ fn deezer_songs_are_grouped_and_ranked_by_the_words() {
                 row.creator.as_deref().unwrap_or("?"),
                 group.versions.len()
             );
-            for m in &group.versions {
+            for m in group.releases() {
                 println!(
                     "      {} · {} · {:?} · {:?}",
                     m.album.as_deref().unwrap_or("?"),

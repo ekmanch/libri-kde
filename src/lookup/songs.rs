@@ -230,22 +230,33 @@ fn originality(found: &Match) -> (u8, bool, (u16, u8, u8)) {
     )
 }
 
-/// One song by one artist and the releases it is on: the original first,
-/// then the rest newest first.
+/// One song by one artist and the releases it is on, in the order they
+/// were found. Which of them is the original can only be told once the
+/// date and the kind of every one is known and no more are on their way
+/// (`checked`, which the list sets): until then nothing calls one the
+/// original, and the releases keep the order they came in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Group {
     pub key: String,
     pub versions: Vec<Match>,
+    /// The release the song's row shows: the first found, then the
+    /// original once it can be told.
+    pub shown: usize,
+    /// Every release is in, with its date and kind: the original, the
+    /// count and the badges may be shown.
+    pub checked: bool,
     /// How well it matches what was typed (`rank`).
     pub score: u32,
 }
 
 impl Group {
+    /// The release the row shows (`shown`): the original once the group
+    /// is settled.
     pub fn original(&self) -> &Match {
-        &self.versions[0]
+        &self.versions[self.shown.min(self.versions.len() - 1)]
     }
 
-    /// The row of the group: its original release, the title without a
+    /// The row of the group: the release it shows, the title without a
     /// remaster note.
     pub fn row(&self) -> Match {
         let original = self.original();
@@ -255,19 +266,46 @@ impl Group {
         }
     }
 
+    /// The section the song is listed in: its original's, as far as the
+    /// releases found say, whatever release the row shows.
     pub fn section(&self) -> Section {
-        edition(self.original()).section()
+        edition(self.earliest()).section()
     }
 
-    fn order(&mut self) {
-        // Stable, so equals keep the catalog's order.
-        self.versions
-            .sort_by_key(|m| std::cmp::Reverse(day(m.released)));
-        let original = (0..self.versions.len()).min_by_key(|i| originality(&self.versions[*i]));
-        if let Some(original) = original {
-            let found = self.versions.remove(original);
-            self.versions.insert(0, found);
+    /// The original as far as the releases found say (`best`): what the
+    /// song is ordered by, so a row does not move when it shows another
+    /// release.
+    pub fn earliest(&self) -> &Match {
+        &self.versions[self.best()]
+    }
+
+    /// The release that is the original as far as the releases found
+    /// say: a studio album before a single or an EP before the rest, then
+    /// the earliest.
+    pub fn best(&self) -> usize {
+        (0..self.versions.len())
+            .min_by_key(|i| originality(&self.versions[*i]))
+            .unwrap_or(0)
+    }
+
+    /// Every release is known: the row shows the original.
+    pub fn settle(&mut self) {
+        self.shown = self.best();
+        self.checked = true;
+    }
+
+    /// The releases as their list shows them: the original first and the
+    /// rest newest first once the group is checked, in the order found
+    /// until then.
+    pub fn releases(&self) -> Vec<&Match> {
+        let mut releases: Vec<&Match> = self.versions.iter().collect();
+        if self.checked {
+            let original = releases.remove(self.best());
+            // Stable, so equals keep the catalog's order.
+            releases.sort_by_key(|m| std::cmp::Reverse(day(m.released)));
+            releases.insert(0, original);
         }
+        releases
     }
 }
 
@@ -280,8 +318,9 @@ fn same_release(a: &Match, b: &Match) -> bool {
             && a.released.map(|r| r.year) == b.released.map(|r| r.year))
 }
 
-/// The songs of `hits`, each with its releases, in the order the songs
-/// first come. A release listed twice counts once.
+/// The songs of `hits`, each with its releases as found, in the order the
+/// songs first come; none settled yet. A release listed twice counts
+/// once.
 pub fn group(hits: impl IntoIterator<Item = Match>) -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
     let mut at: HashMap<String, usize> = HashMap::new();
@@ -291,6 +330,8 @@ pub fn group(hits: impl IntoIterator<Item = Match>) -> Vec<Group> {
             groups.push(Group {
                 key,
                 versions: Vec::new(),
+                shown: 0,
+                checked: false,
                 score: 0,
             });
             groups.len() - 1
@@ -302,9 +343,6 @@ pub fn group(hits: impl IntoIterator<Item = Match>) -> Vec<Group> {
         {
             versions.push(hit);
         }
-    }
-    for group in &mut groups {
-        group.order();
     }
     groups
 }
@@ -394,14 +432,14 @@ pub fn rank(groups: &mut [Group], query: &str) {
             .max()
             .unwrap_or(0);
     }
-    groups.sort_by_key(|g| (std::cmp::Reverse(g.score), originality(g.original())));
+    groups.sort_by_key(|g| (std::cmp::Reverse(g.score), originality(g.earliest())));
 }
 
 /// An artist's songs in their sections: the studio albums' oldest first,
 /// then the singles' and EPs', then the live records' and compilations'.
 pub fn by_section(groups: &mut [Group]) {
     groups.sort_by_key(|g| {
-        let date = day(g.original().released);
+        let date = day(g.earliest().released);
         (g.section(), date.is_none(), date.unwrap_or_default())
     });
 }
@@ -456,6 +494,13 @@ mod tests {
     use super::*;
     use crate::model::{EntryKind, MediaType};
 
+    /// The songs with every release known.
+    fn settled(hits: impl IntoIterator<Item = Match>) -> Vec<Group> {
+        let mut groups = group(hits);
+        groups.iter_mut().for_each(Group::settle);
+        groups
+    }
+
     fn song(title: &str, artist: &str, album: &str, year: &str, record: Option<Record>) -> Match {
         Match {
             creator: Some(artist.to_owned()),
@@ -500,7 +545,7 @@ mod tests {
     #[test]
     fn releases_of_a_song_are_one_group_with_the_original_first() {
         let mac = "Fleetwood Mac";
-        let groups = group([
+        let groups = settled([
             song(
                 "Dreams (2018 Remaster)",
                 mac,
@@ -536,8 +581,8 @@ mod tests {
         let titles: Vec<String> = groups.iter().map(|g| g.row().title).collect();
         assert_eq!(titles, ["Dreams", "Dreams (Live)", "Dreams"]);
         let albums: Vec<&str> = groups[0]
-            .versions
-            .iter()
+            .releases()
+            .into_iter()
             .filter_map(|m| m.album.as_deref())
             .collect();
         // The studio album before the single a month older, then the
@@ -553,8 +598,8 @@ mod tests {
             ]
         );
         let badges: Vec<Option<&str>> = groups[0]
-            .versions
-            .iter()
+            .releases()
+            .into_iter()
             .map(|m| edition(m).badge())
             .collect();
         assert_eq!(
@@ -567,14 +612,30 @@ mod tests {
                 Some("Single")
             ]
         );
-        assert_eq!(groups[0].row().source, groups[0].versions[0].source);
+        assert_eq!(groups[0].row().source, groups[0].releases()[0].source);
+
+        // Until the group is settled nothing is called the original: the
+        // row is the release found first, and the releases keep the order
+        // they came in.
+        let found = group(groups[0].versions.clone());
+        assert!(!found[0].checked);
+        assert_eq!(
+            found[0].row().album.as_deref(),
+            Some("50 Years - Don't Stop")
+        );
+        let albums: Vec<&str> = found[0]
+            .releases()
+            .into_iter()
+            .filter_map(|m| m.album.as_deref())
+            .collect();
+        assert_eq!(albums[..2], ["50 Years - Don't Stop", "Greatest Hits"]);
         assert_eq!(edition(groups[1].original()), Edition::Live);
         assert_eq!(groups[1].section(), Section::Others);
     }
 
     #[test]
     fn the_original_is_the_single_when_no_studio_album_has_the_song() {
-        let groups = group([
+        let groups = settled([
             song(
                 "Panda",
                 "Desiigner",
@@ -589,7 +650,7 @@ mod tests {
         assert_eq!(groups[0].versions.len(), 2, "a release listed twice is one");
         assert_eq!(groups[0].original().album.as_deref(), Some("Panda"));
         // With no date known, the kind alone decides.
-        let groups = group([
+        let groups = settled([
             song("Panda", "Desiigner", "Greatest Hits", "", None),
             song("Panda", "Desiigner", "New English", "", None),
         ]);
@@ -629,7 +690,7 @@ mod tests {
         };
         assert_eq!(score("the hills weeknd", &found), 85);
 
-        let mut groups = group([other, stranger, remix, hills]);
+        let mut groups = settled([other, stranger, remix, hills]);
         rank(&mut groups, "the hills weeknd");
         let titles: Vec<String> = groups.iter().map(|g| g.row().title).collect();
         assert_eq!(
@@ -639,7 +700,7 @@ mod tests {
 
         // Equal scores: the studio album's song before the single's, the
         // older before the newer.
-        let mut groups = group([
+        let mut groups = settled([
             song("Dreams", "B", "Dreams", "1990", Some(Record::Single)),
             song("Dreams", "C", "Later", "1993", Some(Record::Album)),
             song("Dreams", "A", "Rumours", "1977", Some(Record::Album)),
@@ -655,7 +716,7 @@ mod tests {
     #[test]
     fn an_artists_songs_are_in_sections_oldest_first_and_filtered_by_title() {
         let mac = "Fleetwood Mac";
-        let mut groups = group([
+        let mut groups = settled([
             song("Dreams (Live)", mac, "The Dance", "1997", None),
             song("Sara", mac, "Tusk", "1979", Some(Record::Album)),
             song("Dreams", mac, "Rumours", "1977", Some(Record::Album)),

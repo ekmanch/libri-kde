@@ -77,7 +77,7 @@ fn ring_frames(size: f32) -> (svg::Handle, Vec<svg::Handle>) {
                     // a circle that starts at three o'clock), then on.
                     let angle = 225.0 + i as f32 * 360.0 / RING_FRAMES as f32;
                     circle(format!(
-                        r#"stroke-dasharray="{} {around}" transform="rotate({angle} {center} {center})""#,
+                        r#"stroke-linecap="round" stroke-dasharray="{} {around}" transform="rotate({angle} {center} {center})""#,
                         around / 4.0
                     ))
                 })
@@ -87,8 +87,9 @@ fn ring_frames(size: f32) -> (svg::Handle, Vec<svg::Handle>) {
         .clone()
 }
 
-/// The busy ring of a search in progress (mockup 2026-11-22): a 2 px
-/// `track` circle with a quarter `arc` going round, turned by `phase` (0
+/// The busy ring of a search in progress (mockup 2026-11-22; round caps
+/// since 2026-12-21): a 2 px `track` circle with a quarter `arc` with
+/// round ends going round, turned by `phase` (0
 /// to 1 is one turn; `App::ring_phase` makes a turn in 0.8 s).
 pub fn ring<'a, Message: 'a>(
     size: f32,

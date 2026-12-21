@@ -11,7 +11,9 @@ use iced::widget::{
 };
 use iced::{Background, Border, Center, Color, Element, Fill, Padding};
 
-use super::{CategoriesDialog, Extended, Form, Message, NewTag, Overlap, Replace, ReplaceChoice};
+use super::{
+    CategoriesDialog, Extended, Form, Held, Message, NewTag, Overlap, Replace, ReplaceChoice,
+};
 use crate::app::{App, Message as AppMessage};
 use crate::browse;
 use crate::lookup::{self, ArtistHit, GamePlatform, Match, MusicScope, songs};
@@ -435,9 +437,14 @@ fn lookup<'a>(app: &'a App, form: &'a Form, tokens: &Tokens) -> Element<'a, AppM
         && scope == MusicScope::Songs
         && versions.is_none()
         && !form.music.hits.is_empty();
+    // The line over the rows, and whether it ends in the ring: releases
+    // still being checked, an artist's songs still coming.
+    let mut waiting = false;
     let head =
         if music && state.shows_rows() && (!matches.is_empty() || filtered) && !query.is_empty() {
-            music_head(form, scope)
+            let (head, busy) = music_head(form, scope);
+            waiting = busy;
+            head
         } else if again {
             "Pick a match. It replaces the creator, year, description and pages; your title, note, \
          status and tags stay."
@@ -499,7 +506,10 @@ fn lookup<'a>(app: &'a App, form: &'a Form, tokens: &Tokens) -> Element<'a, AppM
             .padding(Padding::new(0.0).bottom(4)),
         );
     }
-    let no_match = filtered && matches.is_empty() && !form.music.filter.trim().is_empty();
+    // An artist's songs still coming: a filter's last word is not in.
+    let loading_songs = filtered && form.music.loading_songs();
+    let filtering = filtered && !form.music.filter.trim().is_empty();
+    let no_match = filtering && matches.is_empty() && !loading_songs;
     let message: Option<(String, bool)> = match state {
         _ if query.is_empty() && artist.is_none() => None,
         lookup::LookupState::Loading => None,
@@ -525,7 +535,7 @@ fn lookup<'a>(app: &'a App, form: &'a Form, tokens: &Tokens) -> Element<'a, AppM
             true,
         )),
         _ if no_match => Some(("No songs match.".to_owned(), false)),
-        _ if matches.is_empty() => Some((
+        _ if matches.is_empty() && !loading_songs => Some((
             match platform {
                 Some(platform) => format!("No games called that on {platform}."),
                 None if on_extended => {
@@ -585,11 +595,25 @@ fn lookup<'a>(app: &'a App, form: &'a Form, tokens: &Tokens) -> Element<'a, AppM
                 );
             }
             list = list.push(match versions {
-                Some(_) => version_row(app, form, index, found, tokens),
+                Some(open) => version_row(app, form, index, found, open.checked, tokens),
                 None => match_row(app, form, index, found, platform, tokens),
             });
         }
-        if music && !matches.is_empty() {
+        if versions.is_some_and(|open| !open.checked) {
+            // More releases may come, and none is called the original
+            // until they have.
+            list = list.push(waiting_row(
+                app,
+                "Looking for more releases\u{2026}",
+                tokens,
+            ));
+        } else if loading_songs && filtering && !form.music.more_failed {
+            list = list.push(waiting_row(
+                app,
+                "Still loading, more may match\u{2026}",
+                tokens,
+            ));
+        } else if music && !matches.is_empty() {
             if form.music.more_failed {
                 list = list.push(
                     container(
@@ -608,7 +632,7 @@ fn lookup<'a>(app: &'a App, form: &'a Form, tokens: &Tokens) -> Element<'a, AppM
                     .center_x(Fill)
                     .padding([6, 8]),
                 );
-            } else if form.music.loading_more {
+            } else if form.music.loading_more || loading_songs {
                 list = list.push(loading_more(app, tokens));
             }
         }
@@ -690,9 +714,13 @@ fn lookup<'a>(app: &'a App, form: &'a Form, tokens: &Tokens) -> Element<'a, AppM
             let left = content.height - bounds.height - viewport.absolute_offset().y;
             msg(Message::LookupScrolled(left < NEAR_END))
         });
-    pane = pane
-        .push(text(head).size(12).color(tokens.sub))
-        .push(top.push(rows).height(Fill));
+    let mut head = row![text(head).size(12).color(tokens.sub)]
+        .spacing(6)
+        .align_y(Center);
+    if waiting {
+        head = head.push(busy_ring(app, 12.0, tokens));
+    }
+    pane = pane.push(head).push(top.push(rows).height(Fill));
     // Under the list and always in view: the extended search, until its
     // results are the ones on show.
     if music && state.shows_rows() && !matches.is_empty() && offered {
@@ -806,13 +834,15 @@ fn minutes(seconds: u32) -> String {
 /// One release of a song, in its releases' list: the album's cover and
 /// name, "Album · 1977 · 4:17", and a badge: "Original" on the first, in
 /// the accent, and what the others are ("Compilation", "Live", "Deluxe",
-/// "Single") in the chip's gray. A press fills the form with that
-/// release.
+/// "Single") in the chip's gray; no badge at all until the releases are
+/// `checked`, since the first is then only the first found. A press
+/// fills the form with that release.
 fn version_row<'a>(
     app: &'a App,
     form: &'a Form,
     index: usize,
     found: &'a Match,
+    checked: bool,
     tokens: &Tokens,
 ) -> Element<'a, AppMessage> {
     let picked = form.picked == Some(index);
@@ -841,7 +871,9 @@ fn version_row<'a>(
     if form.fetching.as_deref() == Some(found.source.as_str()) {
         content = content.push(ui::spinner(14.0, tokens.sub, app.splash_phase));
     }
-    let badge = if index == 0 {
+    let badge = if !checked {
+        None
+    } else if index == 0 {
         Some(("Original", tokens.accent, tokens.on_accent))
     } else {
         songs::edition(found)
@@ -900,45 +932,82 @@ fn extended_banner<'a>(tokens: &Tokens) -> Element<'a, AppMessage> {
     .into()
 }
 
-/// The music lookup's count line: "412 albums · ↑ ↓ to move, Enter to
-/// pick" for a search, where a song counts once however many releases it
-/// is on; "Ghost · 98 albums, newest first" in an artist's albums;
-/// "Fleetwood Mac · 412 songs" in their songs, and "· 2 match" after it
-/// while the filter holds text; "Dreams · Fleetwood Mac · 2 versions" in
-/// a song's releases.
-fn music_head(form: &Form, scope: MusicScope) -> String {
-    if let Some(open) = form.music.versions_open() {
+/// The line over the music rows, and whether it waits (the ring after
+/// it). "214 songs · ↑ ↓ to move, Enter to pick" over a search, where a
+/// song counts once however many releases it is on, and "214 songs ·
+/// Checking releases…" while a song's releases are still being checked;
+/// "Ghost · 98 albums, newest first" in an artist's albums; "Fleetwood
+/// Mac · 412 songs" in their songs, "· 2 match", "· 1 match" or "· No
+/// matches" after it while the filter holds text, and "Fleetwood Mac ·
+/// Loading songs… 180 of 412" while they are still coming (the count
+/// alone when the catalog does not say how many there are); "Dreams ·
+/// Fleetwood Mac · 2 versions" in a song's releases, "· Checking
+/// releases…" until they are all in.
+fn music_head(form: &Form, scope: MusicScope) -> (String, bool) {
+    let music = &form.music;
+    if let Some(open) = music.versions_open() {
         let song = open.original();
         let mut parts = vec![songs::base_title(&song.title).to_owned()];
         parts.extend(song.creator.clone());
-        parts.push(format!("{} versions", open.versions.len()));
-        return parts.join(" · ");
+        parts.push(if open.checked {
+            format!("{} versions", open.versions.len())
+        } else {
+            "Checking releases\u{2026}".to_owned()
+        });
+        return (parts.join(" · "), !open.checked);
     }
     let shown = form.matches().len();
-    match (&form.music.artist, form.music_count()) {
-        (Some(artist), Some(total)) if scope == MusicScope::Songs => {
-            let mut head = format!("{} · {} {}", artist.name, grouped(total), scope.noun(total));
-            if !form.music.filter.trim().is_empty() {
-                head.push_str(&format!(" · {} match", grouped(shown)));
+    let songs_listed = scope == MusicScope::Songs;
+    match (&music.artist, form.music_count()) {
+        (Some(artist), _) if songs_listed && music.loading_songs() => {
+            let (loaded, total) = match music.held {
+                Some(Held::Loading { loaded, total }) => (loaded, Some(total)),
+                // The catalog counts releases, so the loaded are counted
+                // so too.
+                _ if music.total.is_some() => (music.hits.len(), music.total),
+                _ => (music.groups.len(), None),
+            };
+            let mut head = format!(
+                "{} · Loading songs\u{2026} {}",
+                artist.name,
+                grouped(loaded)
+            );
+            if let Some(total) = total {
+                head.push_str(&format!(" of {}", grouped(total)));
             }
-            head
+            (head, true)
         }
-        (Some(artist), Some(total)) => {
+        (Some(artist), Some(total)) if songs_listed => {
+            let mut head = format!("{} · {} {}", artist.name, grouped(total), scope.noun(total));
+            if !music.filter.trim().is_empty() {
+                head.push_str(&match shown {
+                    0 => " · No matches".to_owned(),
+                    shown => format!(" · {} match", grouped(shown)),
+                });
+            }
+            (head, false)
+        }
+        (Some(artist), Some(total)) => (
             format!(
                 "{} · {} {}, newest first",
                 artist.name,
                 grouped(total),
                 scope.noun(total)
-            )
-        }
-        (Some(artist), None) => format!("{} · {}, newest first", artist.name, scope.noun(2)),
+            ),
+            false,
+        ),
+        (Some(artist), None) => (
+            format!("{} · {}, newest first", artist.name, scope.noun(2)),
+            false,
+        ),
         (None, total) => {
             let total = total.unwrap_or(shown).max(shown);
-            format!(
-                "{} {} · ↑ ↓ to move, Enter to pick",
-                grouped(total),
-                scope.noun(total)
-            )
+            let count = format!("{} {}", grouped(total), scope.noun(total));
+            if songs_listed && music.checking() {
+                (format!("{count} · Checking releases\u{2026}"), true)
+            } else {
+                (format!("{count} · ↑ ↓ to move, Enter to pick"), false)
+            }
         }
     }
 }
@@ -1039,6 +1108,22 @@ fn back_to_results<'a>(label: String, tokens: &Tokens) -> Element<'a, AppMessage
             .focusable(8.0, tokens),
     )
     .padding(Padding::new(0.0).bottom(2))
+    .into()
+}
+
+/// A line under the rows while more may come ("Looking for more
+/// releases…", "Still loading, more may match…"): the ring, then the
+/// words small and gray.
+fn waiting_row<'a>(app: &App, words: &'a str, tokens: &Tokens) -> Element<'a, AppMessage> {
+    container(
+        row![
+            busy_ring(app, 12.0, tokens),
+            text(words).size(12).color(tokens.sub),
+        ]
+        .spacing(10)
+        .align_y(Center),
+    )
+    .padding(Padding::new(14.0).left(24).right(8))
     .into()
 }
 

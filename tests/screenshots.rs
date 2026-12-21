@@ -2170,6 +2170,41 @@ fn capture_every_screen() {
                 let _ = app.update(Message::Entry(entry::Message::Pick(0)));
             }),
         ),
+        // The same lists while they are not whole (mockup: "Add › Song,
+        // results, checking", "Add › Song, versions, checking", "Add ›
+        // Music, all songs, loading"), held since the fake answers at
+        // once.
+        (
+            Screen::Library,
+            ("add-song-results-checking", |app| {
+                music_lookup(app, "dreams", true, None);
+                let held = Some(entry::Held::Checking);
+                let _ = app.update(Message::Entry(entry::Message::HoldSongs(held)));
+            }),
+        ),
+        (
+            Screen::Library,
+            ("add-song-versions-checking", |app| {
+                music_lookup(app, "dreams", true, None);
+                let _ = app.update(Message::Entry(entry::Message::OpenVersions(0)));
+                let held = Some(entry::Held::Checking);
+                let _ = app.update(Message::Entry(entry::Message::HoldSongs(held)));
+                let _ = app.update(Message::Entry(entry::Message::Pick(0)));
+            }),
+        ),
+        (
+            Screen::Library,
+            ("add-music-all-songs-loading", |app| {
+                music_lookup(app, "fleetwood mac", true, Some(0));
+                let _ = app.update(Message::Entry(entry::Message::SongFilter("dreams".into())));
+                let held = Some(entry::Held::Loading {
+                    loaded: 180,
+                    total: 412,
+                });
+                let _ = app.update(Message::Entry(entry::Message::HoldSongs(held)));
+                let _ = app.update(Message::Entry(entry::Message::Pick(0)));
+            }),
+        ),
         // The music overlap question (mockup: Library › Add: a song from
         // a saved album, Add: an album with saved songs).
         (
