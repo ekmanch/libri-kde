@@ -816,6 +816,7 @@ mod tests {
         let decline = matches::Edit::Decline {
             id: "music/a".into(),
             source: "deezer:album:1".into(),
+            date: None,
         };
         let changes = [
             Change::Matches(decline.clone()),

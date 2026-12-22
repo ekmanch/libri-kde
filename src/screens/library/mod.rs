@@ -2117,11 +2117,13 @@ pub fn view<'a>(app: &'a App) -> Element<'a, AppMessage> {
     };
     // The right-click menu's layer is over everything of the screen, and
     // there whether or not a menu is open.
-    iced::widget::stack![
-        ui::modal(shell(app, main), picker, close, &tokens),
-        menu::layer(app)
-    ]
-    .into()
+    let nudge = if state.is_overview() && state.page.is_none() && !state.soon {
+        super::library_data::nudge(app)
+    } else {
+        iced::widget::space().into()
+    };
+    let page = iced::widget::stack![shell(app, main), nudge];
+    iced::widget::stack![ui::modal(page, picker, close, &tokens), menu::layer(app)].into()
 }
 
 /// Scrolls the list, or Home, back to where it was before a page took

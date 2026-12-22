@@ -850,6 +850,43 @@ impl Source for Tmdb {
         Ok(full)
     }
 
+    /// The record with its credits and its ids elsewhere, and a show's
+    /// seasons with their episodes under "season/1" and so on, the
+    /// specials too.
+    fn raw_record(&self, source: &str) -> Reply<Value> {
+        let (kind, id) = Tmdb::parse(source)?;
+        let path = format!("{kind}/{id}");
+        let more = [("append_to_response", "credits,external_ids")];
+        let mut json = self.get(&path, &more)?;
+        let seasons: Vec<String> = objects_at(&json, "seasons")
+            .filter_map(|s| int_at(s, "season_number"))
+            .map(|number| format!("season/{number}"))
+            .collect();
+        // TMDB takes twenty at a time.
+        for some in seasons.chunks(20) {
+            let answer = self.get(&path, &[("append_to_response", &some.join(","))])?;
+            for key in some {
+                if let Some(season) = answer.get(key) {
+                    json[key.as_str()] = season.clone();
+                }
+            }
+        }
+        if let Some(cover) = Tmdb::poster(str_at(&json, "poster_path"), COVER_POSTER) {
+            json[super::RAW_COVER] = cover.into();
+        }
+        Ok(json)
+    }
+
+    fn raw_by(&self, external: &str, _media: MediaType) -> Reply<Value> {
+        let Some(imdb) = external.strip_prefix("imdb:") else {
+            return Ok(Value::Null);
+        };
+        self.get(
+            &format!("find/{}", http::encode(imdb)),
+            &[("external_source", "imdb_id")],
+        )
+    }
+
     fn seasons(&self, source: &str) -> Reply<Option<ShowSeasons>> {
         let (kind, id) = Tmdb::parse(source)?;
         if kind != "tv" {

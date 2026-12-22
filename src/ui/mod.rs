@@ -31,6 +31,7 @@ pub mod spinner;
 pub mod switch;
 pub mod tag_group;
 pub mod tag_picker;
+pub mod toast;
 pub mod toolbar;
 pub mod type_rail;
 
@@ -44,7 +45,7 @@ pub use chip::{
     add_chip, filter_chip, open_chip, removable_chip, status_chip, suggested_chip, tag_chip,
 };
 pub use cover::{cover, flat_cover, plain_cover, titled_cover};
-pub use dialog::{dialog, modal, panel, pick_option};
+pub use dialog::{dialog, inset, modal, panel, pick_option};
 pub use empty::empty_state;
 pub use entry::{
     EntryLook, entry_card, entry_list_row, entry_table_header, entry_table_row, new_season_badge,
@@ -64,12 +65,13 @@ pub use search::{search_field, search_field_at};
 pub use season::{season_pill, status_pill};
 pub use section_rail::{RailLabel, SectionRail};
 pub use segmented::segmented;
-pub use setting_rows::{setting_row, setting_rows};
+pub use setting_rows::{count_badge, counted_row, page_row, setting_row, setting_rows};
 pub use slide::{scrolled, slide, slide_by, slide_widths};
 pub use spinner::{ring, spinner};
 pub use switch::{setting_switch, switch};
 pub use tag_group::tag_group;
 pub use tag_picker::Picker;
+pub use toast::toast;
 pub use toolbar::{add_button, icon_switch, menu_button};
 pub use type_rail::TypeRail;
 
@@ -478,6 +480,26 @@ pub fn icon_button<'a, Message: Clone + 'a>(
         .focusable(8.0, tokens)
 }
 
+/// A small outlined button of a dialog's pager, 26 × 24, with a chevron.
+pub fn pager_button<'a, Message: Clone + 'a>(
+    which: Icon,
+    tokens: &Tokens,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let tokens = *tokens;
+    button(container(icon(which, CHEVRON, tokens.text)).center(Fill))
+        .width(26)
+        .height(24)
+        .padding(0)
+        .on_press(on_press)
+        .style(move |_, status| {
+            let mut style = button_style(ButtonKind::Outline, &tokens, status);
+            style.border.radius = 6.0.into();
+            style
+        })
+        .focusable(6.0, &tokens)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonKind {
     /// Accent fill.
@@ -546,9 +568,30 @@ pub fn back_button<'a, Message: Clone + 'a>(
     on_press: Message,
 ) -> Element<'a, Message> {
     let label = text("Back").size(size::BODY).font(font::SEMIBOLD);
+    back(label, 36.0, 16.0, tokens, on_press)
+}
+
+/// A page's way back to the one it was opened from, by that one's name:
+/// 30 px tall, beside the page's title.
+pub fn back_to<'a, Message: Clone + 'a>(
+    page: &'a str,
+    tokens: Tokens,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let label = text(page).size(size::BODY).font(font::MEDIUM);
+    back(label, 30.0, 11.0, tokens, on_press)
+}
+
+fn back<'a, Message: Clone + 'a>(
+    label: Text<'a>,
+    height: f32,
+    side: f32,
+    tokens: Tokens,
+    on_press: Message,
+) -> Element<'a, Message> {
     button(label_with_chevron(label, Side::Before, CHEVRON, tokens.text).height(Fill))
-        .height(36)
-        .padding(Padding::from([0, 16]))
+        .height(height)
+        .padding(Padding::from([0.0, side]))
         .on_press(on_press)
         .style(move |_, status| button_style(ButtonKind::Outline, &tokens, status))
         .focusable(8.0, &tokens)

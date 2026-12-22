@@ -24,6 +24,7 @@ use crate::history::{Direction, History, Place};
 use crate::just_released;
 use crate::keep;
 use crate::keymap::{Action, Combo, Keymap};
+use crate::link_check;
 use crate::lookup::{self, Service};
 use crate::matches;
 use crate::model::{Date, codec};
@@ -264,6 +265,16 @@ pub struct App {
     /// The online matches found for the albums that have none, to be
     /// suggested in their details (`album_matches.json` in the cache).
     pub album_matches: album_match::Store,
+    /// The background check of the online links: when each title was last
+    /// checked, and what its link showed (`link_checks.json` and
+    /// `links/` beside the library, on this computer alone).
+    pub links: link_check::Store,
+    /// Home says how many online links changed since the owner looked.
+    pub links_nudge: bool,
+    /// When this run started, and the last key, click or scroll in it:
+    /// the links are checked while the app is idle.
+    started: Instant,
+    active: Instant,
     /// The movies' release dates by kind, which Settings › Movies ›
     /// Release dates picks from (`movie_dates.json` in the cache).
     pub movie_dates: movie_dates::Store,
@@ -366,6 +377,8 @@ pub enum Message {
     MatchesFetched(Box<github::Reply<Option<github::RawFile>>>, u64, u64),
     /// The look for an album's online match came back.
     AlbumLooked(Box<album_match::Answer>),
+    /// The background check of the online links.
+    Links(LinksMessage),
     /// The daily look at the movies' dates by kind came back.
     MovieDates(Box<movie_dates::Checked>),
     /// A title's public rating came back, or could not be had.
@@ -390,6 +403,22 @@ pub enum Message {
     /// The screenshot tour's clock and its captures.
     #[cfg(debug_assertions)]
     Tour(crate::tour::Message),
+}
+
+#[derive(Debug, Clone)]
+pub enum LinksMessage {
+    /// The clock: the next title is checked when the app is idle.
+    Tick,
+    /// The check of an entry's link (its lookup id) came back; the
+    /// failure is whether asking again soon may help.
+    Checked {
+        id: String,
+        source: String,
+        result: Result<Box<link_check::Outcome>, bool>,
+    },
+    /// Review on Home's toast, and its close button.
+    Review,
+    Dismiss,
 }
 
 #[derive(Debug, Clone)]
@@ -630,6 +659,7 @@ impl App {
             "LIBRI_DISCOVER",
             "LIBRI_JUST_RELEASED",
             "LIBRI_MATCH",
+            "LIBRI_LINKS",
         ]
         .iter()
         .any(|name| var(name).is_some());
@@ -663,6 +693,7 @@ impl App {
             if let Some(dir) = storage::data_dir() {
                 app.shared = shared::Store::at(&dir);
                 app.matches = matches::Store::at(&dir);
+                app.links = link_check::Store::at(&dir);
             }
             if app.shared.on_disk() {
                 app.shared_changed();
@@ -758,6 +789,12 @@ impl App {
         // possible online match, in its details or in the dialog.
         if let Some(look) = var("LIBRI_MATCH") {
             app.show_match(look == "review");
+        }
+        // `LIBRI_LINKS=page|review|…`: Settings › Library data with the
+        // design's online links.
+        if let Some(look) = var("LIBRI_LINKS") {
+            // A mock run's lookups answer at once.
+            let _ = app.show_links(&look);
         }
         // `LIBRI_JUST_RELEASED=6`: Home's Just released with that many
         // titles; `all` after the number drills the panel in.
@@ -916,6 +953,10 @@ impl App {
             shared: shared::Store::default(),
             matches: matches::Store::default(),
             album_matches: album_match::Store::default(),
+            links: link_check::Store::default(),
+            links_nudge: false,
+            started: Instant::now(),
+            active: Instant::now(),
             movie_dates: movie_dates::Store::default(),
             public_ratings: public_rating::Store::default(),
             season_parts: Vec::new(),
@@ -942,18 +983,41 @@ impl App {
     }
 
     /// After a change, in the same save: a deleted entry's rows leave
-    /// `matches.json`, and an entry that had no match and has one now
-    /// (`unlinked`) has nothing declined any more.
-    fn matches_follow(&mut self, deleted: Option<String>, unlinked: Option<String>) {
+    /// `matches.json`, and so does what it says of a link the entry (its
+    /// id, and the link it had) no longer has.
+    fn matches_follow(
+        &mut self,
+        deleted: Option<String>,
+        linked: Option<(String, Option<String>)>,
+    ) {
         let entry = |id: &str| self.repo.library().entry(id);
         let gone = deleted.filter(|id| entry(id).is_none());
-        let linked = unlinked.filter(|id| entry(id).is_some_and(|e| e.source.is_some()));
+        let relinked = linked.and_then(|(id, before)| {
+            let now = entry(&id)?.source.as_ref();
+            let edit = match now {
+                Some(_) => matches::Edit::Connected { id: id.clone() },
+                None => matches::Edit::Mend { id: id.clone() },
+            };
+            (now != before.as_ref()).then_some(edit)
+        });
         if let Some(id) = gone {
             self.change_matches(matches::Edit::Forget { id }, None);
         }
-        if let Some(id) = linked {
-            self.change_matches(matches::Edit::Connected { id }, None);
+        if let Some(edit) = relinked {
+            self.change_matches(edit, None);
+            screens::library_data::broken::follow(self);
         }
+    }
+
+    /// What the link Libri replaced last showed, and what the one in its
+    /// place shows, where this computer has both.
+    pub(crate) fn relinked_records(
+        &self,
+        entry: &crate::model::Entry,
+        row: &matches::Relinked,
+    ) -> Option<(link_check::Snapshot, link_check::Snapshot)> {
+        let old = self.links.snapshot(&before(&entry.id), &row.from)?;
+        Some((old, self.links.snapshot(&entry.id, &row.to)?))
     }
 
     /// Applies one change to the library. A change that cannot apply (an entry gone meanwhile) or
@@ -1006,9 +1070,9 @@ impl App {
             Operation::DeleteEntry { id } => Some(id.clone()),
             _ => None,
         };
-        let unlinked = operation.entry_id().map(str::to_owned).filter(|id| {
-            let entry = self.repo.library().entry(id);
-            entry.is_some_and(|entry| entry.source.is_none())
+        let linked = operation.entry_id().and_then(|id| {
+            let entry = self.repo.library().entry(id)?;
+            Some((entry.id.clone(), entry.source.clone()))
         });
         // An edit that moves a show into another split (or onto another
         // TMDB show or lookup id): what is coming is numbered in the old
@@ -1036,7 +1100,7 @@ impl App {
         }
         self.artwork.library_changed();
         self.refresh_follows();
-        self.matches_follow(deleted, unlinked);
+        self.matches_follow(deleted, linked);
         if self.engine.is_some() {
             self.save_due = Some(Instant::now() + sync::DEBOUNCE);
             self.refresh_sync_state();
@@ -1063,6 +1127,82 @@ impl App {
             let open = entry::review::Message::Open(id);
             let _ = self.update(Message::Entry(entry::Message::Review(open)));
         }
+    }
+
+    /// A look at Library data (`LIBRI_LINKS`, the captures, the tour): the
+    /// design's online links, on this run alone, and the page or the
+    /// dialog `look` names: `settings`, `page`, `review`, `broken`,
+    /// `details`, `show`, `relinked`, `stopped`, `nudge`.
+    pub fn show_links(&mut self, look: &str) -> Task<Message> {
+        use screens::library_data::{Message as Data, broken};
+        use screens::settings::Message as Settings;
+        let mut library = self.repo.library().clone();
+        // Nothing of it reaches a file.
+        let known = std::mem::take(&mut self.matches);
+        self.matches.matches = known.matches;
+        let matches = &mut self.matches.matches;
+        let found = link_check::demo::show(&mut library, matches, self.today);
+        self.repo.replace(library);
+        for (album, candidate) in found {
+            let matches = &self.matches.matches;
+            self.album_matches.remember(&album, matches, candidate);
+        }
+        // What the relinked album's two links showed, for its tracks.
+        use link_check::demo;
+        let of = |source| demo::evil_urges(11, source, "Sky City");
+        self.links
+            .keep(&before(demo::SKY_CITY), &of("deezer:album:3"));
+        self.links.keep(demo::SKY_CITY, &of("deezer:album:4"));
+        use crate::model::MediaType as T;
+        self.links.full = link_check::Full {
+            day: Some(self.today.add_days(-1)),
+            counts: vec![
+                (T::Music, 577),
+                (T::Movies, 268),
+                (T::Shows, 115),
+                (T::Books, 105),
+                (T::Games, 96),
+                (T::Anime, 16),
+            ],
+        };
+        if look == "nudge" {
+            self.links_nudge = true;
+            return Task::none();
+        }
+        self.screen = Screen::Settings;
+        if look == "settings" {
+            return Task::none();
+        }
+        let mut tasks = Vec::new();
+        let mut send = |message| tasks.push(self.update(Message::Settings(message)));
+        send(Settings::OpenLibraryData);
+        let data = |message| Settings::Data(message);
+        let on_broken = |message| data(Data::OnBroken(message));
+        match look {
+            "review" => {
+                send(data(Data::Suggestions));
+                for _ in 0..2 {
+                    let step = entry::review::Message::Step(1);
+                    let step = Message::Entry(entry::Message::Review(step));
+                    tasks.push(self.update(step));
+                }
+            }
+            "broken" => send(data(Data::Broken)),
+            "details" => {
+                send(data(Data::Broken));
+                send(on_broken(broken::Message::Details));
+            }
+            "show" => {
+                send(data(Data::Broken));
+                send(on_broken(broken::Message::Step(1)));
+                send(on_broken(broken::Message::Details));
+                send(on_broken(broken::Message::Season(2)));
+            }
+            "relinked" => send(data(Data::Relinked)),
+            "stopped" => send(data(Data::Stopped)),
+            _ => {}
+        }
+        Task::batch(tasks)
     }
 
     /// A look at Home's Just released (`LIBRI_JUST_RELEASED`, the
@@ -1209,18 +1349,38 @@ impl App {
     fn check_found(&mut self, found: discover::FoundChanges) {
         let known = self.exact_out();
         for operation in found.operations {
-            self.apply(operation);
+            if !operation.entry_id().is_some_and(|id| self.awaits_split(id)) {
+                self.apply(operation);
+            }
         }
         if let Some(parts) = found.parts {
             self.season_parts = parts;
         }
         self.list_late_found(&known);
         for dropped in found.dropped {
-            if !self.dropped.contains(&dropped) {
+            if !self.dropped.contains(&dropped) && !self.awaits_split(&dropped.0) {
                 self.dropped.push(dropped);
             }
         }
         self.ask_dropped();
+    }
+
+    /// Whether the show's link was replaced by one that splits its seasons
+    /// in another way, which the owner has not looked at yet: its seasons
+    /// stay as they are until then.
+    fn awaits_split(&self, id: &str) -> bool {
+        let entry = self.repo.library().entry(id);
+        let row = entry.and_then(|entry| self.matches.matches.relinked_link(entry));
+        row.is_some_and(|row| row.split)
+    }
+
+    /// The entry's form was saved: a season split to look at was looked
+    /// at.
+    pub(crate) fn split_looked_at(&mut self, id: &str) {
+        if self.awaits_split(id) {
+            self.change_links(matches::Edit::SplitSeen { id: id.to_owned() });
+            self.resplit.insert(id.to_owned());
+        }
     }
 
     /// Opens "Season 2 of Carrie is no longer listed" for the next
@@ -1556,8 +1716,344 @@ impl App {
     }
 
     fn album_looked(&mut self, answer: album_match::Answer) {
+        let (id, answered) = (answer.id.clone(), answer.outcome.is_ok());
         let library = self.repo.library();
         self.album_matches.finish(answer, library, Timestamp::now());
+        if self.links.is_looking_at(&id) {
+            if answered {
+                self.links.finish(&id, "", Vec::new(), self.today);
+            } else {
+                self.links.failed();
+            }
+        }
+        if answered {
+            self.suggest_found(&id);
+        }
+    }
+
+    /// What a look found for the album goes to `matches.json` as a
+    /// suggestion, and one it found no more goes from it. An album the
+    /// owner declined a match for is left alone.
+    pub(crate) fn suggest_found(&mut self, id: &str) {
+        let matches = &self.matches.matches;
+        let Some(album) = self.repo.library().entry(id) else {
+            return;
+        };
+        if matches.is_quiet(id) {
+            return;
+        }
+        let found = self.album_matches.suggestion(album, matches);
+        let found = found.map(|found| found.candidate.source.clone());
+        let known = matches.suggestion(id).map(|row| &row.source);
+        if found.as_ref() == known {
+            return;
+        }
+        let edit = match found {
+            Some(source) => matches::Edit::Suggest {
+                id: id.to_owned(),
+                source,
+                date: self.today,
+            },
+            None => matches::Edit::Unsuggest { id: id.to_owned() },
+        };
+        self.change_links(edit);
+    }
+
+    /// A change to `matches.json` worded by itself, for the entry it is
+    /// about.
+    pub(crate) fn change_links(&mut self, edit: matches::Edit) {
+        let title = edit.id().and_then(|id| self.repo.library().entry(id));
+        let title = title.map(|entry| entry.title.clone()).unwrap_or_default();
+        let summary = edit.summary(&title);
+        self.change_matches(edit, Some(summary));
+    }
+
+    // The online links (`link_check`): the check in the background and
+    // what becomes of its answers.
+
+    /// Checks the next title while the app is open and idle: a few
+    /// minutes after the start, with no dialog open, and never beside a
+    /// lookup the owner is waiting for.
+    fn check_links(&mut self) -> Task<Message> {
+        #[cfg(debug_assertions)]
+        if self.tour.is_some() {
+            return Task::none();
+        }
+        let now = self.now;
+        if self.mock
+            || self.loading
+            || matches!(self.screen, Screen::Splash | Screen::Setup)
+            || now.saturating_duration_since(self.started) < link_check::DELAY
+            || now.saturating_duration_since(self.active) < link_check::IDLE
+            || self.dialog.is_some()
+            || self.plan_dialog.is_some()
+            || self.artwork.busy()
+            || self.discover.running
+            || self.album_matches.is_looking()
+        {
+            return Task::none();
+        }
+        self.next_link()
+    }
+
+    /// The next title of the background check, whatever else goes on.
+    fn next_link(&mut self) -> Task<Message> {
+        let service = self.lookups.clone();
+        let work = self.links.next(
+            self.repo.library(),
+            &self.matches.matches,
+            &service,
+            self.today,
+        );
+        match work {
+            None => Task::none(),
+            Some(link_check::Work::Album(album)) => {
+                let matches = &self.matches.matches;
+                let known = self
+                    .album_matches
+                    .is_fresh(&album, matches, Timestamp::now());
+                let id = album.id.clone();
+                if known {
+                    self.links.finish(&id, "", Vec::new(), self.today);
+                    self.suggest_found(&id);
+                    return Task::none();
+                }
+                let key = self.album_matches.key_of(&album, matches);
+                let look = move || {
+                    let outcome = album_match::look(&service, &album, &[]);
+                    album_match::Answer {
+                        id,
+                        key,
+                        outcome: outcome.map_err(|failure| failure.kind),
+                    }
+                };
+                self.run_link(look, |answer| Message::AlbumLooked(Box::new(answer)))
+            }
+            Some(link_check::Work::Link(mut ask)) => {
+                ask.tracks = self.artwork.known_tracks(&ask.entry);
+                let look = move || {
+                    let result = link_check::look(&service, &ask);
+                    LinksMessage::Checked {
+                        id: ask.entry.id.clone(),
+                        source: ask.entry.source.clone().unwrap_or_default(),
+                        result: result
+                            .map(Box::new)
+                            .map_err(|failure| failure.is_transient()),
+                    }
+                };
+                self.run_link(look, Message::Links)
+            }
+        }
+    }
+
+    /// Runs a check at once on the fake, else on the blocking pool. One
+    /// that does not come back (it panicked) is as one without an answer.
+    fn run_link<T: Send + 'static>(
+        &mut self,
+        look: impl FnOnce() -> T + Send + 'static,
+        message: impl Fn(T) -> Message + Send + 'static,
+    ) -> Task<Message> {
+        if self.lookups.is_instant() {
+            return self.handle(message(look()));
+        }
+        Task::perform(blocking(move || Ok(look())), move |answer| match answer {
+            Ok(answer) => message(answer),
+            Err(_) => Message::Links(LinksMessage::Checked {
+                id: String::new(),
+                source: String::new(),
+                result: Err(true),
+            }),
+        })
+    }
+
+    /// A check's answer. One about a link the entry no longer has says
+    /// nothing.
+    fn link_checked(
+        &mut self,
+        id: &str,
+        source: &str,
+        result: Result<Box<link_check::Outcome>, bool>,
+    ) {
+        use link_check::Outcome;
+        let today = self.today;
+        let entry = self.repo.library().entry(id);
+        let entry = entry.filter(|entry| entry.source.as_deref() == Some(source));
+        let outcome = match (result, entry) {
+            (Err(true), _) | (_, None) => return self.links.failed(),
+            (Err(false), _) => {
+                let misses = self.links.misses(id).to_vec();
+                return self.links.finish(id, source, misses, today);
+            }
+            (Ok(outcome), Some(_)) => *outcome,
+        };
+        let entry = entry.expect("checked above");
+        match outcome {
+            Outcome::Alive(snapshot) => {
+                let matches = &self.matches.matches;
+                let flagged = matches.broken_link(entry).is_some() || matches.is_kept(entry);
+                self.links.keep(id, &snapshot);
+                self.links.finish(id, source, Vec::new(), today);
+                if flagged {
+                    self.change_links(matches::Edit::Mend { id: id.to_owned() });
+                }
+            }
+            Outcome::Missing(misses) => self.links.finish(id, source, misses, today),
+            Outcome::Relink {
+                last,
+                to,
+                reason,
+                split,
+            } => {
+                let row = matches::Relinked {
+                    from: source.to_owned(),
+                    to: to.source.clone(),
+                    reason,
+                    date: today,
+                    split,
+                    seen: false,
+                };
+                self.links.finish(id, &to.source, Vec::new(), today);
+                self.links.keep(&before(id), &last);
+                self.relink(id, &to);
+                self.change_links(matches::Edit::Relink {
+                    id: id.to_owned(),
+                    row,
+                });
+            }
+            Outcome::Broken {
+                not_found,
+                last,
+                replacement,
+            } => {
+                self.links.finish(id, source, Vec::new(), today);
+                let known = self.matches.matches.broken_link(entry).cloned();
+                let row = match known {
+                    // Flagged before: only a replacement is news.
+                    Some(_) if replacement.is_none() => return,
+                    Some(known) => matches::Broken {
+                        replacement: replacement.map(|to| *to),
+                        seen: false,
+                        ..known
+                    },
+                    None => matches::Broken {
+                        source: source.to_owned(),
+                        not_found,
+                        last_seen: *last,
+                        replacement: replacement.map(|to| *to),
+                        seen: false,
+                    },
+                };
+                self.change_links(matches::Edit::Break {
+                    id: id.to_owned(),
+                    row: Box::new(row),
+                });
+            }
+        }
+    }
+
+    /// Puts the record `to` in the place of the entry's link, the ratings
+    /// of an album moved to its tracks as Connect moves them; a list made
+    /// by hand and the owner's own cover stay.
+    fn relink(&mut self, id: &str, to: &link_check::Snapshot) {
+        let Some(entry) = self.repo.library().entry(id) else {
+            return;
+        };
+        let Some(from) = entry.source.clone() else {
+            return;
+        };
+        let rated = entry.tracks.is_some() && !crate::music::has_own_list(entry);
+        let tracks = rated.then(|| album_match::move_ratings(entry, &to.candidate()).tracks);
+        self.links.keep(id, to);
+        self.apply(Operation::Relink {
+            id: id.to_owned(),
+            from,
+            to: Some(to.source.clone()),
+            tracks,
+        });
+        self.artwork.forget(id);
+    }
+
+    /// "Use replacement" on a broken link.
+    pub(crate) fn use_replacement(&mut self, id: &str) {
+        let entry = self.repo.library().entry(id);
+        let row = entry.and_then(|entry| self.matches.matches.broken_link(entry));
+        if let Some(to) = row.and_then(|row| row.replacement.clone()) {
+            self.relink(id, &to);
+        }
+    }
+
+    /// "Unlink" on a broken link: the entry stays as it is, without one.
+    pub(crate) fn unlink(&mut self, id: &str) {
+        let entry = self.repo.library().entry(id);
+        let Some(from) = entry.and_then(|entry| entry.source.clone()) else {
+            return;
+        };
+        self.apply(Operation::Relink {
+            id: id.to_owned(),
+            from,
+            to: None,
+            tracks: None,
+        });
+        self.artwork.forget(id);
+    }
+
+    /// "Undo" on a link Libri replaced by itself: the old link is back,
+    /// under Broken links, with the new one as its possible replacement.
+    pub(crate) fn undo_relink(&mut self, id: &str) {
+        let Some(entry) = self.repo.library().entry(id).cloned() else {
+            return;
+        };
+        let Some(row) = self.matches.matches.relinked_link(&entry).cloned() else {
+            return;
+        };
+        let bare = |source: &str| {
+            let mut entry = entry.clone();
+            entry.source = Some(source.to_owned());
+            link_check::Snapshot::of_entry(&entry, &[])
+        };
+        let old = self.links.snapshot(&before(id), &row.from);
+        let old = old.unwrap_or_else(|| bare(&row.from));
+        let new = self.links.snapshot(id, &row.to);
+        let new = new.unwrap_or_else(|| bare(&row.to));
+        self.relink(id, &old);
+        self.change_links(matches::Edit::Break {
+            id: id.to_owned(),
+            row: Box::new(matches::Broken {
+                source: row.from,
+                not_found: vec![row.date],
+                last_seen: old,
+                replacement: Some(new),
+                seen: true,
+            }),
+        });
+    }
+
+    /// The entries whose rows under Online links the owner has not seen.
+    pub fn unseen_links(&self) -> Vec<(String, crate::model::Date)> {
+        self.matches.matches.unseen(self.repo.library())
+    }
+
+    /// The owner looked at Online links, or closed Home's toast.
+    pub(crate) fn links_seen(&mut self) {
+        self.links_nudge = false;
+        let ids: Vec<String> = self.unseen_links().into_iter().map(|(id, _)| id).collect();
+        if !ids.is_empty() {
+            self.change_links(matches::Edit::Seen { ids });
+        }
+    }
+
+    /// Brings up Home's toast when enough is new (`link_check::nudges`),
+    /// at most once a month; one that is up goes when nothing is.
+    fn mention_links(&mut self) {
+        let unseen = self.unseen_links();
+        if self.links_nudge {
+            self.links_nudge = !unseen.is_empty();
+        } else if !matches!(self.screen, Screen::Splash | Screen::Setup)
+            && link_check::nudges(&unseen, self.links.nudged, self.today)
+        {
+            self.links_nudge = true;
+            self.links.mentioned(self.today);
+        }
     }
 
     // GitHub sync (phase 3): the engine decides, the app runs each call
@@ -2710,6 +3206,22 @@ impl App {
             message => message,
         };
         self.now = now;
+        if matches!(
+            message,
+            Message::Key(_)
+                | Message::KeyPressed(..)
+                | Message::Modifiers(_)
+                | Message::Show(_)
+                | Message::History(_)
+                | Message::Library(_)
+                | Message::Entry(_)
+                | Message::Plans(_)
+                | Message::Settings(_)
+                | Message::Following(_)
+                | Message::Resized(_)
+        ) {
+            self.active = now;
+        }
         self.library.released.settle(now);
         self.library.motion.settle(now);
         self.plans.motion.settle(now);
@@ -3388,6 +3900,9 @@ impl App {
                     self.settings_page.recording = None;
                     self.settings_page.key_warning = None;
                 }
+                // The gear leads to Settings itself, not to the page last
+                // open in it.
+                self.settings_page.data = None;
                 self.screen = screen;
             }
             Message::History(direction) => return self.travel(direction),
@@ -3903,6 +4418,20 @@ impl App {
                 return self.matches_fetched(*reply, epoch);
             }
             Message::AlbumLooked(answer) => self.album_looked(*answer),
+            Message::Links(LinksMessage::Tick) => {
+                self.refresh_today();
+                self.mention_links();
+                return self.check_links();
+            }
+            Message::Links(LinksMessage::Checked { id, source, result }) => {
+                self.link_checked(&id, &source, result);
+            }
+            Message::Links(LinksMessage::Review) => {
+                self.screen = Screen::Settings;
+                let open = screens::settings::Message::OpenLibraryData;
+                return screens::settings::update(self, open);
+            }
+            Message::Links(LinksMessage::Dismiss) => self.links_seen(),
             Message::Following(message) => return following::update(self, message),
             Message::Library(message) => {
                 if message.shows_library() {
@@ -4162,6 +4691,8 @@ impl App {
             subscriptions.push(
                 time::every(DISCOVER_INTERVAL).map(|_| Message::Discover(discover::Message::Check)),
             );
+            subscriptions
+                .push(time::every(link_check::EVERY).map(|_| Message::Links(LinksMessage::Tick)));
         }
         // While the check runs, Settings' row counts what it has asked.
         if self.discover.running && self.screen == Screen::Settings {
@@ -4476,6 +5007,12 @@ impl App {
             }
         }
     }
+}
+
+/// What a link showed before Libri replaced it is kept beside what it shows
+/// now (`link_check::Store`), for Undo.
+fn before(id: &str) -> String {
+    format!("{id}~before")
 }
 
 /// Runs a blocking call (GitHub, KDE Wallet, a lookup) on tokio's
@@ -5756,8 +6293,13 @@ mod tests {
         let declined = Edit::Decline {
             id: id.clone(),
             source,
+            date: Some(app.today),
         };
-        let queued = [declined, Edit::Stop { id: id.clone() }];
+        let stopped = Edit::Stop {
+            id: id.clone(),
+            date: Some(app.today),
+        };
+        let queued = [declined, stopped];
         assert_eq!(queued_matches(&app), queued);
         // An entry with no rows leaves the file alone; this one's go in the
         // same save as its deletion.
@@ -5782,6 +6324,7 @@ mod tests {
             matches::Edit::Decline {
                 id: id.clone(),
                 source: "fake:album:other".into(),
+                date: None,
             },
             None,
         );

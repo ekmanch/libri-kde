@@ -471,8 +471,8 @@ impl Artwork {
     }
 
     /// Whether a lookup, a download or a blur is queued or on its way
-    /// (the screenshot tour waits for none).
-    #[cfg(debug_assertions)]
+    /// (the screenshot tour and the check of the online links wait for
+    /// none).
     pub fn busy(&self) -> bool {
         !self.resolving.is_empty()
             || !self.queue.is_empty()
@@ -715,6 +715,19 @@ impl Artwork {
 
     pub fn tracks_for(&self, entry: &Entry) -> Option<&TracksState> {
         self.tracks.get(&entry.id)
+    }
+
+    /// The tracks of the album's online match as this computer has them:
+    /// in memory, else in the cache. Nothing is asked for them.
+    pub fn known_tracks(&self, entry: &Entry) -> Vec<TrackInfo> {
+        match self.tracks.get(&entry.id).map(|state| &state.loaded) {
+            Some(Loaded::Ready(tracks)) => tracks.clone(),
+            _ => {
+                let source = entry.source.as_deref();
+                let stored = source.and_then(|source| self.stores.read_tracks(source));
+                stored.unwrap_or_default()
+            }
+        }
     }
 
     /// The album's track list as the details show it.

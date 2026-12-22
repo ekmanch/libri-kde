@@ -795,14 +795,28 @@ fn sync_row<'a>(app: &App, tokens: &Tokens) -> Element<'a, Message> {
     }
     let on_settings = app.screen == Screen::Settings;
     let gear = if on_settings { tokens.text } else { tokens.sub };
+    let button = button(container(ui::icon(Icon::Settings, 18.0, gear)).center(Fill))
+        .width(26)
+        .height(26)
+        .padding(0)
+        .on_press(Message::Show(Screen::Settings))
+        .style(ui::sidebar_gear_style(tokens, on_settings, 8.0))
+        .focusable(8.0, tokens);
+    // Something under Online links the owner has not seen. The dot is there
+    // or not in the same stack, so the button keeps its focus.
+    let unseen: Element<'a, Message> = if app.unseen_links().is_empty() {
+        iced::widget::space().into()
+    } else {
+        container(ui::dot(tokens.accent, 7.0, 3.5))
+            .width(Fill)
+            .align_right(Fill)
+            .padding(Padding::ZERO.top(1).right(1))
+            .into()
+    };
     line = line.push(
-        button(container(ui::icon(Icon::Settings, 18.0, gear)).center(Fill))
+        container(iced::widget::stack![button, unseen])
             .width(26)
-            .height(26)
-            .padding(0)
-            .on_press(Message::Show(Screen::Settings))
-            .style(ui::sidebar_gear_style(tokens, on_settings, 8.0))
-            .focusable(8.0, tokens),
+            .height(26),
     );
     let mut content = column![line];
     if !sub.is_empty() {

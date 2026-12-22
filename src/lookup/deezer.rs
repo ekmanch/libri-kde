@@ -662,6 +662,24 @@ impl Source for Deezer {
             .and_then(|album| Deezer::cover(&album, Size::Big)))
     }
 
+    /// The album with its tracks, or the song; Deezer's own "no data"
+    /// for an id it does not have.
+    fn raw_record(&self, source: &str) -> Reply<Value> {
+        let (kind, id) = Deezer::parse(source)?;
+        let Some(mut json) = self.data(&format!("/{kind}/{id}"), &[])? else {
+            return Ok(serde_json::json!({"error": {"code": 800}}));
+        };
+        let album = if kind == "album" {
+            &json
+        } else {
+            &json["album"]
+        };
+        if let Some(cover) = Deezer::cover(album, Size::Big) {
+            json[super::RAW_COVER] = cover.into();
+        }
+        Ok(json)
+    }
+
     fn album_tracks(&self, album_source: &str) -> Reply<Vec<TrackInfo>> {
         let (kind, id) = Deezer::parse(album_source)?;
         if kind != "album" {

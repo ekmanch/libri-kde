@@ -21,7 +21,7 @@ use crate::screens::library::{
     self, DetailsPop, MusicTab, OpenSeries, Page, Popup, SeasonMenu, Slice, View,
 };
 use crate::screens::setup::{self, Busy, Choice, Which};
-use crate::screens::{Screen, entry, following, plans, settings, your_covers};
+use crate::screens::{Screen, entry, following, library_data, plans, settings, your_covers};
 use crate::settings::{Missing, SyncState};
 use crate::tags::PickerMessage;
 
@@ -104,6 +104,11 @@ impl<'a> Ctx<'a> {
 
     pub fn settings(&mut self, message: settings::Message) {
         self.send(AppMessage::Settings(message));
+    }
+
+    pub fn links(&mut self, look: &str) {
+        let task = self.app.show_links(look);
+        self.tasks.push(task);
     }
 
     pub fn following(&mut self, message: following::Message) {
@@ -2877,22 +2882,84 @@ fn settings_page(steps: &mut Steps) {
             .add(
                 "settings",
                 format!("artist-photos-{name}"),
-                format!("Settings, the Artist photos row {about}"),
+                format!("Library data, the Artist photos row {about}"),
                 open,
             )
             .then(move |c| {
                 c.app.photos.look = Some(look);
-                c.settings(settings::Message::Jump(library_source));
-            });
+                c.settings(settings::Message::OpenLibraryData);
+            })
+            // Once the page has said where its sections are.
+            .then(|c| c.settings(settings::Message::Data(library_data::Message::Jump(1))));
     }
     steps
         .add(
             "settings",
             "covers-unused",
-            "Settings, Your covers: the files no title uses",
+            "Library data, Your covers: the files no title uses",
             open,
         )
-        .then(|c| c.settings(settings::Message::Covers(your_covers::Message::Review)));
+        .then(|c| {
+            c.settings(settings::Message::OpenLibraryData);
+            c.settings(settings::Message::Covers(your_covers::Message::Review));
+        });
+    // The online links as the design has them, put in the copy of the
+    // library the run is on.
+    for (look, name, about) in [
+        (
+            "settings",
+            "library-data-row",
+            "Settings, the Library data row",
+        ),
+        ("page", "library-data", "Library data"),
+        (
+            "review",
+            "link-suggestions",
+            "Library data, Review suggestions",
+        ),
+        ("broken", "link-broken", "Library data, a broken link"),
+        (
+            "details",
+            "link-broken-details",
+            "A broken album link, its tracks compared",
+        ),
+        (
+            "show",
+            "link-broken-show",
+            "A broken show link, its seasons compared",
+        ),
+        (
+            "relinked",
+            "links-relinked",
+            "Library data, Relinked automatically",
+        ),
+        (
+            "stopped",
+            "links-not-suggesting",
+            "Library data, Not suggesting",
+        ),
+        (
+            "nudge",
+            "links-nudge",
+            "Home, the toast about changed online links",
+        ),
+    ] {
+        let start = if look == "nudge" {
+            Screen::Library
+        } else {
+            Screen::Settings
+        };
+        steps
+            .add("settings", name, about, move |c| c.show(start))
+            .then(move |c| {
+                c.links(look);
+                if look == "settings" {
+                    c.settings(settings::Message::Jump(library_source));
+                }
+            })
+            // The design's titles have no covers to wait for.
+            .moving();
+    }
     steps
         .add(
             "settings",

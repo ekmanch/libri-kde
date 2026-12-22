@@ -1,4 +1,4 @@
-//! Settings › Library source › Your covers: the owner's own covers in
+//! Settings › Library data › Your covers: the owner's own covers in
 //! the library repo (`covers`), looked after in one place.
 //!
 //! Check for online covers asks the lookup about every title that shows
@@ -216,7 +216,7 @@ pub fn dismiss(state: &mut State) -> bool {
     state.found.take().is_some() || state.unused.take().is_some()
 }
 
-/// The rows under Library source, one group.
+/// The rows of the Library data page's Your covers, one group.
 pub fn group<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, AppMessage> {
     let page = &app.settings_page.covers;
     let library = app.repo.library();
@@ -719,6 +719,8 @@ mod tests {
     fn the_group_and_its_dialogs_draw() {
         let mut app = app();
         show_own(&mut app, DRACULA, DRACULA_OWN, false);
+        let page = crate::screens::settings::Message::OpenLibraryData;
+        let _ = app.update(AppMessage::Settings(page));
         let shows = |app: &App, words: &[&str]| {
             let mut ui = iced_test::Simulator::with_size(
                 crate::app::settings(),

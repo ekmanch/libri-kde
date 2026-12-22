@@ -19,6 +19,7 @@ pub mod history;
 pub mod just_released;
 pub mod keep;
 pub mod keymap;
+pub mod link_check;
 pub mod lookup;
 pub mod matches;
 pub mod model;

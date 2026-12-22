@@ -353,7 +353,7 @@ pub struct Sharp {
     pub left: usize,
 }
 
-/// Settings › Library source › Your covers › Artist photos, as it reads.
+/// Settings › Library data › Your covers › Artist photos, as it reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row {
     /// Apple is being asked: how many artists are settled, of how many,

@@ -25,7 +25,7 @@ use super::{
 use crate::model::{EntryKind, MediaType, Released};
 
 /// The storefronts asked, in order: the owner's, then the largest.
-const STORES: [&str; 2] = ["SE", "US"];
+pub(super) const STORES: [&str; 2] = ["SE", "US"];
 /// How many rows one store is asked for.
 const SEARCH_LIMIT: &str = "50";
 /// How many artists a search asks for, to pick the namesakes from.
@@ -378,6 +378,14 @@ impl Source for AppleMusic {
         Ok(self
             .record(source)?
             .and_then(|m| m.cache_cover_url().map(str::to_owned)))
+    }
+
+    /// The record, an album's songs after it; no results when no store
+    /// has it.
+    fn raw_record(&self, source: &str) -> Reply<Value> {
+        let (kind, id) = parsed(source)?;
+        let results = self.lookup(id, (kind == "album").then_some("song"))?;
+        Ok(serde_json::json!({"resultCount": results.len(), "results": results}))
     }
 
     fn album_tracks(&self, album_source: &str) -> Reply<Vec<TrackInfo>> {

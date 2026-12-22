@@ -73,18 +73,34 @@ pub enum Operation {
         status: EntryStatus,
     },
     /// Links an album to the online match the owner confirmed (Connect in
-    /// the Review dialog), the only change that gives an entry a match on
-    /// its own. The whole answer is one change: `source` is the match's
+    /// the Review dialog). An album without a link gets one in no other
+    /// way; `Relink` replaces a dead one. The whole answer is one change: `source` is the match's
     /// id; with `keep_cover` the album's own cover stays (one of the
     /// owner's files for good, `cover_keep_mine`), without it the
     /// match's cover is used; `tracks` is the list to store in place of
     /// the album's (its ratings on the match's tracks), `None` leaving it
     /// as it is. An album linked meanwhile on another device stays as it
     /// is.
+    /// With `replaces` the album's dead link is that one, and the match
+    /// takes its place.
     ConnectAlbum {
         id: String,
         source: String,
+        replaces: Option<String>,
         keep_cover: bool,
+        tracks: Option<Vec<Track>>,
+    },
+    /// Puts `to` in the place of the entry's link `from`, which stopped
+    /// working, or back again (Undo), or takes the link off the entry
+    /// (`None`, Unlink). Everything the owner entered stays. A cover that
+    /// was the old link's follows the new one, and goes with Unlink, as
+    /// the TMDB show an anime's match brought does. `tracks` is as in
+    /// `ConnectAlbum`. An entry whose link is another one meanwhile stays
+    /// as it is.
+    Relink {
+        id: String,
+        from: String,
+        to: Option<String>,
         tracks: Option<Vec<Track>>,
     },
     SetRating {
@@ -254,6 +270,7 @@ impl Operation {
             Operation::UpdateEntry(entry) => Some(&entry.id),
             Operation::SetStatus { id, .. }
             | Operation::ConnectAlbum { id, .. }
+            | Operation::Relink { id, .. }
             | Operation::SetRating { id, .. }
             | Operation::SetTags { id, .. }
             | Operation::SetNote { id, .. }
@@ -291,6 +308,12 @@ impl Operation {
             }
             Operation::ConnectAlbum { id, .. } => {
                 format!("Connect {} to its online match", title(id))
+            }
+            Operation::Relink { id, to: None, .. } => {
+                format!("Unlink {} from its online match", title(id))
+            }
+            Operation::Relink { id, .. } => {
+                format!("Give {} a new online link", title(id))
             }
             Operation::SetRating {
                 id,
@@ -472,16 +495,14 @@ impl Operation {
             Operation::ConnectAlbum {
                 id,
                 source,
+                replaces,
                 keep_cover,
                 tracks,
             } => {
-                let rating = tracks.iter().flatten().filter_map(|t| t.rating);
-                if let Some(rating) = rating.clone().find(|r| !(1..=10).contains(r)) {
-                    return Err(RepoError::InvalidRating(rating));
-                }
+                rated_in_range(tracks.as_deref())?;
                 let album = entry_mut(library, &id)?;
                 // Linked on another device meanwhile: that answer stays.
-                if album.source.is_some() {
+                if album.source.is_some() && album.source != replaces {
                     return Ok(());
                 }
                 album.source = Some(source);
@@ -493,6 +514,31 @@ impl Operation {
                 }
                 if let Some(tracks) = tracks {
                     album.tracks = (!tracks.is_empty()).then_some(tracks);
+                }
+            }
+            Operation::Relink {
+                id,
+                from,
+                to,
+                tracks,
+            } => {
+                rated_in_range(tracks.as_deref())?;
+                let entry = entry_mut(library, &id)?;
+                if entry.source.as_ref() != Some(&from) {
+                    return Ok(());
+                }
+                let of_link = |cover: &String| {
+                    *cover == from || (to.is_none() && Some(cover) == entry.tmdb.as_ref())
+                };
+                if entry.cover_from.as_ref().is_some_and(of_link) {
+                    entry.cover_from = None;
+                }
+                if to.is_none() {
+                    entry.tmdb = None;
+                }
+                entry.source = to;
+                if let Some(tracks) = tracks {
+                    entry.tracks = (!tracks.is_empty()).then_some(tracks);
                 }
             }
             Operation::SetRating { id, rating } => {
@@ -801,6 +847,14 @@ impl Operation {
 
 /// Mid-sentence status words: "want", "in progress", "done", "DNF", or
 /// "not set" for none.
+fn rated_in_range(tracks: Option<&[Track]>) -> Result<(), RepoError> {
+    let mut ratings = tracks.into_iter().flatten().filter_map(|t| t.rating);
+    match ratings.find(|rating| !(1..=10).contains(rating)) {
+        Some(rating) => Err(RepoError::InvalidRating(rating)),
+        None => Ok(()),
+    }
+}
+
 fn status_word(status: Option<EntryStatus>) -> &'static str {
     match status {
         None => "not set",

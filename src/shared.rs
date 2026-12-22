@@ -771,21 +771,21 @@ impl Json {
         }
     }
 
-    fn fields(&self) -> &[(String, Json)] {
+    pub(crate) fn fields(&self) -> &[(String, Json)] {
         match self {
             Json::Object(fields) => fields,
             _ => &[],
         }
     }
 
-    fn items(&self) -> &[Json] {
+    pub(crate) fn items(&self) -> &[Json] {
         match self {
             Json::List(items) => items,
             _ => &[],
         }
     }
 
-    fn as_bool(&self) -> Option<bool> {
+    pub(crate) fn as_bool(&self) -> Option<bool> {
         match self {
             Json::Bool(value) => Some(*value),
             _ => None,

@@ -964,6 +964,14 @@ fn canceled(chain: &[AniNode]) -> bool {
         .is_some_and(|n| n.status.as_deref() == Some("CANCELLED"))
 }
 
+/// What `link_check` reads of an anime, and the anime a MyAnimeList id
+/// stands for.
+const LINK_QUERY: &str = "query ($id: Int) { Media(id: $id, type: ANIME) { id idMal \
+    title { english romaji } format startDate { year month day } duration \
+    studios(isMain: true) { nodes { name } } coverImage { extraLarge } } }";
+const MAL_QUERY: &str = "query ($mal: Int) { Page(perPage: 5) { \
+    media(idMal: $mal, type: ANIME) { id idMal } } }";
+
 impl Source for AniList {
     fn id(&self) -> &'static str {
         "anilist"
@@ -1018,6 +1026,27 @@ impl Source for AniList {
             .ok()
             .flatten();
         Ok(full)
+    }
+
+    /// The record alone; null under "Media" for an id AniList does not
+    /// have.
+    fn raw_record(&self, source: &str) -> Reply<Value> {
+        let id = AniList::parse(source)?;
+        let mut data = self.query(LINK_QUERY, json!({"id": id}))?;
+        let cover = data["Media"]["coverImage"]["extraLarge"].clone();
+        if cover.is_string() {
+            data["Media"][super::RAW_COVER] = cover;
+        }
+        Ok(data)
+    }
+
+    /// The anime with a MyAnimeList id.
+    fn raw_by(&self, external: &str, _media: MediaType) -> Reply<Value> {
+        let mal = external.strip_prefix("mal:");
+        let Some(mal) = mal.and_then(|id| id.parse::<i64>().ok()) else {
+            return Ok(Value::Null);
+        };
+        self.query(MAL_QUERY, json!({"mal": mal}))
     }
 
     /// A series' seasons, one per season group of its AniList chain

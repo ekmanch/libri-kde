@@ -3099,6 +3099,9 @@ fn form_update(app: &mut App, message: Message) -> Task<AppMessage> {
             app.apply(operation);
         }
         app.change_cover_files(moves, None);
+        if let Some(id) = &selected {
+            app.split_looked_at(id);
+        }
         if picked && let Some(id) = &selected {
             app.artwork.forget(id);
         }

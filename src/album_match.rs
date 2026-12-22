@@ -1,5 +1,6 @@
 //! An album's possible online match: Libri suggests one and the owner
-//! decides (2026-12-22). Nothing here links an album. An album without a
+//! decides (2026-12-22). Nothing here links an album; a link the owner
+//! confirmed that died later is `link_check`'s business. An album without a
 //! `source` (and not on the `no_suggestions` list of `matches.json`) is
 //! looked up quietly in the standard music catalog, the answer is kept on
 //! this computer (`album_matches.json` in the cache), and the details show
@@ -171,7 +172,7 @@ fn words(title: &str) -> Vec<String> {
     }
 }
 
-fn same(a: &str, b: &str) -> bool {
+pub(crate) fn same(a: &str, b: &str) -> bool {
     let (a, b) = (words(a).concat(), words(b).concat());
     !a.is_empty() && a == b
 }
@@ -182,7 +183,7 @@ pub fn is_various(artist: &str) -> bool {
     matches!(name.as_str(), "various artists" | "various" | "va")
 }
 
-fn same_artist(a: &str, b: &str) -> bool {
+pub(crate) fn same_artist(a: &str, b: &str) -> bool {
     (is_various(a) && is_various(b)) || same(a, b)
 }
 
@@ -457,7 +458,7 @@ pub fn same_text(a: &str, b: &str) -> bool {
 }
 
 /// 251 for "4:11", 3671 for "1:01:11".
-fn seconds_of(length: &str) -> Option<u32> {
+pub fn seconds_of(length: &str) -> Option<u32> {
     let mut seconds = 0u32;
     for part in length.trim().split(':') {
         seconds = seconds.checked_mul(60)?;
@@ -735,6 +736,14 @@ impl Store {
             }
         }
         None
+    }
+
+    /// Whether the album was looked for as it is lately enough.
+    pub fn is_fresh(&self, album: &Entry, matches: &Matches, now: Timestamp) -> bool {
+        let key = self.key_of(album, matches);
+        self.records
+            .get(&album.id)
+            .is_some_and(|r| r.key == key && now.0 - r.looked.0 < LOOK_AGAIN)
     }
 
     /// Whether a look is on its way.
@@ -1203,6 +1212,7 @@ mod tests {
         matches.apply(&crate::matches::Edit::Decline {
             id: id.clone(),
             source: found.source.clone(),
+            date: None,
         });
         store.hold(&id);
         assert_eq!(store.suggestion(&own, &matches), None);
@@ -1217,7 +1227,10 @@ mod tests {
         assert!(!store.is_looking());
 
         // Stopped, or linked: never.
-        matches.apply(&crate::matches::Edit::Stop { id: id.clone() });
+        matches.apply(&crate::matches::Edit::Stop {
+            id: id.clone(),
+            date: None,
+        });
         assert_eq!(next(&mut store, &library, &matches), None);
         library.entries[0].source = Some("deezer:album:4".into());
         assert_eq!(next(&mut store, &library, &Matches::default()), None);

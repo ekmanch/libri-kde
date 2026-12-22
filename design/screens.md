@@ -21,19 +21,19 @@ captured; an unticked one says why not.
 | setup | 11 | 11 | 11 |
 | home | 13 | 13 | 13 |
 | library | 36 | 36 | 36 |
-| details | 27 | 27 | 27 |
+| details | 29 | 27 | 27 |
 | covers | 16 | 16 | 16 |
-| add | 29 | 29 | 29 |
-| edit | 22 | 22 | 22 |
+| add | 34 | 29 | 29 |
+| edit | 26 | 22 | 22 |
 | dialogs | 23 | 23 | 23 |
 | menus | 16 | 16 | 16 |
 | coming-soon | 12 | 12 | 12 |
-| plans | 26 | 26 | 26 |
+| plans | 30 | 26 | 26 |
 | tags | 6 | 6 | 6 |
-| settings | 22 | 22 | 22 |
+| settings | 34 | 34 | 34 |
 | sync | 10 | 10 | 10 |
 | empty | 9 | 9 | 9 |
-| **All** | **280** | **280** | **280** |
+| **All** | **307** | **292** | **292** |
 
 ## splash
 
@@ -205,6 +205,10 @@ captured; an unticked one says why not.
 - [x] `design/screenshots/details/tracks-failed-light.png` · details · An album whose track list could not be loaded, with Retry
 - [x] `design/screenshots/details/tracks-unmatched-dark.png` · details · An album with no online match: its tracks are added by hand
 - [x] `design/screenshots/details/tracks-unmatched-light.png` · details · An album with no online match: its tracks are added by hand
+- [ ] `design/screenshots/details/match-card-dark.png` · details · An album with a possible online match: the card in its details **Not captured:** not run yet.
+- [ ] `design/screenshots/details/match-card-light.png` · details · An album with a possible online match: the card in its details **Not captured:** not run yet.
+- [ ] `design/screenshots/details/match-review-dark.png` · details · The Review dialog: an album beside its possible online match **Not captured:** not run yet.
+- [ ] `design/screenshots/details/match-review-light.png` · details · The Review dialog: an album beside its possible online match **Not captured:** not run yet.
 - [x] `design/screenshots/details/season-menu-dark.png` · details · A season's status menu in a show's details
 - [x] `design/screenshots/details/season-menu-light.png` · details · A season's status menu in a show's details
 - [x] `design/screenshots/details/page-all-seasons-dark.png` · details · The All seasons page of a show
@@ -299,6 +303,16 @@ captured; an unticked one says why not.
 - [x] `design/screenshots/add/add-music-artist-light.png` · add · Add: Music's lookup inside a matching artist
 - [x] `design/screenshots/add/add-music-extended-dark.png` · add · Add: Music's lookup after the extended search
 - [x] `design/screenshots/add/add-music-extended-light.png` · add · Add: Music's lookup after the extended search
+- [ ] `design/screenshots/add/add-song-versions-dark.png` · add · Add: the releases of a song ("2 versions") **Not captured:** not run yet.
+- [ ] `design/screenshots/add/add-song-versions-light.png` · add · Add: the releases of a song ("2 versions") **Not captured:** not run yet.
+- [ ] `design/screenshots/add/add-music-all-songs-filter-dark.png` · add · Add: an artist's songs in their sections, filtered **Not captured:** not run yet.
+- [ ] `design/screenshots/add/add-music-all-songs-filter-light.png` · add · Add: an artist's songs in their sections, filtered **Not captured:** not run yet.
+- [ ] `design/screenshots/add/add-song-results-checking-dark.png` · add · Add: a song search while the releases are checked (held) **Not captured:** not run yet.
+- [ ] `design/screenshots/add/add-song-results-checking-light.png` · add · Add: a song search while the releases are checked (held) **Not captured:** not run yet.
+- [ ] `design/screenshots/add/add-song-versions-checking-dark.png` · add · Add: the releases of a song while more may come (held) **Not captured:** not run yet.
+- [ ] `design/screenshots/add/add-song-versions-checking-light.png` · add · Add: the releases of a song while more may come (held) **Not captured:** not run yet.
+- [ ] `design/screenshots/add/add-music-all-songs-loading-dark.png` · add · Add: an artist's songs still loading, filtered (held) **Not captured:** not run yet.
+- [ ] `design/screenshots/add/add-music-all-songs-loading-light.png` · add · Add: an artist's songs still loading, filtered (held) **Not captured:** not run yet.
 - [x] `design/screenshots/add/add-by-hand-dark.png` · add · Add: the form filled in by hand, no lookup
 - [x] `design/screenshots/add/add-by-hand-light.png` · add · Add: the form filled in by hand, no lookup
 - [x] `design/screenshots/add/add-no-matches-dark.png` · add · Add: a lookup with no matches
@@ -360,6 +374,14 @@ captured; an unticked one says why not.
 - [x] `design/screenshots/edit/edit-tag-menu-light.png` · edit · Edit: the right-click menu on a tag in the picker
 - [x] `design/screenshots/edit/edit-tag-categories-dark.png` · edit · Edit: a tag's Categories dialog
 - [x] `design/screenshots/edit/edit-tag-categories-light.png` · edit · Edit: a tag's Categories dialog
+- [ ] `design/screenshots/edit/edit-tag-add-to-dark.png` · edit · Edit: the tag picker searching a tag by its name, with Add to another category **Not captured:** not run yet.
+- [ ] `design/screenshots/edit/edit-tag-add-to-light.png` · edit · Edit: the tag picker searching a tag by its name, with Add to another category **Not captured:** not run yet.
+- [ ] `design/screenshots/edit/edit-tag-categories-shared-dark.png` · edit · Edit: the Categories dialog from Add to another category, a second one picked **Not captured:** not run yet.
+- [ ] `design/screenshots/edit/edit-tag-categories-shared-light.png` · edit · Edit: the Categories dialog from Add to another category, a second one picked **Not captured:** not run yet.
+- [ ] `design/screenshots/edit/edit-music-new-tag-composers-dark.png` · edit · Edit: a new tag on an album with the Composers group turned on **Not captured:** not run yet.
+- [ ] `design/screenshots/edit/edit-music-new-tag-composers-light.png` · edit · Edit: a new tag on an album with the Composers group turned on **Not captured:** not run yet.
+- [ ] `design/screenshots/edit/edit-music-tag-picker-composers-dark.png` · edit · Edit: an album's tag picker with composers in the Composers group **Not captured:** not run yet.
+- [ ] `design/screenshots/edit/edit-music-tag-picker-composers-light.png` · edit · Edit: an album's tag picker with composers in the Composers group **Not captured:** not run yet.
 - [x] `design/screenshots/edit/edit-season-menu-dark.png` · edit · Edit: a season's status menu in the form
 - [x] `design/screenshots/edit/edit-season-menu-light.png` · edit · Edit: a season's status menu in the form
 - [x] `design/screenshots/edit/edit-split-show-dark.png` · edit · Edit: the Split into dialog for a show
@@ -528,6 +550,8 @@ captured; an unticked one says why not.
 - [x] `design/screenshots/plans/new-plan-light.png` · plans · New plan: the dialog
 - [x] `design/screenshots/plans/new-plan-filled-dark.png` · plans · New plan with a name, a year and the switches set
 - [x] `design/screenshots/plans/new-plan-filled-light.png` · plans · New plan with a name, a year and the switches set
+- [ ] `design/screenshots/plans/new-plan-dates-dark.png` · plans · New plan: the Dates field's calendar, a period picked **Not captured:** not run yet.
+- [ ] `design/screenshots/plans/new-plan-dates-light.png` · plans · New plan: the Dates field's calendar, a period picked **Not captured:** not run yet.
 - [x] `design/screenshots/plans/new-plan-tags-dark.png` · plans · New plan: its tag picker
 - [x] `design/screenshots/plans/new-plan-tags-light.png` · plans · New plan: its tag picker
 - [x] `design/screenshots/plans/edit-plan-dark.png` · plans · Edit plan: the dialog
@@ -536,6 +560,12 @@ captured; an unticked one says why not.
 - [x] `design/screenshots/plans/delete-plan-light.png` · plans · Delete plan: the confirmation
 - [x] `design/screenshots/plans/remove-from-plan-dark.png` · plans · Remove from plan, or delete the title everywhere
 - [x] `design/screenshots/plans/remove-from-plan-light.png` · plans · Remove from plan, or delete the title everywhere
+- [ ] `design/screenshots/plans/plan-row-menu-dark.png` · plans · The right-click menu on a plan's row **Not captured:** not run yet.
+- [ ] `design/screenshots/plans/plan-row-menu-light.png` · plans · The right-click menu on a plan's row **Not captured:** not run yet.
+- [ ] `design/screenshots/plans/plan-row-menu-move-dark.png` · plans · A plan row's menu with Move to plan open **Not captured:** not run yet.
+- [ ] `design/screenshots/plans/plan-row-menu-move-light.png` · plans · A plan row's menu with Move to plan open **Not captured:** not run yet.
+- [ ] `design/screenshots/plans/plan-removed-toast-dark.png` · plans · A title removed from a plan: the Undo toast **Not captured:** not run yet.
+- [ ] `design/screenshots/plans/plan-removed-toast-light.png` · plans · A title removed from a plan: the Undo toast **Not captured:** not run yet.
 
 ## tags
 
@@ -564,12 +594,18 @@ captured; an unticked one says why not.
 - [x] `design/screenshots/settings/4-movies-light.png` · settings · Settings, the Movies section
 - [x] `design/screenshots/settings/5-games-dark.png` · settings · Settings, the Games section
 - [x] `design/screenshots/settings/5-games-light.png` · settings · Settings, the Games section
-- [x] `design/screenshots/settings/6-discover-dark.png` · settings · Settings, the Discover section
-- [x] `design/screenshots/settings/6-discover-light.png` · settings · Settings, the Discover section
-- [x] `design/screenshots/settings/7-keyboard-and-mouse-dark.png` · settings · Settings, the Keyboard and mouse section
-- [x] `design/screenshots/settings/7-keyboard-and-mouse-light.png` · settings · Settings, the Keyboard and mouse section
-- [x] `design/screenshots/settings/8-about-dark.png` · settings · Settings, the About section
-- [x] `design/screenshots/settings/8-about-light.png` · settings · Settings, the About section
+- [x] `design/screenshots/settings/6-music-dark.png` · settings · Settings, the Music section
+- [x] `design/screenshots/settings/6-music-light.png` · settings · Settings, the Music section
+- [x] `design/screenshots/settings/7-discover-dark.png` · settings · Settings, the Discover section
+- [x] `design/screenshots/settings/7-discover-light.png` · settings · Settings, the Discover section
+- [x] `design/screenshots/settings/8-keyboard-and-mouse-dark.png` · settings · Settings, the Keyboard and mouse section
+- [x] `design/screenshots/settings/8-keyboard-and-mouse-light.png` · settings · Settings, the Keyboard and mouse section
+- [x] `design/screenshots/settings/9-about-dark.png` · settings · Settings, the About section
+- [x] `design/screenshots/settings/9-about-light.png` · settings · Settings, the About section
+- [x] `design/screenshots/settings/music-composers-on-dark.png` · settings · Settings, Music with the Composers tag group turned on
+- [x] `design/screenshots/settings/music-composers-on-light.png` · settings · Settings, Music with the Composers tag group turned on
+- [x] `design/screenshots/settings/music-composers-held-dark.png` · settings · Settings, Music with composers in the library: the switch on and held
+- [x] `design/screenshots/settings/music-composers-held-light.png` · settings · Settings, Music with composers in the library: the switch on and held
 - [x] `design/screenshots/settings/theme-light-following-plasma-dark.png` · settings · Settings, Appearance on the System theme
 - [x] `design/screenshots/settings/theme-light-following-plasma-light.png` · settings · Settings, Appearance on the System theme
 - [x] `design/screenshots/settings/source-local-dark.png` · settings · Settings, Library source with the library kept on this computer
@@ -582,18 +618,36 @@ captured; an unticked one says why not.
 - [x] `design/screenshots/settings/source-not-found-light.png` · settings · Settings, Library source with the file not found
 - [x] `design/screenshots/settings/source-token-expired-dark.png` · settings · Settings, Library source with the token expired
 - [x] `design/screenshots/settings/source-token-expired-light.png` · settings · Settings, Library source with the token expired
-- [x] `design/screenshots/settings/artist-photos-fetching-dark.png` · settings · Settings, the Artist photos row while the photos are fetched
-- [x] `design/screenshots/settings/artist-photos-fetching-light.png` · settings · Settings, the Artist photos row while the photos are fetched
-- [x] `design/screenshots/settings/artist-photos-paused-dark.png` · settings · Settings, the Artist photos row paused
-- [x] `design/screenshots/settings/artist-photos-paused-light.png` · settings · Settings, the Artist photos row paused
-- [x] `design/screenshots/settings/artist-photos-stopped-dark.png` · settings · Settings, the Artist photos row after Apple stopped answering
-- [x] `design/screenshots/settings/artist-photos-stopped-light.png` · settings · Settings, the Artist photos row after Apple stopped answering
-- [x] `design/screenshots/settings/artist-photos-sharper-dark.png` · settings · Settings, the Artist photos row with sharper photos on offer
-- [x] `design/screenshots/settings/artist-photos-sharper-light.png` · settings · Settings, the Artist photos row with sharper photos on offer
-- [x] `design/screenshots/settings/artist-photos-sharpening-dark.png` · settings · Settings, the Artist photos row while sharper photos are fetched
-- [x] `design/screenshots/settings/artist-photos-sharpening-light.png` · settings · Settings, the Artist photos row while sharper photos are fetched
-- [x] `design/screenshots/settings/covers-unused-dark.png` · settings · Settings, Your covers: the files no title uses
-- [x] `design/screenshots/settings/covers-unused-light.png` · settings · Settings, Your covers: the files no title uses
+- [x] `design/screenshots/settings/artist-photos-fetching-dark.png` · settings · Library data, the Artist photos row while the photos are fetched
+- [x] `design/screenshots/settings/artist-photos-fetching-light.png` · settings · Library data, the Artist photos row while the photos are fetched
+- [x] `design/screenshots/settings/artist-photos-paused-dark.png` · settings · Library data, the Artist photos row paused
+- [x] `design/screenshots/settings/artist-photos-paused-light.png` · settings · Library data, the Artist photos row paused
+- [x] `design/screenshots/settings/artist-photos-stopped-dark.png` · settings · Library data, the Artist photos row after Apple stopped answering
+- [x] `design/screenshots/settings/artist-photos-stopped-light.png` · settings · Library data, the Artist photos row after Apple stopped answering
+- [x] `design/screenshots/settings/artist-photos-sharper-dark.png` · settings · Library data, the Artist photos row with sharper photos on offer
+- [x] `design/screenshots/settings/artist-photos-sharper-light.png` · settings · Library data, the Artist photos row with sharper photos on offer
+- [x] `design/screenshots/settings/artist-photos-sharpening-dark.png` · settings · Library data, the Artist photos row while sharper photos are fetched
+- [x] `design/screenshots/settings/artist-photos-sharpening-light.png` · settings · Library data, the Artist photos row while sharper photos are fetched
+- [x] `design/screenshots/settings/covers-unused-dark.png` · settings · Library data, Your covers: the files no title uses
+- [x] `design/screenshots/settings/covers-unused-light.png` · settings · Library data, Your covers: the files no title uses
+- [x] `design/screenshots/settings/library-data-row-dark.png` · settings · Settings, the Library data row
+- [x] `design/screenshots/settings/library-data-row-light.png` · settings · Settings, the Library data row
+- [x] `design/screenshots/settings/library-data-dark.png` · settings · Library data
+- [x] `design/screenshots/settings/library-data-light.png` · settings · Library data
+- [x] `design/screenshots/settings/link-suggestions-dark.png` · settings · Library data, Review suggestions
+- [x] `design/screenshots/settings/link-suggestions-light.png` · settings · Library data, Review suggestions
+- [x] `design/screenshots/settings/link-broken-dark.png` · settings · Library data, a broken link
+- [x] `design/screenshots/settings/link-broken-light.png` · settings · Library data, a broken link
+- [x] `design/screenshots/settings/link-broken-details-dark.png` · settings · A broken album link, its tracks compared
+- [x] `design/screenshots/settings/link-broken-details-light.png` · settings · A broken album link, its tracks compared
+- [x] `design/screenshots/settings/link-broken-show-dark.png` · settings · A broken show link, its seasons compared
+- [x] `design/screenshots/settings/link-broken-show-light.png` · settings · A broken show link, its seasons compared
+- [x] `design/screenshots/settings/links-relinked-dark.png` · settings · Library data, Relinked automatically
+- [x] `design/screenshots/settings/links-relinked-light.png` · settings · Library data, Relinked automatically
+- [x] `design/screenshots/settings/links-not-suggesting-dark.png` · settings · Library data, Not suggesting
+- [x] `design/screenshots/settings/links-not-suggesting-light.png` · settings · Library data, Not suggesting
+- [x] `design/screenshots/settings/links-nudge-dark.png` · settings · Home, the toast about changed online links
+- [x] `design/screenshots/settings/links-nudge-light.png` · settings · Home, the toast about changed online links
 - [x] `design/screenshots/settings/discover-off-dark.png` · settings · Settings, Discover switched off (in memory)
 - [x] `design/screenshots/settings/discover-off-light.png` · settings · Settings, Discover switched off (in memory)
 - [x] `design/screenshots/settings/discover-checking-dark.png` · settings · Settings, Discover while a check runs

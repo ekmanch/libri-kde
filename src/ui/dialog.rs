@@ -33,6 +33,20 @@ pub fn modal<'a, Message: Clone + 'a>(
     stack![Barrier::new(base).active(active), layer].into()
 }
 
+/// A column or a list on a dialog: the field color with 10 px corners and
+/// no outline. In Light that is white on white, as in the design: the
+/// columns' own spacing keeps them apart.
+pub fn inset<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    padding: impl Into<iced::Padding>,
+    tokens: &Tokens,
+) -> container::Container<'a, Message> {
+    let field = tokens.field;
+    container(content)
+        .padding(padding)
+        .style(move |_| container::background(field).border(iced::Border::default().rounded(10)))
+}
+
 /// The dialog panel: a title with a close button, the body, and a footer
 /// of buttons. `width` is the panel's width in px.
 pub fn dialog<'a, Message: Clone + 'a>(

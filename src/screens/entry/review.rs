@@ -18,11 +18,13 @@ use crate::app::{App, Message as AppMessage};
 use crate::artwork::Wants;
 use crate::clock::Timestamp;
 use crate::covers;
+use crate::link_check;
 use crate::lookup::{self, FailureKind};
 use crate::matches::Edit;
 use crate::model::{Entry, Track};
 use crate::music;
 use crate::repo::Operation;
+use crate::screens::library_data;
 use crate::theme::{self, Tokens, font, size};
 use crate::ui::{self, ButtonKind, Icon};
 
@@ -70,6 +72,19 @@ pub enum Message {
     /// "Stop suggesting for this album".
     Stop(String),
     Connect,
+    /// Library data's Suggestions: the dialog on every suggestion, one
+    /// after the other.
+    Queue,
+    /// The pager's buttons there, and Skip.
+    Step(isize),
+    Skip,
+    /// The match of a suggestion another computer found: none any more, or
+    /// it could not be read.
+    Fetched {
+        id: String,
+        source: String,
+        result: Result<Option<Box<Candidate>>, lookup::Failure>,
+    },
 }
 
 /// Where the candidate's own tracks are.
@@ -91,6 +106,9 @@ pub struct Review {
     pub keep_tracks: bool,
     /// Every track shows, not the first six.
     pub expanded: bool,
+    /// Opened from Library data: a pager through the suggestions, and an
+    /// answer goes on to the next.
+    pub queue: bool,
 }
 
 impl Review {
@@ -105,6 +123,7 @@ impl Review {
                 .is_some_and(|from| covers::repo_path(from).is_some()),
             keep_tracks: true,
             expanded: false,
+            queue: false,
         }
     }
 
@@ -124,6 +143,7 @@ impl Review {
         Some(Operation::ConnectAlbum {
             id: self.id.clone(),
             source: candidate.source.clone(),
+            replaces: album.source.clone(),
             keep_cover: has_own_cover(album) && self.keep_cover,
             tracks,
         })
@@ -155,6 +175,14 @@ fn msg(message: Message) -> AppMessage {
 }
 
 pub fn update(app: &mut App, message: Message) -> Task<AppMessage> {
+    // Where the dialog is among the suggestions, before an answer takes its
+    // own off the list.
+    let at = match &app.dialog {
+        Some(Dialog::Review(review)) if review.queue => {
+            queue(app).iter().position(|(id, _)| *id == review.id)
+        }
+        _ => None,
+    };
     match message {
         Message::Open(id) => {
             let library = app.repo.library();
@@ -214,22 +242,40 @@ pub fn update(app: &mut App, message: Message) -> Task<AppMessage> {
                 Edit::Decline {
                     id: id.clone(),
                     source,
+                    date: Some(app.today),
                 },
                 summary,
             );
             // No other match takes its place at once: the next look is
             // when the details are opened again.
             app.album_matches.hold(&id);
-            close(app);
+            return answered(app, at);
         }
         Message::Stop(id) => {
             let summary = summary(app, &id, |title| {
                 format!("Stop suggesting online matches for {title}")
             });
-            app.change_matches(Edit::Stop { id }, summary);
+            let date = Some(app.today);
+            app.change_matches(Edit::Stop { id, date }, summary);
+            return answered(app, at);
+        }
+        Message::Connect => return connect(app, at),
+        Message::Queue => return show(app, 0),
+        Message::Step(by) => {
+            let count = queue(app).len();
+            return show(app, library_data::paged(at.unwrap_or(0), by, count));
+        }
+        // Past the last one there is nothing left to skip to.
+        Message::Skip => {
+            let next = at.map_or(0, |at| at + 1);
+            if next < queue(app).len() {
+                return show(app, next);
+            }
             close(app);
         }
-        Message::Connect => connect(app),
+        Message::Fetched { id, source, result } => {
+            return fetched(app, &id, &source, result);
+        }
     }
     Task::none()
 }
@@ -238,6 +284,104 @@ pub fn update(app: &mut App, message: Message) -> Task<AppMessage> {
 fn summary(app: &App, id: &str, words: impl Fn(&str) -> String) -> Option<String> {
     let entry = app.repo.library().entry(id)?;
     Some(words(&entry.title))
+}
+
+/// The suggestions in the pager's order: the album and the match's id.
+fn queue(app: &App) -> Vec<(String, String)> {
+    let rows = app.matches.matches.suggestions(app.repo.library());
+    rows.into_iter()
+        .map(|(album, row)| (album.id.clone(), row.source.clone()))
+        .collect()
+}
+
+/// The dialog on the suggestion at `index`; closed when there is none. A
+/// match found on another computer is asked for first.
+fn show(app: &mut App, index: usize) -> Task<AppMessage> {
+    let queue = queue(app);
+    let next = queue.get(index);
+    let next = next.and_then(|(id, source)| Some((app.repo.library().entry(id)?, source)));
+    let Some((album, source)) = next else {
+        close(app);
+        return Task::none();
+    };
+    let found = app.album_matches.found(album, &app.matches.matches);
+    let found = found.map(|found| found.candidate.clone());
+    let found = found.filter(|candidate| candidate.source == *source);
+    let mut review = Review::new(album, found);
+    review.queue = true;
+    let (id, source) = (album.id.clone(), source.clone());
+    let known = review.candidate.is_some();
+    app.dialog = Some(Dialog::Review(Box::new(review)));
+    if known {
+        return Task::none();
+    }
+    let service = app.lookups.clone();
+    let asked = source.clone();
+    let ask = move || {
+        let candidate = link_check::candidate(&service, &asked)?;
+        Ok(candidate.map(Box::new))
+    };
+    if app.lookups.is_instant() {
+        let result = ask();
+        return fetched(app, &id, &source, result);
+    }
+    Task::perform(crate::app::blocking(move || Ok(ask())), move |result| {
+        msg(Message::Fetched {
+            id: id.clone(),
+            source: source.clone(),
+            result: result.unwrap_or_else(|e| Err(lookup::Failure::other(e))),
+        })
+    })
+}
+
+/// The match of a suggestion found elsewhere came. One that is gone is no
+/// suggestion any more; one that could not be read shows by its id, to try
+/// again.
+fn fetched(
+    app: &mut App,
+    id: &str,
+    source: &str,
+    result: Result<Option<Box<Candidate>>, lookup::Failure>,
+) -> Task<AppMessage> {
+    let at = queue(app).iter().position(|(album, _)| album == id);
+    if matches!(result, Ok(None)) {
+        app.change_links(Edit::Unsuggest { id: id.to_owned() });
+    }
+    let title = app
+        .repo
+        .library()
+        .entry(id)
+        .map(|album| album.title.clone());
+    let Some(Dialog::Review(review)) = &mut app.dialog else {
+        return Task::none();
+    };
+    if review.id != id || review.candidate.is_some() {
+        return Task::none();
+    }
+    match result {
+        Ok(Some(candidate)) => review.candidate = Some(*candidate),
+        Ok(None) => return show(app, at.unwrap_or(0)),
+        Err(_) => {
+            let bare = link_check::Snapshot::new(source, title.unwrap_or_default());
+            review.candidate = Some(bare.candidate());
+            review.tracks = Tracks::Failed;
+        }
+    }
+    Task::none()
+}
+
+/// After an answer: the suggestion that took the place `at` of the one
+/// answered, else the first; closed when none is left, and in a dialog that
+/// was not opened from Library data.
+fn answered(app: &mut App, at: Option<usize>) -> Task<AppMessage> {
+    let count = queue(app).len();
+    match at {
+        Some(at) if count > 0 => show(app, if at < count { at } else { 0 }),
+        _ => {
+            close(app);
+            Task::none()
+        }
+    }
 }
 
 /// Closes the dialog, when it is this one.
@@ -314,7 +458,7 @@ fn looked(app: &mut App, answer: album_match::Answer) -> Task<AppMessage> {
 }
 
 /// The online lookup for albums, on its own, asked for the album.
-fn search(app: &mut App, id: &str, back: Option<Box<Review>>) -> Task<AppMessage> {
+pub fn search(app: &mut App, id: &str, back: Option<Box<Review>>) -> Task<AppMessage> {
     let Some(album) = app.repo.library().entry(id) else {
         return Task::none();
     };
@@ -352,6 +496,7 @@ pub fn picked(app: &mut App, index: usize) -> Task<AppMessage> {
     if let Some(back) = &search.back {
         review.keep_cover = back.keep_cover;
         review.keep_tracks = back.keep_tracks;
+        review.queue = back.queue;
     }
     app.dialog = Some(Dialog::Review(Box::new(review)));
     fill(app)
@@ -395,21 +540,22 @@ pub fn back(app: &mut App) {
 
 /// Connect: the one change that links the album, with what the boxes keep.
 /// Nothing happens while what it needs is still on its way.
-fn connect(app: &mut App) {
+fn connect(app: &mut App, at: Option<usize>) -> Task<AppMessage> {
     let Some(Dialog::Review(review)) = &app.dialog else {
-        return;
+        return Task::none();
     };
     let Some(album) = app.repo.library().entry(&review.id) else {
-        return;
+        return Task::none();
     };
     let Some(operation) = review.connect(album) else {
-        return;
+        return Task::none();
     };
     let id = review.id.clone();
     app.dialog = None;
     app.library.track_rating_open = None;
     app.apply(operation);
     app.artwork.forget(&id);
+    answered(app, at)
 }
 
 /// What the dialog draws: both covers, and their sizes in px.
@@ -567,15 +713,26 @@ pub fn view<'a>(app: &'a App, review: &'a Review) -> Element<'a, AppMessage> {
     };
     let own = album.tracks.as_deref().unwrap_or_default();
     let close = || AppMessage::Entry(EntryMessage::Close);
+    let mut first = Row::new().spacing(14).align_y(Center);
+    first = first.push(
+        text("Is this the same album?")
+            .size(size::TITLE)
+            .font(font::BOLD),
+    );
+    if review.queue {
+        let queue = queue(app);
+        let at = queue.iter().position(|(id, _)| *id == review.id);
+        first = first.push(library_data::pager(
+            format!("Suggestion {} of {}", at.unwrap_or(0) + 1, queue.len()),
+            queue.len(),
+            |by| msg(Message::Step(by)),
+            &tokens,
+        ));
+    }
     let header = column![
-        row![
-            text("Is this the same album?")
-                .size(size::TITLE)
-                .font(font::BOLD),
-            space::horizontal(),
-            ui::icon_button(Icon::Close, 12.0, &tokens, close()),
-        ]
-        .align_y(Center),
+        first
+            .push(space::horizontal())
+            .push(ui::icon_button(Icon::Close, 12.0, &tokens, close())),
         text("Libri found this album online. Compare it with yours before you connect them.")
             .size(12.5)
             .color(tokens.sub),
@@ -800,10 +957,17 @@ pub fn view<'a>(app: &'a App, review: &'a Review) -> Element<'a, AppMessage> {
         ));
     }
     let ready = review.connect(album).is_some();
-    let footer = row![
-        left,
-        space::horizontal(),
-        ui::dialog_button(
+    let mut footer = row![left, space::horizontal()].spacing(8);
+    if review.queue {
+        footer = footer.push(ui::dialog_button(
+            "Skip",
+            ButtonKind::Neutral,
+            &tokens,
+            Some(msg(Message::Skip)),
+        ));
+    }
+    let footer = footer
+        .push(ui::dialog_button(
             "Not this one",
             ButtonKind::Neutral,
             &tokens,
@@ -811,15 +975,13 @@ pub fn view<'a>(app: &'a App, review: &'a Review) -> Element<'a, AppMessage> {
                 id: album.id.clone(),
                 source: candidate.source.clone(),
             })),
-        ),
-        ui::dialog_button(
+        ))
+        .push(ui::dialog_button(
             "Connect",
             ButtonKind::Primary,
             &tokens,
             ready.then_some(msg(Message::Connect)),
-        ),
-    ]
-    .spacing(8);
+        ));
     surface(body.push(footer).into(), WIDTH, &tokens)
 }
 
@@ -878,30 +1040,16 @@ fn column_card<'a>(
     list: Element<'a, AppMessage>,
     tokens: &Tokens,
 ) -> Element<'a, AppMessage> {
-    let (field, line, light) = (tokens.field, tokens.line, tokens.light);
-    container(
-        column![
-            text(label.to_uppercase())
-                .size(11.5)
-                .font(font::BOLD)
-                .color(tokens.sub),
-            info,
-            list
-        ]
-        .spacing(10),
-    )
-    .width(Fill)
-    .padding(14)
-    .style(move |_| {
-        // White on white in Light, where the outline draws the column.
-        let border = Border::default().rounded(10);
-        container::background(field).border(if light {
-            border.width(1).color(line)
-        } else {
-            border
-        })
-    })
-    .into()
+    let body = column![
+        text(label.to_uppercase())
+            .size(11.5)
+            .font(font::BOLD)
+            .color(tokens.sub),
+        info,
+        list
+    ]
+    .spacing(10);
+    ui::inset(body, 14, tokens).width(Fill).into()
 }
 
 /// The cover, and beside it the title, the artist, the year and tracks, and
@@ -1066,7 +1214,9 @@ mod tests {
         let app = with_album(|_| {});
         let before = album(&app).clone();
         assert_eq!(before, fake::irish_pub_songs(), "nothing is written");
-        assert_eq!(app.matches.matches, crate::matches::Matches::default());
+        let known = &app.matches.matches;
+        assert_eq!(known.suggestion(ID).unwrap().source, MATCH, "for the phone");
+        assert!(known.declined(ID).is_empty() && !known.is_stopped(ID));
         // The lines beside the cover are cut to its width as they are laid
         // out, where the simulator does not look for them.
         let found = app.album_matches.suggestion(&before, &app.matches.matches);

@@ -4,7 +4,9 @@
 //! provider is a [`Source`]; the [`Service`] asks the right ones for a
 //! type and merges their answers. The sources block (`ureq`), so the app
 //! runs them on tokio's blocking pool from a Task, as it does GitHub.
-//! No provider is named anywhere in the UI but Settings › About.
+//! The UI names a provider in Settings › About, and in Settings › Library
+//! data for a link that stopped working or was replaced
+//! (`link_check::snapshot::source_name`); nowhere else.
 
 mod anilist;
 pub mod apple_artists;
@@ -29,6 +31,8 @@ pub mod wikidata;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+
+use serde_json::Value;
 
 pub use deezer::NO_PHOTO;
 pub use keys::Keys;
@@ -334,8 +338,8 @@ impl Match {
     }
 }
 
-/// Why a lookup gave no answer. The screen words each one; no provider
-/// name reaches the UI.
+/// Why a lookup gave no answer. The screen words each one, without the
+/// provider's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureKind {
     /// No network, or the provider never answered (a timeout too).
@@ -628,6 +632,9 @@ pub struct MusicPage {
     pub artists: Vec<ArtistHit>,
 }
 
+/// The key a raw record's cover is put under ([`Source::raw_record`]).
+pub const RAW_COVER: &str = "libri_cover";
+
 /// How many matches a music page asks for.
 pub const MUSIC_PAGE: usize = 25;
 /// How many matching artists a music search shows above its results.
@@ -880,6 +887,26 @@ pub trait Source: Send + Sync {
         _languages: &[String],
     ) -> Reply<Option<EditionRelease>> {
         Ok(None)
+    }
+
+    /// The provider's own record under `source`, as it answers, for
+    /// `link_check`, which reads from it whether the id still exists and
+    /// what it shows. An id the provider does not have is what the
+    /// provider says: a failure with the status 404, or an answer
+    /// without the record. The cover, sized for the cache, is under
+    /// [`RAW_COVER`].
+    fn raw_record(&self, _source: &str) -> Reply<Value> {
+        Err(Failure::new(
+            FailureKind::NotConfigured,
+            "this source shows no records",
+        ))
+    }
+
+    /// What the provider lists for the title another catalog knows as
+    /// `external` ("imdb:tt11280740", "mal:52991"), as it answers;
+    /// null from a source that does not go by those.
+    fn raw_by(&self, _external: &str, _media: MediaType) -> Reply<Value> {
+        Ok(Value::Null)
     }
 
     /// The game with this id as the lookup has it now, with its dates per

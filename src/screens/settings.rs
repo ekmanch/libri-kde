@@ -1,4 +1,5 @@
-//! Settings (docs/DESIGN.md 4.5): Appearance, Library source, Plans,
+//! Settings (docs/DESIGN.md 4.5): Appearance, Library source (with the row
+//! that opens the Library data page, `library_data`), Plans,
 //! Games, Discover (the daily check's switch, Last checked with Check
 //! now, and Following with the button that opens its window), Keyboard
 //! and mouse (a row that opens the shortcuts' window), and About, with an
@@ -38,13 +39,20 @@ pub const SECTIONS: [&str; 9] = [
     "About",
 ];
 
+/// Where each section of a page starts, from the top, and how far the page
+/// is scrolled, for the rail's current section.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct State {
-    /// Where each section starts, from the top, and how far the page is
-    /// scrolled, for the rail's current section.
+pub struct Place {
     pub tops: Vec<f32>,
     pub offset: f32,
     pub at_end: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct State {
+    pub place: Place,
+    /// The Library data page, while it is open in place of the settings.
+    pub data: Option<super::library_data::State>,
     /// Disconnect, in two steps: confirm, then keep or delete the library
     /// on this computer.
     pub disconnect: Option<DisconnectStep>,
@@ -66,7 +74,7 @@ pub enum DisconnectStep {
     KeepOrDelete,
 }
 
-impl State {
+impl Place {
     /// The section the rail marks: the last one scrolled past, or the
     /// last of all at the end of the page.
     pub fn current_section(&self) -> usize {
@@ -142,8 +150,11 @@ pub enum Message {
     /// The keys pressed while waiting: Esc alone cancels.
     Recorded(Combo),
     ResetKeys,
-    /// Library source › Your covers.
+    /// Library data › Your covers.
     Covers(super::your_covers::Message),
+    /// Library source › Library data: opens the page.
+    OpenLibraryData,
+    Data(super::library_data::Message),
 }
 
 fn msg(message: Message) -> AppMessage {
@@ -163,8 +174,10 @@ pub fn update(app: &mut App, message: Message) -> Task<AppMessage> {
     let page = &mut app.settings_page;
     match message {
         Message::Covers(_) => {}
+        Message::OpenLibraryData => super::library_data::open(app),
+        Message::Data(message) => return super::library_data::update(app, message),
         Message::Jump(index) => {
-            if let Some(&top) = page.tops.get(index) {
+            if let Some(&top) = page.place.tops.get(index) {
                 let offset = scrollable::AbsoluteOffset {
                     x: None,
                     y: Some(top),
@@ -173,10 +186,10 @@ pub fn update(app: &mut App, message: Message) -> Task<AppMessage> {
             }
         }
         Message::Scrolled { offset, at_end } => {
-            page.offset = offset;
-            page.at_end = at_end;
+            page.place.offset = offset;
+            page.place.at_end = at_end;
         }
-        Message::Measured(tops) => page.tops = tops,
+        Message::Measured(tops) => page.place.tops = tops,
         Message::Theme(choice) => app.settings.theme = choice,
         Message::Flat(flat) => app.settings.flat = flat,
         Message::SidebarTags(mode) => app.library.sidebar_tags = mode,
@@ -332,14 +345,22 @@ fn reconnect(app: &mut App, step: setup::Step) -> Task<AppMessage> {
 pub fn dismiss_top(app: &mut App) -> bool {
     let page = &mut app.settings_page;
     page.key_warning = None;
-    std::mem::take(&mut page.licenses_open)
-        || super::your_covers::dismiss(&mut page.covers)
+    let on_top =
+        std::mem::take(&mut page.licenses_open) || super::your_covers::dismiss(&mut page.covers);
+    if on_top || (app.screen == super::Screen::Settings && super::library_data::dismiss(app)) {
+        return true;
+    }
+    let page = &mut app.settings_page;
+    false
         || page.disconnect.take().is_some()
         || page.recording.take().is_some()
         || std::mem::take(&mut page.keys_open)
 }
 
 pub fn view(app: &App) -> Element<'_, AppMessage> {
+    if let Some(page) = &app.settings_page.data {
+        return super::library_data::view(app, page);
+    }
     let tokens = app.tokens();
     let header = container(
         row![
@@ -378,7 +399,13 @@ pub fn view(app: &App) -> Element<'_, AppMessage> {
         msg(Message::Scrolled { offset, at_end })
     })
     .height(Fill);
-    let body = row![scroll, rail(app, &tokens)];
+    let links = rail(
+        SECTIONS,
+        app.settings_page.place.current_section(),
+        |index| msg(Message::Jump(index)),
+        &tokens,
+    );
+    let body = row![scroll, links];
     let content = column![header, body];
 
     let page = &app.settings_page;
@@ -388,18 +415,19 @@ pub fn view(app: &App) -> Element<'_, AppMessage> {
             msg(Message::CloseDisconnect),
         ),
         None if page.licenses_open => (Some(licenses_dialog(&tokens)), msg(Message::CloseLicenses)),
-        None => match super::your_covers::dialog(app, &tokens) {
-            Some((dialog, close)) => (Some(dialog), close),
-            None if page.keys_open => (Some(keys_dialog(app, &tokens)), msg(Message::CloseKeys)),
-            None => (None, msg(Message::CloseDisconnect)),
-        },
+        None if page.keys_open => (Some(keys_dialog(app, &tokens)), msg(Message::CloseKeys)),
+        None => (None, msg(Message::CloseDisconnect)),
     };
     ui::modal(shell(app, content), dialog, close, &tokens)
 }
 
 /// "On this page": one link per section, the current one marked.
-fn rail<'a>(app: &App, tokens: &Tokens) -> Element<'a, AppMessage> {
-    let current = app.settings_page.current_section();
+pub(super) fn rail<'a, const N: usize>(
+    sections: [&'a str; N],
+    current: usize,
+    jump: impl Fn(usize) -> AppMessage,
+    tokens: &Tokens,
+) -> Element<'a, AppMessage> {
     let mut links = Column::new().spacing(2).push(
         container(
             text("ON THIS PAGE")
@@ -409,7 +437,7 @@ fn rail<'a>(app: &App, tokens: &Tokens) -> Element<'a, AppMessage> {
         )
         .padding(Padding::new(0.0).left(10).right(10).bottom(8)),
     );
-    for (index, name) in SECTIONS.into_iter().enumerate() {
+    for (index, name) in sections.into_iter().enumerate() {
         let on = index == current;
         let weight = if on { font::SEMIBOLD } else { font::REGULAR };
         // The links are in the text color, so they stand apart from the
@@ -421,7 +449,7 @@ fn rail<'a>(app: &App, tokens: &Tokens) -> Element<'a, AppMessage> {
                 .width(Fill)
                 .height(30)
                 .padding([0, 10])
-                .on_press(msg(Message::Jump(index)))
+                .on_press(jump(index))
                 .style(ui::row_style(tokens, on, 7.0))
                 .focusable(7.0, tokens),
         );
@@ -434,7 +462,7 @@ fn rail<'a>(app: &App, tokens: &Tokens) -> Element<'a, AppMessage> {
 
 /// A section: its title, then its settings `gap` apart, with the 44 px
 /// gap to the next section below.
-fn section<'a>(
+pub(super) fn section<'a>(
     title: &'a str,
     rows: Vec<Element<'a, AppMessage>>,
     gap: f32,
@@ -454,7 +482,7 @@ fn section<'a>(
 }
 
 /// A setting: its name and help in a 230 px column, the control beside.
-fn setting<'a>(
+pub(super) fn setting<'a>(
     name: &'a str,
     help: String,
     control: impl Into<Element<'a, AppMessage>>,
@@ -1130,9 +1158,9 @@ fn source<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, AppMessage> {
                 tokens,
             ),
             setting(
-                "Your covers",
-                "Covers you uploaded. They live in `covers/<type>/`, next to library.json.".into(),
-                super::your_covers::group(app, tokens),
+                "Library data",
+                "Covers, artist photos and online links. Shared with your phone through the library repo.".into(),
+                super::library_data::settings_row(app, tokens),
                 tokens,
             ),
         ],
@@ -1719,7 +1747,8 @@ enum Logo {
     Deezer,
 }
 
-/// The only place a provider is named in the UI. TMDB's terms want its
+/// Where the UI names the providers (Library data names one only as the
+/// source of a dead or replaced link). TMDB's terms want its
 /// logo and the exact sentence; Deezer's want its logo, in the light or
 /// dark variant.
 const DATA_SOURCES: [DataSource; 8] = [
@@ -2085,9 +2114,9 @@ mod tests {
 
     #[test]
     fn the_rail_marks_the_section_scrolled_to() {
-        let mut page = State {
+        let mut page = Place {
             tops: vec![0.0, 400.0, 900.0, 1100.0, 1300.0],
-            ..State::default()
+            ..Place::default()
         };
         assert_eq!(page.current_section(), 0);
         page.offset = 450.0;

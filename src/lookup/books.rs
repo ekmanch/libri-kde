@@ -251,6 +251,22 @@ impl OpenLibrary {
             .find(|h| h.source == source))
     }
 
+    fn raw(&self, source: &str) -> Reply<Value> {
+        let id = work_id(source)?;
+        let mut json = self.get(&format!("/works/{id}.json"), &[])?;
+        if str_at(&json["type"], "key") != Some("/type/work") {
+            return Ok(json);
+        }
+        let editions = self.get(&format!("/works/{id}/editions.json"), &[("limit", "20")])?;
+        json["editions"] = editions["entries"].clone();
+        if let Some(found) = self.by_key(source)? {
+            json["creator"] = found.creator.clone().into();
+            json["released"] = found.released.map(|r| r.to_string()).into();
+            json[super::RAW_COVER] = found.cache_cover_url().into();
+        }
+        Ok(json)
+    }
+
     /// The works titled `<name>, Vol. N` by `author` in the index, one per
     /// number, in number order.
     fn volumes(&self, name: &str, author: Option<&str>) -> Reply<Option<SeriesParts>> {
@@ -503,6 +519,21 @@ impl ITunes {
     }
 
     /// The book's own record, or `None` when Apple has no book with that id.
+    fn raw(&self, source: &str) -> Reply<Value> {
+        let id = source.strip_prefix("itunes:").unwrap_or(source);
+        for store in super::apple_music::STORES {
+            let query = [("id", id), ("entity", "ebook"), ("country", store)];
+            let results = self.objects("/lookup", &query)?;
+            if !results.is_empty() {
+                return Ok(serde_json::json!({
+                    "resultCount": results.len(),
+                    "results": results,
+                }));
+            }
+        }
+        Ok(serde_json::json!({"resultCount": 0, "results": []}))
+    }
+
     fn book(&self, source: &str) -> Reply<Option<Match>> {
         let id = source
             .strip_prefix("itunes:")
@@ -530,6 +561,10 @@ impl Google {
     }
 
     fn volume(&self, source: &str) -> Reply<Option<Match>> {
+        Ok(Google::hit(&self.raw(source)?))
+    }
+
+    fn raw(&self, source: &str) -> Reply<Value> {
         let id = source
             .strip_prefix("googlebooks:")
             .filter(|id| !id.is_empty())
@@ -540,10 +575,8 @@ impl Google {
         } else {
             http::url(&base, &[("key", &self.key)])
         };
-        let json = self
-            .http
-            .get_object(&url, &[("Accept", "application/json")])?;
-        Ok(Google::hit(&json))
+        self.http
+            .get_object(&url, &[("Accept", "application/json")])
     }
 
     /// One volume as a match: the thumbnail for a row, and the cache's
@@ -1287,6 +1320,19 @@ impl Source for Books {
     /// author, else the volumes of the manga the title (or `name`, the
     /// series the entry carries) names, read from Open Library by that
     /// name and the author.
+    /// Open Library's work with its editions and what the index says of
+    /// it, a redirect or a deletion as it stands; Apple's results from
+    /// the first store that has any; Google's volume.
+    fn raw_record(&self, source: &str) -> Reply<Value> {
+        if Books::is_apple(source) {
+            return self.apple.raw(source);
+        }
+        if Books::is_google(source) {
+            return self.google.raw(source);
+        }
+        self.open_library.raw(source)
+    }
+
     fn series_parts(&self, source: &str, name: Option<&str>) -> Reply<Option<SeriesParts>> {
         let Some(book) = self.book_by_id(source)? else {
             return Ok(None);

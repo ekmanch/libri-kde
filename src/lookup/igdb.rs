@@ -721,6 +721,18 @@ impl Source for Igdb {
             }))
     }
 
+    /// A list of the one game, empty for an id IGDB does not have.
+    fn raw_record(&self, source: &str) -> Reply<Value> {
+        let id = Igdb::parse(source)?;
+        let mut games = self.games(&format!("fields {FIELDS}; where id = {id}; limit 1;"))?;
+        for game in &mut games {
+            if let Some(image) = str_at(&game["cover"], "image_id").map(Igdb::cover_url_for) {
+                game[super::RAW_COVER] = image.into();
+            }
+        }
+        Ok(Value::Array(games))
+    }
+
     fn game(&self, source: &str) -> Reply<Option<Match>> {
         let id = Igdb::parse(source)?;
         let games = self.games(&format!("fields {FIELDS}; where id = {id}; limit 1;"))?;

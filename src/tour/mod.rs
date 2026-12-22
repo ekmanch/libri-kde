@@ -400,7 +400,7 @@ impl Tour {
         next.plasma_fixed = app.plasma_fixed;
         // The Settings page's widgets live on between states and only
         // report their sections' places when those change.
-        next.settings_page.tops = std::mem::take(&mut app.settings_page.tops);
+        next.settings_page.place.tops = std::mem::take(&mut app.settings_page.place.tops);
         *app = next;
     }
 

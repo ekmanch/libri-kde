@@ -404,6 +404,16 @@ fn album_match(app: &mut App, dialog: bool) -> String {
     id
 }
 
+/// The Library data page with the design's online links and its files, on
+/// what `look` names (`App::show_links`).
+fn library_data(app: &mut App, look: &str) {
+    // The design's dates.
+    app.today = Date::parse("2026-12-22").unwrap();
+    own_covers(app);
+    show_own(app, BABY, STEELBOOK, true);
+    let _ = app.show_links(look);
+}
+
 fn track(app: &mut App, message: entry::tracks::Message) {
     let _ = app.update(Message::Entry(entry::Message::Tracks(message)));
 }
@@ -2630,12 +2640,53 @@ fn capture_every_screen() {
                 )));
             }),
         ),
-        // Library source › Your covers: the group, the check's hits and
+        // Library source › Library data: the row with its count, the page
+        // and its dialogs, and Home's toast.
+        (
+            Screen::Settings,
+            ("settings-library-data", |app| library_data(app, "settings")),
+        ),
+        (
+            Screen::Settings,
+            ("library-data", |app| library_data(app, "page")),
+        ),
+        (
+            Screen::Settings,
+            ("library-data-review", |app| library_data(app, "review")),
+        ),
+        (
+            Screen::Settings,
+            ("library-data-broken", |app| library_data(app, "broken")),
+        ),
+        (
+            Screen::Settings,
+            ("library-data-broken-details", |app| {
+                library_data(app, "details")
+            }),
+        ),
+        (
+            Screen::Settings,
+            ("library-data-broken-show", |app| library_data(app, "show")),
+        ),
+        (
+            Screen::Settings,
+            ("library-data-relinked", |app| library_data(app, "relinked")),
+        ),
+        (
+            Screen::Settings,
+            ("library-data-stopped", |app| library_data(app, "stopped")),
+        ),
+        (
+            Screen::Library,
+            ("library-data-nudge", |app| library_data(app, "nudge")),
+        ),
+        // Library data › Your covers: the group, the check's hits and
         // the unused files.
         (
             Screen::Settings,
             ("settings-covers", |app| {
                 own_covers(app);
+                let _ = app.show_links("page");
                 show_own(app, BABY, STEELBOOK, true);
                 show_own(app, DRACULA, "books/dracula-1897.first-edition.jpg", false);
             }),
@@ -2646,6 +2697,7 @@ fn capture_every_screen() {
             Screen::Settings,
             ("settings-covers-photos", |app| {
                 own_covers(app);
+                let _ = app.show_links("page");
                 app.photos.look = Some(libri::covers::backfill::Look::Fetching);
             }),
         ),
@@ -2653,6 +2705,7 @@ fn capture_every_screen() {
             Screen::Settings,
             ("settings-covers-photos-stopped", |app| {
                 own_covers(app);
+                let _ = app.show_links("page");
                 app.photos.look = Some(libri::covers::backfill::Look::Stopped);
             }),
         ),
@@ -2662,6 +2715,7 @@ fn capture_every_screen() {
             Screen::Settings,
             ("settings-covers-photos-sharper", |app| {
                 own_covers(app);
+                let _ = app.show_links("page");
                 app.photos.look = Some(libri::covers::backfill::Look::Sharper);
             }),
         ),
@@ -2669,6 +2723,7 @@ fn capture_every_screen() {
             Screen::Settings,
             ("settings-covers-photos-sharpening", |app| {
                 own_covers(app);
+                let _ = app.show_links("page");
                 app.photos.look = Some(libri::covers::backfill::Look::Sharpening);
             }),
         ),
@@ -2676,6 +2731,7 @@ fn capture_every_screen() {
             Screen::Settings,
             ("settings-covers-found", |app| {
                 own_covers(app);
+                let _ = app.show_links("page");
                 show_own(app, BABY, STEELBOOK, false);
                 show_own(app, DRACULA, "books/dracula-1897.first-edition.jpg", false);
                 let _ = app.update(Message::Settings(
@@ -2689,6 +2745,7 @@ fn capture_every_screen() {
             Screen::Settings,
             ("settings-covers-unused", |app| {
                 own_covers(app);
+                let _ = app.show_links("page");
                 show_own(app, BABY, STEELBOOK, true);
                 let _ = app.update(Message::Settings(
                     libri::screens::settings::Message::Covers(
@@ -2837,7 +2894,7 @@ fn capture_every_screen() {
             app.today = Date::parse("2026-10-19").unwrap();
             change(&mut app);
             // Settings is taller than the window; capture all of it.
-            let size = if screen == Screen::Settings {
+            let size = if screen == Screen::Settings && !name.starts_with("library-data") {
                 iced::Size::new(app::WINDOW_SIZE.width, 3200.0)
             } else {
                 app::WINDOW_SIZE

@@ -26,6 +26,7 @@ pub fn encode(operation: &Operation) -> Value {
         Operation::ConnectAlbum {
             id,
             source,
+            replaces,
             keep_cover,
             tracks,
         } => (
@@ -33,9 +34,19 @@ pub fn encode(operation: &Operation) -> Value {
             json!({
                 "entryId": id,
                 "source": source,
+                "replaces": replaces,
                 "keepCover": keep_cover,
                 "tracks": tracks,
             }),
+        ),
+        Operation::Relink {
+            id,
+            from,
+            to,
+            tracks,
+        } => (
+            "relink",
+            json!({"entryId": id, "from": from, "to": to, "tracks": tracks}),
         ),
         Operation::SetRating { id, rating } => {
             ("setRating", json!({ "entryId": id, "rating": rating }))
@@ -197,7 +208,14 @@ pub fn decode(value: &Value) -> Result<Operation, String> {
         "connectAlbum" => Operation::ConnectAlbum {
             id: string("entryId")?,
             source: string("source")?,
+            replaces: value["replaces"].as_str().map(str::to_owned),
             keep_cover: value["keepCover"].as_bool().unwrap_or(true),
+            tracks: field::<Option<Vec<Track>>>(op, value, "tracks")?,
+        },
+        "relink" => Operation::Relink {
+            id: string("entryId")?,
+            from: string("from")?,
+            to: value["to"].as_str().map(str::to_owned),
             tracks: field::<Option<Vec<Track>>>(op, value, "tracks")?,
         },
         // Queued by a build that still linked albums by itself (before
@@ -206,6 +224,7 @@ pub fn decode(value: &Value) -> Result<Operation, String> {
         "setSource" => Operation::ConnectAlbum {
             id: string("entryId")?,
             source: string("source")?,
+            replaces: None,
             keep_cover: true,
             tracks: None,
         },
@@ -433,12 +452,26 @@ mod tests {
             Operation::ConnectAlbum {
                 id: id(),
                 source: "deezer:album:302127".into(),
+                replaces: None,
                 keep_cover: true,
+                tracks: None,
+            },
+            Operation::Relink {
+                id: id(),
+                from: "tmdb:tv:1".into(),
+                to: Some("tmdb:tv:2".into()),
+                tracks: None,
+            },
+            Operation::Relink {
+                id: id(),
+                from: "tmdb:tv:1".into(),
+                to: None,
                 tracks: None,
             },
             Operation::ConnectAlbum {
                 id: id(),
                 source: "deezer:album:302127".into(),
+                replaces: Some("deezer:album:1".into()),
                 keep_cover: false,
                 tracks: Some(vec![Track::rated(
                     "Enter Sandman",
