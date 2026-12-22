@@ -249,6 +249,11 @@ pub fn same_loose_title(a: &str, b: &str) -> bool {
     same_title(&loose_title(a), &loose_title(b))
 }
 
+/// A track's length as it is written: "4:31".
+pub fn minutes(seconds: u32) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
 /// The key a stored track rating is matched to a listed track by, when
 /// their ids differ.
 pub fn track_title_key(title: &str) -> String {

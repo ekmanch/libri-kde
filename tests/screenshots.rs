@@ -380,6 +380,30 @@ fn albums(app: &mut App, view: View) {
 
 const KIND_OF_BLUE: &str = "music/kind-of-blue-miles-davis";
 
+fn review(app: &mut App, message: entry::review::Message) {
+    let _ = app.update(Message::Entry(entry::Message::Review(message)));
+}
+
+/// Irish Pub Songs with a cover of the owner's and its possible online
+/// match, in its details or, with `dialog`, in the Review dialog. Its id.
+fn album_match(app: &mut App, dialog: bool) -> String {
+    const COVER: &str = "music/irish-pub-songs-various-artists.jpg";
+    own_covers(app);
+    let png = picture(700, 700, [40, 90, 60], [20, 30, 25]);
+    let side = libri::covers::picture::LONG_SIDE;
+    let prepared = libri::covers::picture::prepare(&png, side).unwrap();
+    app.add_cover_file(COVER, &prepared.bytes);
+    app.show_match(false);
+    let id = libri::lookup::fake::irish_pub_songs().id;
+    show_own(app, &id, COVER, false);
+    // The first frame asks for the pictures, the next for their sizes.
+    if dialog {
+        review(app, entry::review::Message::Open(id.clone()));
+        let _ = app.update(Message::Entry(entry::Message::ClosePop));
+    }
+    id
+}
+
 fn track(app: &mut App, message: entry::tracks::Message) {
     let _ = app.update(Message::Entry(entry::Message::Tracks(message)));
 }
@@ -1606,6 +1630,48 @@ fn capture_every_screen() {
                 select(app, KIND_OF_BLUE);
             }),
         ),
+        // An album's possible online match (design: Details › Album,
+        // possible match; Dialogs › Album match review; Menus › Album menu,
+        // find online match), with a cover of the owner's own.
+        (
+            Screen::Library,
+            ("match-card", |app| {
+                album_match(app, false);
+            }),
+        ),
+        (
+            Screen::Library,
+            ("match-review", |app| {
+                album_match(app, true);
+            }),
+        ),
+        (
+            Screen::Library,
+            ("match-review-lost", |app| {
+                let album = album_match(app, true);
+                let _ = app.update(Message::Entry(entry::Message::RateTrack {
+                    album,
+                    title: "The Parting Glass".into(),
+                    rating: Some(10),
+                }));
+                review(app, entry::review::Message::KeepTracks);
+                review(app, entry::review::Message::Expand);
+            }),
+        ),
+        (
+            Screen::Library,
+            ("match-lookup", |app| {
+                album_match(app, true);
+                review(app, entry::review::Message::Another);
+            }),
+        ),
+        (
+            Screen::Library,
+            ("match-menu", |app| {
+                let id = album_match(app, false);
+                menu(app, MenuTarget::Entry(id), (420.0, 300.0), None);
+            }),
+        ),
         (
             Screen::Library,
             ("tracks-dialog", |app| {
@@ -2778,7 +2844,11 @@ fn capture_every_screen() {
             };
             let mut ui = iced_test::Simulator::with_size(app::settings(), size, app.view());
             let iced_theme = app.tokens().iced_theme();
-            if screen == Screen::Settings || name.starts_with("cover-pick") {
+            if screen == Screen::Settings
+                || ["cover-pick", "match-"]
+                    .iter()
+                    .any(|shows| name.starts_with(shows))
+            {
                 // iced decodes images (the About logos, the owner's own
                 // covers) on a worker thread and asks for a redraw when
                 // they are ready, which the headless shell ignores: render

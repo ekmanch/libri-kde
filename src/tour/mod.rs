@@ -212,8 +212,8 @@ pub fn boot() -> (App, Task<AppMessage>) {
     (app, Decoration::take().map(AppMessage::Decoration))
 }
 
-/// Copies what the tour reads to `root`: the library, its settings and
-/// the owner's covers under `data`, the whole cache under `cache`.
+/// Copies what the tour reads to `root`: the library, its settings, the
+/// matches declined and the owner's covers under `data`, the whole cache under `cache`.
 fn snapshot(root: &Path) -> std::io::Result<()> {
     let _ = std::fs::remove_dir_all(root);
     let (data, cache) = (root.join("data"), root.join("cache"));
@@ -225,6 +225,10 @@ fn snapshot(root: &Path) -> std::io::Result<()> {
     let settings = real.join("settings.json");
     if settings.is_file() {
         std::fs::copy(settings, data.join("settings.json"))?;
+    }
+    let matches = real.join(crate::matches::FILE);
+    if matches.is_file() {
+        std::fs::copy(matches, data.join(crate::matches::FILE))?;
     }
     copy_folder(&real.join(covers::FOLDER), &data.join(covers::FOLDER))?;
     if let Some(real) = storage::cache_dir() {
@@ -282,6 +286,8 @@ impl Base {
         app.season_parts = season_parts::read(Some(&self.cache));
         app.shared = shared::Store::at(&self.data);
         app.shared_changed();
+        app.matches = crate::matches::Store::at(&self.data);
+        app.album_matches = crate::album_match::Store::at(Some(&self.cache));
         app.covers = Covers::at(Some(self.data.join(covers::FOLDER)), Some(&self.cache));
         app.refresh_follows();
         app

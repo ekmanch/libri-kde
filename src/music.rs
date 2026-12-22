@@ -226,11 +226,24 @@ pub fn may_list_tracks(entry: &Entry, query: &str) -> bool {
         && !crate::browse::search_words(query).is_empty()
 }
 
+/// An album (not a song) without an online match: it gets one only when
+/// the owner connects it (`album_match`), so nothing is fetched for it.
+pub fn is_unlinked_album(entry: &Entry) -> bool {
+    entry.media == MediaType::Music && !is_song(entry) && entry.source.is_none()
+}
+
+/// Whether the album keeps a track list made by hand (its tracks carry a
+/// number), with or without an online match: that list is the album's, and
+/// a fetched one never takes its place.
+pub fn has_own_list(entry: &Entry) -> bool {
+    entry.tracks.iter().flatten().any(|track| track.n.is_some())
+}
+
 /// The tracks of `album` whose title holds `words`, rated or not, as its
 /// details list them: the fetched list in its order with the stored
 /// ratings matched by title, then the rated tracks that list lacks.
 /// Without a fetched list (not loaded yet, or the album has no online
-/// match) the stored tracks.
+/// match) and for an album with a list of its own the stored tracks.
 fn tracks_of<'a>(
     album: &'a Entry,
     fetched: Option<&'a [TrackInfo]>,
@@ -243,7 +256,7 @@ fn tracks_of<'a>(
         title,
         rating,
     };
-    let Some(fetched) = fetched else {
+    let Some(fetched) = fetched.filter(|_| !has_own_list(album)) else {
         let stored = stored.iter().filter(|t| holds(&t.title));
         return stored.map(|t| row(&t.title, t.rating)).collect();
     };

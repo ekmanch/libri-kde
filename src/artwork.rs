@@ -8,7 +8,10 @@
 //!
 //! The phone's rules (its DESIGN.md 10c): an entry with a `source` asks
 //! that provider for its cover, one without is matched by title, year and
-//! creator (a song by its album); the result goes into `artwork.json`
+//! creator (a song by its album), except an album: it is linked to an
+//! online match only when the owner connects it (`album_match`), so one
+//! without a `source` shows its own cover (`cover_from`) or the
+//! placeholder and its own tracks. The result goes into `artwork.json`
 //! under the cache folder keyed to the title, year, creator, album, source
 //! and `cover_from`, so an edit to any of those means a new lookup. Only a
 //! real answer of no cover is a miss, tried again after fourteen days (a
@@ -70,9 +73,9 @@ const SERIES_REFRESH: i64 = 7 * 86_400;
 /// How long after a season's last episode its stored list is trusted for
 /// good.
 const EPISODES_SETTLE: i64 = 30;
-/// The source of a track list state for an album the fake has no match
-/// for.
-const FAKE_UNMATCHED: &str = "fake:unmatched";
+/// The source of a track list state for an album without a `source` the
+/// fake has no list for.
+const FAKE_UNLINKED: &str = "fake:unlinked";
 /// And for one it answers for.
 const FAKE_MATCHED: &str = "fake";
 /// The session's prune runs this long after the start.
@@ -197,9 +200,10 @@ pub enum TrackList<'a> {
     /// The lookup or the match gave no answer: "Couldn't load the track
     /// list." with Retry.
     Failed,
-    /// The album has no online match, so nothing is looked up: its
-    /// tracks are the owner's own, in `Entry::tracks`.
-    Unmatched,
+    /// The tracks are the owner's own, in `Entry::tracks`, and nothing
+    /// is looked up: the album has no online match, or its list was made
+    /// by hand and wins over the match's.
+    Own,
     /// The album is matched and its source has no track list.
     Missing,
     Ready(&'a [TrackInfo]),
@@ -322,8 +326,6 @@ pub struct Artwork {
     episodes: HashMap<(String, u32), EpisodesState>,
     tracks: HashMap<String, TracksState>,
     pub forced_tracks: Option<ForcedTracks>,
-    /// A match was found, or the library changed, since `take_matches`.
-    matches_changed: bool,
     platforms: Option<Reply<Vec<GamePlatform>>>,
     platforms_loading: bool,
     dirty: bool,
@@ -400,7 +402,6 @@ impl Artwork {
             episodes: HashMap::new(),
             tracks: HashMap::new(),
             forced_tracks: None,
-            matches_changed: true,
             platforms: None,
             platforms_loading: false,
             dirty: false,
@@ -504,6 +505,9 @@ impl Artwork {
         self.records
             .get(&entry.id)
             .filter(|r| r.key == Artwork::key_for(entry))
+            // Found by a build that matched albums by itself: neither its
+            // id nor its cover is the album's.
+            .filter(|r| r.source.is_none() || !crate::music::is_unlinked_album(entry))
     }
 
     /// The cover's image key when it is already known: the URL the
@@ -546,36 +550,6 @@ impl Artwork {
     /// again.
     pub fn library_changed(&mut self) {
         self.albums.clear();
-        self.matches_changed = true;
-    }
-
-    /// The albums with no `source` whose match on this computer found
-    /// one, with the id found, when a match or the library changed since
-    /// the last call: the app writes them into the library, so every
-    /// device reads the same match and a wrong one is corrected once, in
-    /// Edit. The fake's matches are never kept.
-    pub fn take_matches(&mut self, library: &Library) -> Vec<(String, String)> {
-        if !std::mem::take(&mut self.matches_changed) {
-            return Vec::new();
-        }
-        library
-            .entries
-            .iter()
-            .filter(|e| e.media == MediaType::Music && !crate::music::is_song(e))
-            .filter(|e| e.source.is_none())
-            .filter_map(|e| Some((e.id.clone(), self.record_of(e)?.source.clone()?)))
-            .filter(|(_, source)| !source.starts_with("fake:"))
-            .collect()
-    }
-
-    /// The entry's match is in its `source` now: its record follows, so
-    /// the cover it found is not looked for again.
-    pub fn match_kept(&mut self, entry: &Entry) {
-        if let Some(record) = self.records.get_mut(&entry.id) {
-            record.key = Artwork::key_for(entry);
-            record.source = None;
-            self.mark_dirty();
-        }
     }
 
     /// The owner's covers the screens asked for since the last call that
@@ -682,7 +656,8 @@ impl Artwork {
 
     /// The lookup id the entry was matched to on this computer, when
     /// known, for its series, episodes and track list: its own `source`,
-    /// else the id its cover was matched to.
+    /// else the id its cover was matched to. An album has its own
+    /// `source` or none.
     pub fn source_of(&self, entry: &Entry) -> Option<String> {
         entry
             .source
@@ -742,19 +717,15 @@ impl Artwork {
         self.tracks.get(&entry.id)
     }
 
-    /// The album's track list as the details show it. An album is
-    /// without an online match once it has no `source` and the match on
-    /// this computer was made and found none; a match that failed is a
-    /// list that could not be loaded, never an album without one.
+    /// The album's track list as the details show it.
     pub fn track_list(&self, entry: &Entry) -> TrackList<'_> {
         let state = self.tracks.get(&entry.id);
-        if self.source_of(entry).is_none() {
-            if self.unmatched(entry) {
-                return TrackList::Unmatched;
-            }
-            if self.failures.contains_key(&format!("entry:{}", entry.id)) {
-                return TrackList::Failed;
-            }
+        // The fake knows the lists of the fixture's albums, which carry
+        // no `source`: they stand for linked ones.
+        let linked = state.is_some_and(|state| state.source == FAKE_MATCHED);
+        if crate::music::has_own_list(entry) || (crate::music::is_unlinked_album(entry) && !linked)
+        {
+            return TrackList::Own;
         }
         match (self.forced_tracks, state.map(|s| &s.loaded)) {
             (Some(ForcedTracks::Loading), _) => TrackList::Loading,
@@ -766,24 +737,11 @@ impl Artwork {
         }
     }
 
-    /// The album has no `source` and the match on this computer found
-    /// none.
-    fn unmatched(&self, entry: &Entry) -> bool {
-        entry.source.is_none()
-            && match self.tracks.get(&entry.id) {
-                // The fake answers on the spot and knows no such album.
-                Some(state) if state.source == FAKE_UNMATCHED => true,
-                Some(state) if state.source == FAKE_MATCHED => false,
-                _ => self.record_of(entry).is_some_and(|r| r.source.is_none()),
-            }
-    }
-
-    /// Retry on "Couldn't load the track list.": the failed lookup, or
-    /// the failed match, is forgotten, so the next refresh asks again.
+    /// Retry on "Couldn't load the track list.": the failed lookup is
+    /// forgotten, so the next refresh asks again.
     pub fn retry_tracks(&mut self, id: &str) {
         self.forced_tracks = None;
         self.tracks.remove(id);
-        self.failures.remove(&format!("entry:{id}"));
     }
 
     /// An album's track list as if a lookup had just answered.
@@ -908,7 +866,7 @@ impl Artwork {
 
     fn want_cover(&mut self, entry: &Entry) {
         // One of the owner's files needs no lookup; an entry with no
-        // source is still matched below, for its series and track list.
+        // source is still matched below, for its series.
         if let Some(cover_from) = entry.cover_from.as_deref()
             && covers::repo_path(cover_from).is_some()
         {
@@ -916,6 +874,15 @@ impl Artwork {
             if entry.source.is_some() {
                 return;
             }
+        }
+        // An album is never matched here: its own cover or none.
+        if crate::music::is_unlinked_album(entry)
+            && !entry
+                .cover_from
+                .as_deref()
+                .is_some_and(|from| covers::repo_path(from).is_none())
+        {
+            return;
         }
         if let Some(record) = self.record_of(entry) {
             match &record.url {
@@ -1049,7 +1016,6 @@ impl Artwork {
                 nothing,
             }) => {
                 self.failures.remove(&format!("entry:{id}"));
-                self.matches_changed |= source.is_some();
                 if let Some(url) = &url {
                     self.want_image(url);
                 }
@@ -1218,10 +1184,10 @@ impl Artwork {
         if service.is_instant() {
             self.tracks.entry(entry.id.clone()).or_insert_with(|| {
                 let tracks = lookup::fake::track_list(crate::music::artist_of(entry), &entry.title);
-                // An album the fake has no list for and that was added
-                // by hand has no online match.
+                // The fixture's albums carry no `source`: one the fake
+                // has a list for stands for a linked album.
                 let source = if tracks.is_none() && entry.source.is_none() {
-                    FAKE_UNMATCHED
+                    FAKE_UNLINKED
                 } else {
                     FAKE_MATCHED
                 };
@@ -1233,17 +1199,11 @@ impl Artwork {
             });
             return None;
         }
-        let Some(source) = self.source_of(entry) else {
-            // The match gives the id; it is asked for here too, so the
-            // list never waits on a cover nothing shows.
-            self.want_cover(entry);
-            self.tracks.entry(entry.id.clone()).or_insert(TracksState {
-                source: String::new(),
-                loaded: Loaded::Loading,
-                loading: false,
-            });
+        // The album's own list, or no online match to ask.
+        if crate::music::has_own_list(entry) {
             return None;
-        };
+        }
+        let source = entry.source.clone()?;
         if let Some(state) = self.tracks.get(&entry.id)
             && state.source == source
             && (state.loading || state.loaded != Loaded::Loading)
@@ -1563,8 +1523,9 @@ fn miss_retry(entry: &Entry, today: crate::model::Date) -> i64 {
 /// asked of that match's provider, and one that finds no image there
 /// falls back to the match's own cover (an anime's TMDB show without a
 /// poster shows AniList's) and is said to find nothing; an entry without
-/// a source is still matched for its id, which its track list and series
-/// go by.
+/// a source is still matched for its id, which its series goes by. An
+/// album without a source is never matched: it has the cover picked for
+/// it, or none.
 pub fn resolve(service: &Service, entry: &Entry) -> Reply<Found> {
     if let Some(cover_from) = &entry.cover_from {
         let provider = service.source_of(cover_from);
@@ -1577,6 +1538,13 @@ pub fn resolve(service: &Service, entry: &Entry) -> Reply<Found> {
         let falls_back = url.is_none() && covers::repo_path(cover_from).is_none();
         if entry.source.is_some() && !falls_back {
             return Ok(Found::of(url, None));
+        }
+        if crate::music::is_unlinked_album(entry) {
+            return Ok(Found {
+                nothing: falls_back && provider.is_some_and(|provider| provider.is_configured()),
+                url,
+                source: None,
+            });
         }
         let plain = Entry {
             cover_from: None,
@@ -1594,6 +1562,9 @@ pub fn resolve(service: &Service, entry: &Entry) -> Reply<Found> {
             Some(provider) => Ok(Found::of(provider.cover_url(source, entry.media)?, None)),
             None => Ok(Found::default()),
         };
+    }
+    if crate::music::is_unlinked_album(entry) {
+        return Ok(Found::default());
     }
     let is_song = entry.media == MediaType::Music && entry.kind == Some(EntryKind::Song);
     let title = if is_song {
@@ -1776,7 +1747,6 @@ fn load_series(
 mod tests {
     use super::*;
     use crate::model::{Date, EntryStatus};
-    use crate::repo::Operation;
 
     fn entry(id: &str, title: &str, source: Option<&str>) -> Entry {
         Entry {
@@ -1888,9 +1858,10 @@ mod tests {
     }
 
     #[test]
-    fn a_track_list_ends_as_failed_or_unmatched_instead_of_loading_for_good() {
+    fn a_linked_albums_track_list_ends_as_failed_instead_of_loading_for_good() {
         let mut library = Library::default();
-        let mut album = entry("music/live-adele", "Live", None);
+        let source = "deezer:album:1".to_owned();
+        let mut album = entry("music/live-adele", "Live", Some(&source));
         album.media = MediaType::Music;
         library.entries.push(album.clone());
         // Not the fake; the tasks are dropped unrun.
@@ -1900,33 +1871,6 @@ mod tests {
             tracks: vec![album.id.clone()],
             ..Wants::default()
         };
-        // The match that gives the album its id is asked for.
-        let _ = artwork.refresh(&wants, &library, &service);
-        assert_eq!(artwork.track_list(&album), TrackList::Loading);
-        assert!(artwork.resolving.contains("entry:music/live-adele"));
-
-        // It failed: the list could not be loaded, and Retry asks again.
-        let key = Artwork::key_for(&album);
-        artwork.cover_resolved(album.id.clone(), key.clone(), Err(FailureKind::Offline));
-        assert_eq!(artwork.track_list(&album), TrackList::Failed);
-        artwork.retry_tracks(&album.id);
-        let _ = artwork.refresh(&wants, &library, &service);
-        assert_eq!(artwork.track_list(&album), TrackList::Loading);
-        assert!(artwork.resolving.contains("entry:music/live-adele"));
-
-        // It found nothing: the album has no online match.
-        artwork.cover_resolved(album.id.clone(), key.clone(), Ok(Found::default()));
-        let _ = artwork.refresh(&wants, &library, &service);
-        assert_eq!(artwork.track_list(&album), TrackList::Unmatched);
-
-        // It found the album: its list is asked for, and a failure there
-        // is a list that could not be loaded too.
-        let source = "deezer:album:1".to_owned();
-        artwork.cover_resolved(
-            album.id.clone(),
-            key,
-            Ok(Found::of(None, Some(source.clone()))),
-        );
         let _ = artwork.refresh(&wants, &library, &service);
         assert_eq!(artwork.track_list(&album), TrackList::Loading);
         let _ = artwork.update(
@@ -1941,20 +1885,41 @@ mod tests {
         artwork.retry_tracks(&album.id);
         let _ = artwork.refresh(&wants, &library, &service);
         assert_eq!(artwork.track_list(&album), TrackList::Loading);
+
+        // A list made by hand wins over the match's: nothing is asked.
+        album.tracks = Some(vec![crate::model::Track {
+            n: Some(1),
+            title: "Hello".into(),
+            ..Default::default()
+        }]);
+        assert_eq!(artwork.track_list(&album), TrackList::Own);
+        artwork.tracks.clear();
+        library.entries = vec![album];
+        let _ = artwork.refresh(&wants, &library, &service);
+        assert!(artwork.tracks.is_empty());
     }
 
     #[test]
-    fn an_albums_match_is_handed_over_once_and_its_record_follows() {
+    fn an_album_without_a_source_is_never_matched_by_itself() {
         let mut library = Library::default();
         let mut album = entry("music/live-adele", "Live", None);
         album.media = MediaType::Music;
-        let mut movie = entry("movies/heat-1995", "Heat", None);
-        movie.media = MediaType::Movies;
+        let movie = entry("movies/heat-1995", "Heat", None);
         library.entries = vec![album.clone(), movie.clone()];
+        let service = Arc::new(Service::with(Vec::new(), false));
         let mut artwork = Artwork::at(None);
-        assert!(artwork.take_matches(&library).is_empty());
+        let wants = Wants {
+            covers: vec![album.id.clone(), movie.id.clone()],
+            tracks: vec![album.id.clone()],
+            ..Wants::default()
+        };
+        let _ = artwork.refresh(&wants, &library, &service);
+        assert_eq!(artwork.track_list(&album), TrackList::Own);
+        assert!(!artwork.resolving.contains("entry:music/live-adele"));
+        assert!(artwork.resolving.contains("entry:movies/heat-1995"));
 
-        // Both are matched; only the album's match is kept.
+        // A match an earlier build cached is neither the album's id nor
+        // its cover; a movie's stays what it was.
         let found = |n: u32| {
             Ok(Found::of(
                 Some(format!("https://e.test/{n}.jpg")),
@@ -1963,36 +1928,28 @@ mod tests {
         };
         artwork.cover_resolved(album.id.clone(), Artwork::key_for(&album), found(1));
         artwork.cover_resolved(movie.id.clone(), Artwork::key_for(&movie), found(2));
-        assert_eq!(
-            artwork.take_matches(&library),
-            [(album.id.clone(), "deezer:album:1".to_owned())]
-        );
-        assert!(artwork.take_matches(&library).is_empty(), "asked once");
+        assert_eq!(artwork.source_of(&album), None);
+        assert_eq!(artwork.cover_url(&album), None);
+        assert_eq!(artwork.track_list(&album), TrackList::Own);
+        assert_eq!(artwork.cover_url(&movie), Some("https://e.test/2.jpg"));
 
-        // With the id in the entry the cover found stays the entry's.
-        Operation::SetSource {
-            id: album.id.clone(),
-            source: "deezer:album:1".into(),
-        }
-        .apply_to(&mut library)
-        .unwrap();
-        let kept = library.entry(&album.id).unwrap();
-        artwork.match_kept(kept);
-        artwork.library_changed();
-        assert_eq!(artwork.cover_url(kept), Some("https://e.test/1.jpg"));
-        assert!(artwork.take_matches(&library).is_empty());
-
-        // A match the owner picked is never replaced.
-        Operation::SetSource {
-            id: album.id.clone(),
-            source: "deezer:album:9".into(),
-        }
-        .apply_to(&mut library)
-        .unwrap();
-        assert_eq!(
-            library.entry(&album.id).unwrap().source.as_deref(),
-            Some("deezer:album:1")
+        // With a cover of its own the album shows that one, looked up by
+        // its id and never replaced by a match's.
+        album.cover_from = Some("deezer:album:7".into());
+        let cover = OneCover("deezer", Ok(Some("https://e.test/7.jpg")));
+        let service = Service::with(vec![Arc::new(cover)], false);
+        let own = resolve(&service, &album).unwrap();
+        assert_eq!(own.url.as_deref(), Some("https://e.test/7.jpg"));
+        assert_eq!(own.source, None);
+        let none = Service::with(vec![Arc::new(OneCover("deezer", Ok(None)))], false);
+        let own = resolve(&none, &album).unwrap();
+        assert!(own.url.is_none() && own.source.is_none() && own.nothing);
+        artwork.cover_resolved(
+            album.id.clone(),
+            Artwork::key_for(&album),
+            Ok(Found::of(Some("https://e.test/7.jpg".into()), None)),
         );
+        assert_eq!(artwork.cover_url(&album), Some("https://e.test/7.jpg"));
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::http::{self, Http, int_at, objects_at, str_at};
-use super::text::{pick_by_title_and_year, same_title};
+use super::text::{minutes, pick_by_title_and_year, same_title};
 use super::{
     ArtistHit, CreatorMatch, Failure, FailureKind, FollowKind, Hits, MATCHING_ARTISTS, Match,
     MusicList, MusicPage, MusicRequest, MusicScope, Record, Reply, Source, TrackInfo,
@@ -48,6 +48,10 @@ const HIDDEN_ALBUMS: usize = 6;
 /// How many albums a song search asks the album search for, to look for
 /// those copies on.
 const NAMED_ALBUMS: &str = "10";
+/// How many albums one page of a title's search holds, and how many pages
+/// of it are read for a compilation (`albums_titled`).
+const TITLED_PAGE: &str = "100";
+const TITLED_PAGES: usize = 3;
 /// How many songs one title-and-artist search is asked for.
 const FIELD_HITS: &str = "10";
 
@@ -670,8 +674,47 @@ impl Source for Deezer {
                 Some(TrackInfo {
                     id: format!("deezer:track:{}", int_at(item, "id")?),
                     title: str_at(item, "title")?.to_owned(),
+                    length: Deezer::duration(item).map(minutes),
+                    artist: Deezer::artist_name(item),
                 })
             })
+            .collect())
+    }
+
+    /// Deezer's own album query is strict and finds few of the copies of a
+    /// compilation, or an accent typed as a plain letter not at all, so
+    /// the plain search is read too; a compilation's title brings hundreds
+    /// of others, so a few pages of it.
+    fn albums_titled(&self, title: &str, artist: Option<&str>) -> Reply<Vec<(Match, Option<u32>)>> {
+        let count = |item: &Value| int_at(item, "nb_tracks").and_then(|n| u32::try_from(n).ok());
+        let mut hits = self.list(
+            "/search/album",
+            &[
+                ("q", &Deezer::album_query(title, artist)),
+                ("limit", TITLED_PAGE),
+            ],
+        )?;
+        let (plain, pages) = match artist {
+            Some(artist) => (format!("{artist} {title}"), 1),
+            None => (title.to_owned(), TITLED_PAGES),
+        };
+        let size: usize = TITLED_PAGE.parse().unwrap_or(100);
+        for page in 0..pages {
+            let index = (page * size).to_string();
+            let query = [
+                ("q", plain.as_str()),
+                ("index", index.as_str()),
+                ("limit", TITLED_PAGE),
+            ];
+            let (items, _, more) = self.page("/search/album", &query)?;
+            hits.extend(items);
+            if !more {
+                break;
+            }
+        }
+        Ok(hits
+            .iter()
+            .filter_map(|item| Some((Deezer::album(item)?, count(item))))
             .collect())
     }
 

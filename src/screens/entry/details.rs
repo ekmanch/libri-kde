@@ -20,7 +20,7 @@ use iced::widget::{
 };
 use iced::{Background, Border, Center, Element, Fill, Padding};
 
-use super::{Message, seasons};
+use super::{Message, review, seasons};
 use crate::app::{App, Message as AppMessage};
 use crate::browse;
 use crate::model::{Entry, MediaType, Plan, Series};
@@ -347,6 +347,12 @@ fn build<'a>(
         _ => header.into(),
     };
     let mut sections = Column::new().spacing(GAP).push(header);
+
+    // An album's possible online match, until the owner answers it.
+    if let Some(found) = app.album_matches.suggestion(entry, &app.matches.matches) {
+        fixed += GAP + review::CARD_H;
+        sections = sections.push(review::card(entry, app, found, &tokens));
+    }
 
     if let Some(plan) = plan {
         fixed += GAP + HEADER_H + HEADER_GAP + if plan.timeline { 67.0 } else { 0.0 } + 59.0;
@@ -1189,13 +1195,14 @@ fn labeled<'a>(
 
 /// An album's tracks, in `height` px; a list taller than that scrolls
 /// within it, so the pane itself never does. An album with an online
-/// match shows the fetched list with a rating per track, rated tracks the
+/// match and no list of its own shows the fetched list with a rating per track, rated tracks the
 /// list lacks after it, and only the rated ones are stored; while the
 /// list is on its way it says so, and when it could not be loaded it says
-/// that with Retry. An album without a match is never looked up: it shows
-/// its own list (`Entry::tracks`, made in the Tracks dialog) with Edit
-/// tracks in the header, or the line that says so with "+ Add tracks
-/// manually".
+/// that with Retry. An album without a match is never looked up, and a list
+/// made by hand wins over the fetched one on an album with a match too: it
+/// shows its own list (`Entry::tracks`, made in the Tracks dialog) with
+/// Edit tracks in the header, or without one the line that says so with
+/// "+ Add tracks manually".
 fn tracks<'a>(
     app: &'a App,
     album: &'a Entry,
@@ -1207,12 +1214,12 @@ fn tracks<'a>(
     let rated = stored.iter().filter(|t| t.rating.is_some()).count();
     let key = crate::lookup::text::track_title_key;
     let list = app.artwork.track_list(album);
-    let own = list == TrackList::Unmatched;
+    let own = list == TrackList::Own;
     // The number, the title, the length and the rating of every row.
     let mut listed: Vec<(String, &str, Option<&str>, Option<u8>)> = Vec::new();
     match list {
         // The owner's list: every stored track as it is.
-        TrackList::Unmatched => {
+        TrackList::Own => {
             for (index, track) in stored.iter().enumerate() {
                 listed.push((
                     (index + 1).to_string(),
@@ -1296,7 +1303,7 @@ fn tracks<'a>(
             );
         }
         TrackList::Missing => body = body.push(note("No track list was found for this album.")),
-        TrackList::Unmatched if stored.is_empty() => {
+        TrackList::Own if stored.is_empty() => {
             body = body.push(
                 column![
                     text("This album has no online match, so its tracks aren’t looked up.")
@@ -1315,7 +1322,7 @@ fn tracks<'a>(
             );
         }
         TrackList::Ready(_) if rated == 0 => body = body.push(note("No tracks rated yet.")),
-        TrackList::Unmatched | TrackList::Ready(_) => {}
+        TrackList::Own | TrackList::Ready(_) => {}
     }
     body = body.push(rows);
     let mut right = Row::new().spacing(14).align_y(iced::Center);

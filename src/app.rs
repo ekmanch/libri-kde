@@ -10,6 +10,7 @@ use iced::widget::{operation, scrollable, text_editor};
 use iced::window::{self, settings::PlatformSpecific};
 use iced::{Element, Event, Size, Subscription, Task, event, mouse, time};
 
+use crate::album_match;
 use crate::animation;
 use crate::artwork::{self, Artwork};
 use crate::clock::Timestamp;
@@ -24,6 +25,7 @@ use crate::just_released;
 use crate::keep;
 use crate::keymap::{Action, Combo, Keymap};
 use crate::lookup::{self, Service};
+use crate::matches;
 use crate::model::{Date, codec};
 use crate::movie_dates;
 use crate::preferences::{Preferences, PreferencesFile};
@@ -256,6 +258,12 @@ pub struct App {
     /// `settings.json` beside the library: the settings the phone shares,
     /// and what Discover follows.
     pub shared: shared::Store,
+    /// `matches.json` beside the library: the online matches the owner
+    /// declined and the albums to suggest none for.
+    pub matches: matches::Store,
+    /// The online matches found for the albums that have none, to be
+    /// suggested in their details (`album_matches.json` in the cache).
+    pub album_matches: album_match::Store,
     /// The movies' release dates by kind, which Settings › Movies ›
     /// Release dates picks from (`movie_dates.json` in the cache).
     pub movie_dates: movie_dates::Store,
@@ -354,6 +362,10 @@ pub enum Message {
     /// GitHub's `settings.json` came, for the connection and the state of
     /// the settings it was asked in.
     SharedFetched(Box<github::Reply<Option<github::RawFile>>>, u64, u64),
+    /// GitHub's `matches.json` came, in the same way.
+    MatchesFetched(Box<github::Reply<Option<github::RawFile>>>, u64, u64),
+    /// The look for an album's online match came back.
+    AlbumLooked(Box<album_match::Answer>),
     /// The daily look at the movies' dates by kind came back.
     MovieDates(Box<movie_dates::Checked>),
     /// A title's public rating came back, or could not be had.
@@ -617,6 +629,7 @@ impl App {
             "LIBRI_SOON",
             "LIBRI_DISCOVER",
             "LIBRI_JUST_RELEASED",
+            "LIBRI_MATCH",
         ]
         .iter()
         .any(|name| var(name).is_some());
@@ -644,10 +657,12 @@ impl App {
             app.discover = discover::State::at(cache.as_deref());
             app.movie_dates = movie_dates::Store::at(cache.as_deref());
             app.public_ratings = public_rating::Store::at(cache.as_deref());
+            app.album_matches = album_match::Store::at(cache.as_deref());
             app.season_parts = season_parts::read(cache.as_deref());
             app.today = Timestamp::now().local_date();
             if let Some(dir) = storage::data_dir() {
                 app.shared = shared::Store::at(&dir);
+                app.matches = matches::Store::at(&dir);
             }
             if app.shared.on_disk() {
                 app.shared_changed();
@@ -738,6 +753,11 @@ impl App {
             // The fake answers at once, so the mock screens have Discover
             // rows to look at.
             let _ = app.check_discover(false);
+        }
+        // `LIBRI_MATCH=card` or `review`: the design's album with its
+        // possible online match, in its details or in the dialog.
+        if let Some(look) = var("LIBRI_MATCH") {
+            app.show_match(look == "review");
         }
         // `LIBRI_JUST_RELEASED=6`: Home's Just released with that many
         // titles; `all` after the number drills the panel in.
@@ -894,6 +914,8 @@ impl App {
             photos_due: Instant::now(),
             discover: discover::State::default(),
             shared: shared::Store::default(),
+            matches: matches::Store::default(),
+            album_matches: album_match::Store::default(),
             movie_dates: movie_dates::Store::default(),
             public_ratings: public_rating::Store::default(),
             season_parts: Vec::new(),
@@ -917,6 +939,21 @@ impl App {
         };
         app.refresh_follows();
         app
+    }
+
+    /// After a change, in the same save: a deleted entry's rows leave
+    /// `matches.json`, and an entry that had no match and has one now
+    /// (`unlinked`) has nothing declined any more.
+    fn matches_follow(&mut self, deleted: Option<String>, unlinked: Option<String>) {
+        let entry = |id: &str| self.repo.library().entry(id);
+        let gone = deleted.filter(|id| entry(id).is_none());
+        let linked = unlinked.filter(|id| entry(id).is_some_and(|e| e.source.is_some()));
+        if let Some(id) = gone {
+            self.change_matches(matches::Edit::Forget { id }, None);
+        }
+        if let Some(id) = linked {
+            self.change_matches(matches::Edit::Connected { id }, None);
+        }
     }
 
     /// Applies one change to the library. A change that cannot apply (an entry gone meanwhile) or
@@ -964,6 +1001,15 @@ impl App {
         // The split the entry's seasons were found to be in from their
         // shape is written with this change, so it is never guessed again.
         let split = operation.entry_id().and_then(|id| self.found_split(id));
+        // The rows of `matches.json` that go with the change.
+        let deleted = match &operation {
+            Operation::DeleteEntry { id } => Some(id.clone()),
+            _ => None,
+        };
+        let unlinked = operation.entry_id().map(str::to_owned).filter(|id| {
+            let entry = self.repo.library().entry(id);
+            entry.is_some_and(|entry| entry.source.is_none())
+        });
         // An edit that moves a show into another split (or onto another
         // TMDB show or lookup id): what is coming is numbered in the old
         // one, so the show is asked again at once.
@@ -990,6 +1036,7 @@ impl App {
         }
         self.artwork.library_changed();
         self.refresh_follows();
+        self.matches_follow(deleted, unlinked);
         if self.engine.is_some() {
             self.save_due = Some(Instant::now() + sync::DEBOUNCE);
             self.refresh_sync_state();
@@ -1001,6 +1048,22 @@ impl App {
 
     // Just released (`just_released`, `shared`): the open that lists what
     // came out, and what leaves the list.
+
+    /// The design's album in the library with its details open, and the
+    /// match suggested for it (`LIBRI_MATCH`, the captures); with `review`
+    /// the dialog that compares them.
+    pub fn show_match(&mut self, review: bool) {
+        let album = lookup::fake::irish_pub_songs();
+        let id = album.id.clone();
+        self.apply(Operation::AddEntry(album));
+        let music = library::Message::ShowType(Some(crate::model::MediaType::Music));
+        let _ = self.update(Message::Library(music));
+        let _ = self.update(Message::Library(library::Message::Select(id.clone())));
+        if review {
+            let open = entry::review::Message::Open(id);
+            let _ = self.update(Message::Entry(entry::Message::Review(open)));
+        }
+    }
 
     /// A look at Home's Just released (`LIBRI_JUST_RELEASED`, the
     /// captures): the `count` titles of the library that came out last
@@ -1344,6 +1407,159 @@ impl App {
         Task::none()
     }
 
+    /// Makes a change to `matches.json`, saved and synced as one to
+    /// `settings.json` is (`change_shared`). `summary` names a commit it
+    /// makes on its own.
+    pub fn change_matches(&mut self, edit: matches::Edit, summary: Option<String>) {
+        if !self.matches.apply(&edit) {
+            return;
+        }
+        if let Some(engine) = &mut self.engine {
+            engine.queue_file(covers::Change::Matches(edit), summary);
+            self.save_due = Some(Instant::now() + sync::DEBOUNCE);
+            self.refresh_sync_state();
+        }
+    }
+
+    /// Asks GitHub for `matches.json`, conditionally, whenever
+    /// `settings.json` is asked for.
+    fn fetch_matches(&mut self) -> Task<Message> {
+        let (Some(client), Some(engine)) = (&self.github, &self.engine) else {
+            return Task::none();
+        };
+        if self.matches.fetching {
+            return Task::none();
+        }
+        self.matches.fetching = true;
+        let (client, target) = (client.clone(), engine.target().clone());
+        let (generation, epoch) = (self.engine_generation, self.matches.epoch);
+        let etag = self.matches.etag.clone();
+        Task::perform(
+            blocking(move || {
+                let path = matches::path_beside(&target.file);
+                Ok(client.file_raw(&path, &target.branch, etag.as_deref()))
+            }),
+            move |result| {
+                let reply = result.unwrap_or_else(|error| {
+                    Err(github::Failure::new(github::FailureKind::Other, error))
+                });
+                Message::MatchesFetched(Box::new(reply), generation, epoch)
+            },
+        )
+    }
+
+    /// GitHub's `matches.json` came: the record is that copy with the
+    /// changes still queued on top. No file there is no declines; one of
+    /// another version, or an answer that failed, leaves it as it is.
+    fn matches_fetched(
+        &mut self,
+        reply: github::Reply<Option<github::RawFile>>,
+        epoch: u64,
+    ) -> Task<Message> {
+        self.matches.fetching = false;
+        if epoch != self.matches.epoch {
+            return self.fetch_matches();
+        }
+        let changes = self.engine.as_ref().map(|e| e.pending().changes());
+        let queued: Vec<matches::Edit> = changes
+            .into_iter()
+            .flatten()
+            .filter_map(|change| match change {
+                covers::Change::Matches(edit) => Some(edit),
+                _ => None,
+            })
+            .collect();
+        let taken = match reply {
+            Ok(None) => Ok(()),
+            Ok(Some(raw)) => {
+                let text = raw.text().unwrap_or("not UTF-8");
+                let taken = self.matches.take_remote(Some(text), &queued);
+                if taken.is_ok() {
+                    self.matches.etag = raw.etag.clone();
+                }
+                taken
+            }
+            Err(failure) if failure.kind == github::FailureKind::NotFound => {
+                self.matches.etag = None;
+                self.matches.take_remote(None, &queued)
+            }
+            Err(failure) => Err(failure.describe()),
+        };
+        if let Err(error) = taken {
+            eprintln!("libri: matches.json on GitHub was not read: {error}");
+        }
+        Task::none()
+    }
+
+    /// The two files beside the library, asked for together.
+    fn fetch_beside(&mut self) -> Task<Message> {
+        Task::batch([self.fetch_shared(), self.fetch_matches()])
+    }
+
+    /// Looks for the online match of the next album without one, quietly:
+    /// the album whose details are open (`open`) first, then those whose
+    /// covers are on show, one at a time and only while no cover is being
+    /// looked up. The answer stays on this computer
+    /// (`album_match::Store`).
+    fn look_for_matches(&mut self, open: &[String], shown: &[String]) -> Task<Message> {
+        if self.loading {
+            return Task::none();
+        }
+        let service = self.lookups.clone();
+        let shown = if self.artwork.busy() { &[] } else { shown };
+        loop {
+            let library = self.repo.library();
+            let albums = open
+                .iter()
+                .chain(shown)
+                .filter_map(|id| library.entry(id))
+                .filter(|entry| !service.is_instant() || !lookup::fake::stands_linked(entry));
+            let next = self.album_matches.next(
+                albums,
+                open.first().map(String::as_str),
+                &self.matches.matches,
+                Timestamp::now(),
+            );
+            let Some((album, key)) = next else {
+                return Task::none();
+            };
+            let (album, id) = (album.clone(), album.id.clone());
+            let declined = self.matches.matches.declined(&id).to_vec();
+            if service.is_instant() {
+                let outcome = album_match::look(&service, &album, &declined);
+                self.album_looked(album_match::Answer {
+                    id,
+                    key,
+                    outcome: outcome.map_err(|failure| failure.kind),
+                });
+                continue;
+            }
+            let failed = album_match::Answer {
+                id: id.clone(),
+                key: key.clone(),
+                outcome: Err(lookup::FailureKind::Other),
+            };
+            return Task::perform(
+                blocking(move || {
+                    let outcome = album_match::look(&service, &album, &declined);
+                    Ok(album_match::Answer {
+                        id,
+                        key,
+                        outcome: outcome.map_err(|failure| failure.kind),
+                    })
+                }),
+                move |answer| {
+                    Message::AlbumLooked(Box::new(answer.unwrap_or_else(|_| failed.clone())))
+                },
+            );
+        }
+    }
+
+    fn album_looked(&mut self, answer: album_match::Answer) {
+        let library = self.repo.library();
+        self.album_matches.finish(answer, library, Timestamp::now());
+    }
+
     // GitHub sync (phase 3): the engine decides, the app runs each call
     // as a Task and hands the answer back.
 
@@ -1402,7 +1618,8 @@ impl App {
         };
         let covers = self.list_covers();
         self.shared.forget_remote();
-        let shared = self.fetch_shared();
+        self.matches.forget_remote();
+        let shared = self.fetch_beside();
         Task::batch([store, self.sync_now(), covers, shared])
     }
 
@@ -1431,7 +1648,8 @@ impl App {
         }
         let covers = self.list_covers();
         self.shared.forget_remote();
-        let shared = self.fetch_shared();
+        self.matches.forget_remote();
+        let shared = self.fetch_beside();
         Task::batch([self.sync_now(), covers, shared])
     }
 
@@ -1479,6 +1697,7 @@ impl App {
         self.github = None;
         self.token = None;
         self.shared.forget_remote();
+        self.matches.forget_remote();
         // Kept on this computer, the settings here are all there is.
         self.shared.known = true;
         self.save_due = None;
@@ -2322,7 +2541,8 @@ impl App {
                 | covers::Change::Put { .. }
                 | covers::Change::Sharpen { .. }
                 | covers::Change::Missing(_)
-                | covers::Change::Settings(_) => {}
+                | covers::Change::Settings(_)
+                | covers::Change::Matches(_) => {}
             }
             self.covers.apply(&change, !queued);
             if let Some(engine) = &mut self.engine {
@@ -2718,7 +2938,6 @@ impl App {
             let now = Preferences::of(self);
             self.preferences.save_if_changed(now);
         }
-        self.keep_matches();
         let lookups = if frame {
             Task::none()
         } else {
@@ -2764,25 +2983,6 @@ impl App {
         Task::none()
     }
 
-    /// Writes the online matches found on this computer for albums with
-    /// no `source` into the library (`Artwork::take_matches`), all that
-    /// are known in one go, so they leave as one commit. Not in a mock
-    /// run, nor before the library is here.
-    fn keep_matches(&mut self) {
-        if self.mock || self.loading {
-            return;
-        }
-        for (id, source) in self.artwork.take_matches(self.repo.library()) {
-            self.apply(Operation::SetSource {
-                id: id.clone(),
-                source,
-            });
-            if let Some(entry) = self.repo.library().entry(&id) {
-                self.artwork.match_kept(entry);
-            }
-        }
-    }
-
     /// What the screens show now that the lookups have not fetched yet
     /// (covers, photos, episodes, series, track lists), queued and started
     /// a few at a time; the answers come back as `Message::Lookup`.
@@ -2797,6 +2997,7 @@ impl App {
             self.fetch_covers(),
             self.make_discs(),
             self.ask_public_ratings(&wants.ratings),
+            self.look_for_matches(&wants.ratings, &wants.covers),
         ])
     }
 
@@ -3299,11 +3500,9 @@ impl App {
                 let Some(engine) = &mut self.engine else {
                     return Task::none();
                 };
-                let is_cover =
-                    |change: &covers::Change| !matches!(change, covers::Change::Settings(_));
                 let changes_before = engine.pending().changes();
                 let files_before = changes_before.len();
-                let covers_before = changes_before.iter().any(is_cover);
+                let covers_before = changes_before.iter().any(covers::Change::is_cover);
                 let sha = self.repo.canonical_sha();
                 let outcome = engine.answer_as(*answer, self.repo.library(), &sha);
                 let files_landed = engine.pending().files().len() < files_before;
@@ -3323,9 +3522,10 @@ impl App {
                 // asked for before that is the file from before.
                 if files_landed {
                     self.shared.epoch += 1;
+                    self.matches.epoch += 1;
                 }
                 let shared = if round_over {
-                    self.fetch_shared()
+                    self.fetch_beside()
                 } else {
                     Task::none()
                 };
@@ -3696,6 +3896,13 @@ impl App {
                 self.shared.fetching = false;
             }
             Message::SharedFetched(reply, _, epoch) => return self.shared_fetched(*reply, epoch),
+            Message::MatchesFetched(_, generation, _) if generation != self.engine_generation => {
+                self.matches.fetching = false;
+            }
+            Message::MatchesFetched(reply, _, epoch) => {
+                return self.matches_fetched(*reply, epoch);
+            }
+            Message::AlbumLooked(answer) => self.album_looked(*answer),
             Message::Following(message) => return following::update(self, message),
             Message::Library(message) => {
                 if message.shows_library() {
@@ -3746,14 +3953,17 @@ impl App {
             #[cfg(debug_assertions)]
             Message::Tour(_) => {}
             Message::Lookup(artwork::Message::Prune) => {
-                // Discover's covers belong to no entry; the prune keeps
-                // them too, hidden ones included.
+                // Discover's covers belong to no entry, nor do those of the
+                // matches suggested; the prune keeps them too, hidden
+                // ones included.
+                let suggested = self.album_matches.covers().map(str::to_owned);
                 let covers: Vec<String> = self
                     .discover
                     .record()
                     .items
                     .iter()
                     .filter_map(|item| item.cover_url.clone())
+                    .chain(suggested)
                     .collect();
                 return self
                     .artwork
@@ -5501,6 +5711,171 @@ mod tests {
         let reply = Box::new(Ok(Some(old)));
         let _ = app.update(Message::SharedFetched(reply, generation, stale));
         assert!(app.settings.timeline && !app.settings.seasonal);
+    }
+
+    /// The album of the design, whose match the fake knows.
+    const IRISH: &str = "music/irish-pub-songs-various-artists";
+
+    fn queued_matches(app: &App) -> Vec<matches::Edit> {
+        let changes = app.engine.as_ref().unwrap().pending().changes();
+        let edits = changes.into_iter().filter_map(|change| match change {
+            covers::Change::Matches(edit) => Some(edit),
+            _ => None,
+        });
+        edits.collect()
+    }
+
+    fn review(app: &mut App, message: entry::review::Message) {
+        let _ = app.update(Message::Entry(entry::Message::Review(message)));
+    }
+
+    #[test]
+    fn a_declined_match_is_queued_and_goes_with_its_entry() {
+        use entry::review::Message as R;
+        use matches::Edit;
+        let mut app = App::new(Screen::Library);
+        app.apply(Operation::AddEntry(lookup::fake::irish_pub_songs()));
+        connected(&mut app);
+        app.library.selected = Some(IRISH.into());
+        let source = "fake:album:irish-pub-songs".to_owned();
+        review(
+            &mut app,
+            R::Decline {
+                id: IRISH.into(),
+                source: source.clone(),
+            },
+        );
+        review(&mut app, R::Stop(IRISH.into()));
+        assert!(app.save_due.is_some());
+        let files = app.engine.as_ref().unwrap().pending().files().to_vec();
+        assert_eq!(
+            files[0].summary.as_deref(),
+            Some("Decline an online match for Irish Pub Songs")
+        );
+        let id = IRISH.to_owned();
+        let declined = Edit::Decline {
+            id: id.clone(),
+            source,
+        };
+        let queued = [declined, Edit::Stop { id: id.clone() }];
+        assert_eq!(queued_matches(&app), queued);
+        // An entry with no rows leaves the file alone; this one's go in the
+        // same save as its deletion.
+        app.apply(Operation::DeleteEntry {
+            id: "movies/million-dollar-baby-2004".into(),
+        });
+        assert_eq!(queued_matches(&app).len(), 2);
+        app.apply(Operation::DeleteEntry { id: id.clone() });
+        assert_eq!(queued_matches(&app)[2], Edit::Forget { id });
+        assert!(app.matches.matches.declined(IRISH).is_empty());
+        assert!(!app.matches.matches.is_stopped(IRISH));
+    }
+
+    #[test]
+    fn a_connected_album_has_nothing_declined() {
+        use entry::review::Message as R;
+        let mut app = App::new(Screen::Library);
+        app.apply(Operation::AddEntry(lookup::fake::irish_pub_songs()));
+        connected(&mut app);
+        let id = IRISH.to_owned();
+        app.change_matches(
+            matches::Edit::Decline {
+                id: id.clone(),
+                source: "fake:album:other".into(),
+            },
+            None,
+        );
+        review(&mut app, R::Find(id.clone()));
+        review(&mut app, R::Connect);
+        let album = app.repo.library().entry(IRISH).unwrap();
+        assert_eq!(album.source.as_deref(), Some("fake:album:irish-pub-songs"));
+        assert!(app.matches.matches.declined(IRISH).is_empty());
+        assert_eq!(queued_matches(&app)[1], matches::Edit::Connected { id });
+    }
+
+    #[test]
+    fn githubs_matches_are_taken_with_the_queued_changes_on_top() {
+        let mut app = App::new(Screen::Library);
+        app.apply(Operation::AddEntry(lookup::fake::irish_pub_songs()));
+        connected(&mut app);
+        let fetched = |app: &mut App, reply| {
+            let (generation, epoch) = (app.engine_generation, app.matches.epoch);
+            let _ = app.update(Message::MatchesFetched(Box::new(reply), generation, epoch));
+        };
+        let file = |text: &str| {
+            let etag = Some("\"etag\"".to_owned());
+            Ok(Some(github::RawFile::new(text.as_bytes().to_vec(), etag)))
+        };
+        review(&mut app, entry::review::Message::Stop(IRISH.into()));
+        fetched(
+            &mut app,
+            file("{\"version\": 1, \"declined\": {\"music/a-b\": [\"deezer:album:1\"]}}"),
+        );
+        assert_eq!(
+            app.matches.matches.declined("music/a-b"),
+            ["deezer:album:1"]
+        );
+        assert!(app.matches.matches.is_stopped(IRISH), "queued here");
+        assert_eq!(app.matches.etag.as_deref(), Some("\"etag\""));
+        // Another version, or a bad shape, leaves what is known alone.
+        fetched(&mut app, file("{\"version\": 2}"));
+        fetched(&mut app, file("{\"version\": 1, \"declined\": []}"));
+        assert_eq!(app.matches.matches.declined("music/a-b").len(), 1);
+        // No file there is no declines.
+        let gone = github::Failure::new(github::FailureKind::NotFound, "gone");
+        fetched(&mut app, Err(gone));
+        assert!(app.matches.matches.declined("music/a-b").is_empty());
+        assert!(app.matches.matches.is_stopped(IRISH));
+    }
+
+    /// Everything the app does by itself on an album without a match, and
+    /// every edit of it but Connect, leaves it without a `source`.
+    #[test]
+    fn no_album_gets_a_source_without_connect() {
+        let mut app = App::new(Screen::Library);
+        app.apply(Operation::AddEntry(lookup::fake::irish_pub_songs()));
+        connected(&mut app);
+        let sources = |app: &App| -> Vec<(String, Option<String>)> {
+            let entries = app.repo.library().entries.iter();
+            entries.map(|e| (e.id.clone(), e.source.clone())).collect()
+        };
+        let before = sources(&app);
+        // Every album's details, its cover and its tracks, with a match an
+        // earlier build kept in `artwork.json`.
+        let albums: Vec<String> = before
+            .iter()
+            .map(|(id, _)| id.clone())
+            .filter(|id| id.starts_with("music/"))
+            .collect();
+        for id in &albums {
+            let entry = app.repo.library().entry(id).unwrap().clone();
+            let _ = app.update(Message::Lookup(artwork::Message::CoverResolved {
+                id: id.clone(),
+                key: Artwork::key_for(&entry),
+                outcome: Ok(artwork::Found::of(
+                    Some("https://e.test/found.jpg".into()),
+                    Some("deezer:album:1".into()),
+                )),
+            }));
+            app.library.selected = Some(id.clone());
+            let _ = app.update(Message::Library(library::Message::ShowType(Some(
+                crate::model::MediaType::Music,
+            ))));
+            let _ = app.update(Message::Entry(entry::Message::ViewCover(id.clone())));
+            let _ = app.update(Message::Entry(entry::Message::Close));
+        }
+        let _ = app.update(Message::Discover(discover::Message::Check));
+        assert_eq!(sources(&app), before);
+        let operations = app.engine.as_ref().unwrap().pending().operations();
+        assert!(operations.is_empty(), "{operations:?}");
+        // The dialog alone writes nothing either.
+        app.library.selected = Some(IRISH.into());
+        review(&mut app, entry::review::Message::Find(IRISH.into()));
+        let _ = app.update(Message::Entry(entry::Message::Close));
+        assert_eq!(sources(&app), before);
+        review(&mut app, entry::review::Message::Find(IRISH.into()));
+        review(&mut app, entry::review::Message::Connect);
+        assert_ne!(sources(&app), before);
     }
 
     #[test]

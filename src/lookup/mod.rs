@@ -518,11 +518,14 @@ impl GamePlatform {
 }
 
 /// One track of an album's track list, with its lookup id
-/// ("deezer:track:3135556").
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// ("deezer:track:3135556"), and its length ("4:31") and artist when the
+/// catalog says (a list kept from before 2026-12-22 has neither).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TrackInfo {
     pub id: String,
     pub title: String,
+    pub length: Option<String>,
+    pub artist: Option<String>,
 }
 
 /// What the music lookup lists: albums or songs. It is the form's
@@ -802,6 +805,18 @@ pub trait Source: Send + Sync {
 
     /// The tracks of the album with lookup id `album_source`, in order.
     fn album_tracks(&self, _album_source: &str) -> Reply<Vec<TrackInfo>> {
+        Ok(Vec::new())
+    }
+
+    /// The albums the catalog lists under `title`, by `artist` or, with
+    /// none, by many (a compilation), each with its number of tracks when
+    /// the catalog says: what `album_match` picks a suggestion from (the
+    /// music source only). Hits of other titles may be among them.
+    fn albums_titled(
+        &self,
+        _title: &str,
+        _artist: Option<&str>,
+    ) -> Reply<Vec<(Match, Option<u32>)>> {
         Ok(Vec::new())
     }
 

@@ -23,9 +23,20 @@ pub fn encode(operation: &Operation) -> Value {
         Operation::SetStatus { id, status } => {
             ("setStatus", json!({ "entryId": id, "status": status }))
         }
-        Operation::SetSource { id, source } => {
-            ("setSource", json!({ "entryId": id, "source": source }))
-        }
+        Operation::ConnectAlbum {
+            id,
+            source,
+            keep_cover,
+            tracks,
+        } => (
+            "connectAlbum",
+            json!({
+                "entryId": id,
+                "source": source,
+                "keepCover": keep_cover,
+                "tracks": tracks,
+            }),
+        ),
         Operation::SetRating { id, rating } => {
             ("setRating", json!({ "entryId": id, "rating": rating }))
         }
@@ -183,9 +194,20 @@ pub fn decode(value: &Value) -> Result<Operation, String> {
             id: string("entryId")?,
             status: field::<EntryStatus>(op, value, "status")?,
         },
-        "setSource" => Operation::SetSource {
+        "connectAlbum" => Operation::ConnectAlbum {
             id: string("entryId")?,
             source: string("source")?,
+            keep_cover: value["keepCover"].as_bool().unwrap_or(true),
+            tracks: field::<Option<Vec<Track>>>(op, value, "tracks")?,
+        },
+        // Queued by a build that still linked albums by itself (before
+        // 2026-12-22) and applied to the library here by it: read, so
+        // the queue around it is, and never written any more.
+        "setSource" => Operation::ConnectAlbum {
+            id: string("entryId")?,
+            source: string("source")?,
+            keep_cover: true,
+            tracks: None,
         },
         "setRating" => Operation::SetRating {
             id: string("entryId")?,
@@ -408,9 +430,21 @@ mod tests {
                 track_id: None,
                 rating: None,
             },
-            Operation::SetSource {
+            Operation::ConnectAlbum {
                 id: id(),
                 source: "deezer:album:302127".into(),
+                keep_cover: true,
+                tracks: None,
+            },
+            Operation::ConnectAlbum {
+                id: id(),
+                source: "deezer:album:302127".into(),
+                keep_cover: false,
+                tracks: Some(vec![Track::rated(
+                    "Enter Sandman",
+                    Some("deezer:track:3135556".into()),
+                    9,
+                )]),
             },
             Operation::SetTracks {
                 album: "music/album".into(),

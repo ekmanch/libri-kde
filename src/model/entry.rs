@@ -395,12 +395,13 @@ impl Entry {
     }
 }
 
-/// A track on an album entry. An album with an online match stores only
-/// its rated tracks (`title`, `id` when known, `rating`): its list is
-/// fetched, never stored. An album without one keeps its own list, made
-/// by hand: every track with its number `n` and an optional `length`
-/// ("4:31"), rated or not. The keys are written in this order, each only
-/// when present.
+/// A track on an album entry. An album holds one of two lists. A list
+/// made by hand has every track with its number `n` and an optional
+/// `length` ("4:31"), rated or not; it wins over a fetched list, so an
+/// album that is linked to an online match may keep it. Without one, an
+/// album with an online match stores only its rated tracks (`title`,
+/// `id` when known, `rating`), and its list is fetched, never stored.
+/// The keys are written in this order, each only when present.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Track {
     #[serde(default, skip_serializing_if = "Option::is_none")]

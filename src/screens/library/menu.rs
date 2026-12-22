@@ -113,6 +113,8 @@ pub enum Action {
     Edit,
     ViewCover,
     ChangeCover,
+    /// An album's "Find online match…", while it has none.
+    FindMatch,
     Status(EntryStatus),
     /// "Rate…": the details with the rating picker open.
     Rate,
@@ -221,8 +223,11 @@ pub fn items(app: &App, target: &Target) -> Option<(String, Vec<Item>)> {
                 Item::Separator,
                 row("View cover", "Ctrl+click", Action::ViewCover),
                 row("Change cover…", "", Action::ChangeCover),
-                Item::Separator,
             ];
+            if music::is_unlinked_album(entry) {
+                items.push(row("Find online match…", "", Action::FindMatch));
+            }
+            items.push(Item::Separator);
             if sets_status(entry) {
                 let status = browse::status_label(Some(entry.media), entry.status);
                 items.push(opens("Status", status, Sub::Status));
@@ -780,6 +785,10 @@ fn run_on_entry(app: &mut App, id: String, action: Action) -> Task<AppMessage> {
             let change = app.act(message(entry::Message::ChangeCover));
             Task::batch([view, change])
         }
+        Action::FindMatch => {
+            let find = entry::review::Message::Find(id);
+            app.act(message(entry::Message::Review(find)))
+        }
         // With one season the status is that season's, as in details.
         Action::Status(status) if sets_status(entry) => match entry.season_list() {
             [only] => {
@@ -981,6 +990,32 @@ mod tests {
             .rating
             .map_or("Not rated".into(), |r| format!("{r}/10"));
         assert_eq!(hint(&app, &target, "Rate…"), rating);
+    }
+
+    #[test]
+    fn an_album_without_a_match_can_be_given_one() {
+        let mut app = app();
+        let album = crate::lookup::fake::irish_pub_songs();
+        let target = Target::Entry(album.id.clone());
+        app.apply(crate::repo::Operation::AddEntry(album));
+        assert_eq!(
+            &labels(&app, &target)[3..6],
+            ["View cover", "Change cover…", "Find online match…"]
+        );
+        run_item(&mut app, target.clone(), Action::FindMatch);
+        assert!(matches!(app.dialog, Some(entry::Dialog::Review(_))));
+        let connect = entry::review::Message::Connect;
+        let _ = app.update(AppMessage::Entry(entry::Message::Review(connect)));
+        let after = labels(&app, &target);
+        assert!(!after.contains(&"Find online match…".to_owned()));
+        // A song is matched through its own lookup, and has no such item.
+        let song = app.repo.library().entries.iter();
+        let song = song
+            .filter(|entry| entry.media == MediaType::Music)
+            .find(|entry| music::is_song(entry) && entry.source.is_none())
+            .map(|entry| Target::Entry(entry.id.clone()));
+        let song = labels(&app, &song.expect("a song"));
+        assert!(!song.contains(&"Find online match…".to_owned()));
     }
 
     #[test]

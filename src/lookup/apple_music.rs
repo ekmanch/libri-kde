@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use super::books::{ITunes, LARGE_ARTWORK, ROW_ARTWORK};
 use super::http::{int_at, str_at};
-use super::text::{same_title, title_words};
+use super::text::{minutes, same_title, title_words};
 use super::{
     ArtistHit, Failure, FailureKind, Hits, MATCHING_ARTISTS, Match, MusicList, MusicPage,
     MusicRequest, MusicScope, Record, Reply, Source, TrackInfo,
@@ -187,6 +187,11 @@ pub fn track_list(items: &[Value]) -> Vec<TrackInfo> {
             Some(TrackInfo {
                 id: format!("itunes:track:{}", int_at(item, "trackId")?),
                 title: str_at(item, "trackName")?.to_owned(),
+                length: int_at(item, "trackTimeMillis")
+                    .and_then(|millis| u32::try_from((millis + 500) / 1000).ok())
+                    .filter(|seconds| *seconds > 0)
+                    .map(minutes),
+                artist: str_at(item, "artistName").map(str::to_owned),
             })
         })
         .collect()

@@ -5,6 +5,7 @@
 pub mod artist;
 mod cover;
 pub mod pick;
+pub mod review;
 pub use cover::want_large;
 pub mod details;
 mod dialogs;
@@ -74,6 +75,9 @@ pub enum Dialog {
     FoundCover(String),
     /// An album's own track list, made by hand (`tracks`).
     Tracks(Box<tracks::Form>),
+    /// "Is this the same album?": an album beside its possible online
+    /// match (`review`).
+    Review(Box<review::Review>),
 }
 
 /// The cover viewer: the entry, and Pick a cover's state.
@@ -103,6 +107,9 @@ pub struct Form {
     /// The entry being edited; `None` adds a new one.
     pub editing: Option<String>,
     pub media: MediaType,
+    /// The form is only the lookup, for the online match of an album: a
+    /// pick goes to the Review dialog, and nothing is saved from here.
+    pub matching: Option<review::Search>,
     /// The lookup's query, and the match picked from its results.
     pub query: String,
     pub picked: Option<usize>,
@@ -702,6 +709,8 @@ pub enum Message {
     /// album without an online match, and what happens in it.
     EditTracks(String),
     Tracks(tracks::Message),
+    /// An album's possible online match: its card, and the Review dialog.
+    Review(review::Message),
     Add,
     /// Add with the type and the title typed: a series' "+ Add".
     AddWithTitle(MediaType, String),
@@ -939,6 +948,7 @@ impl Form {
         Form {
             editing: None,
             media,
+            matching: None,
             query: String::new(),
             picked: None,
             source: None,
@@ -2773,6 +2783,12 @@ fn handle(app: &mut App, message: Message) -> Task<AppMessage> {
         Message::RetryTracks(id) => app.artwork.retry_tracks(&id),
         Message::EditTracks(id) => tracks::open(app, &id),
         Message::Tracks(message) => return tracks::update(app, message),
+        Message::Review(message) => return review::update(app, message),
+        // The lookup alone, for an album's match: a pick goes back to the
+        // Review dialog, and there is nothing to save.
+        Message::Pick(index) if matching(app) => return review::picked(app, index),
+        Message::CancelLookAgain if matching(app) => review::back(app),
+        Message::Save | Message::Manual if matching(app) => {}
         Message::Add => {
             let media = app.library.single().unwrap_or(MediaType::Movies);
             app.dialog = Some(Dialog::Form(Box::new(Form::add(media))));
@@ -3011,6 +3027,11 @@ fn handle(app: &mut App, message: Message) -> Task<AppMessage> {
         app.library.close_popovers();
     }
     Task::none()
+}
+
+/// Whether the lookup is open alone, for an album's online match.
+fn matching(app: &App) -> bool {
+    matches!(&app.dialog, Some(Dialog::Form(form)) if form.matching.is_some())
 }
 
 /// A message for the open form (or the details' picker, which takes the
@@ -3317,6 +3338,10 @@ pub fn wanted(app: &App, wants: &mut Wants) {
         cover::found_wanted(app, key, wants);
         return;
     }
+    if let Some(Dialog::Review(review)) = &app.dialog {
+        review::wanted(app, review, wants);
+        return;
+    }
     let Some(Dialog::Form(form)) = &app.dialog else {
         return;
     };
@@ -3413,6 +3438,7 @@ fn change_cover(app: &mut App) -> Task<AppMessage> {
 pub fn music_lookup_open(app: &App) -> bool {
     matches!(&app.dialog, Some(Dialog::Form(form))
         if form.media == MediaType::Music
+            && form.matching.is_none()
             && (form.editing.is_none() || form.again)
             && form.picker.is_none()
             && !form.cover_dialog)
@@ -3697,6 +3723,11 @@ fn update_form(form: &mut Form, message: Message, ctx: &Context) -> Option<Vec<O
                 // Near the end of the music list, its next page comes.
                 if next + 3 >= form.matches().len() {
                     form.more_music(ctx);
+                }
+                // Only marked: a pick leaves the lookup (`matching`).
+                if form.matching.is_some() {
+                    form.picked = Some(next);
+                    return None;
                 }
                 return update_form(form, Message::Pick(next), ctx);
             }
@@ -4158,6 +4189,10 @@ pub fn dismiss_top(app: &mut App) -> bool {
             }
             true
         }
+        Some(Dialog::Form(form)) if form.matching.is_some() => {
+            review::back(app);
+            true
+        }
         Some(Dialog::Form(form)) => {
             if form.replace.take().is_none()
                 && form.new_tag.take().is_none()
@@ -4212,6 +4247,10 @@ pub fn confirm(app: &mut App) -> Task<AppMessage> {
         Some(Dialog::Form(form)) if form.replace.is_some() => Message::ReplaceGo,
         Some(Dialog::Form(form)) if form.split_dialog.is_some() => Message::UseSplit,
         Some(Dialog::Form(form)) if form.picker.is_some() => Message::ClosePicker,
+        Some(Dialog::Form(form)) if form.matching.is_some() => {
+            Message::Pick(form.picked.unwrap_or(0))
+        }
+        Some(Dialog::Review(_)) => Message::Review(review::Message::Connect),
         Some(Dialog::Form(form)) if form.picked.is_none() && !form.matches().is_empty() => {
             Message::Pick(0)
         }
@@ -4266,6 +4305,7 @@ pub fn overlay<'a>(app: &'a App, base: Element<'a, AppMessage>) -> Element<'a, A
         Dialog::Artist(view) => artist::view(app, view),
         Dialog::FoundCover(key) => cover::found_view(app, key),
         Dialog::Tracks(form) => tracks::view(app, form),
+        Dialog::Review(review) => review::view(app, review),
     });
     ui::modal(base, dialog, AppMessage::Entry(on_dismiss), &tokens)
 }
@@ -4783,6 +4823,7 @@ mod tests {
         let track = |n: usize, title: &str| crate::lookup::TrackInfo {
             id: format!("test:{n}"),
             title: title.into(),
+            ..Default::default()
         };
         // Far enough apart that the two pickers would not overlap.
         let titles = ["Them Bones", "Rooster", "Dam That River", "Rain When I Die"];

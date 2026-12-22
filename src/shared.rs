@@ -754,7 +754,7 @@ impl Edit {
 /// map sorts them, the file's order is the phone's, and a key this build
 /// does not know keeps its place.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Json {
+pub(crate) enum Json {
     Null,
     Bool(bool),
     Number(Number),
@@ -764,7 +764,7 @@ enum Json {
 }
 
 impl Json {
-    fn get(&self, key: &str) -> Option<&Json> {
+    pub(crate) fn get(&self, key: &str) -> Option<&Json> {
         match self {
             Json::Object(fields) => fields.iter().find(|(k, _)| k == key).map(|(_, v)| v),
             _ => None,
@@ -792,14 +792,14 @@ impl Json {
         }
     }
 
-    fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             Json::Text(value) => Some(value),
             _ => None,
         }
     }
 
-    fn as_u64(&self) -> Option<u64> {
+    pub(crate) fn as_u64(&self) -> Option<u64> {
         match self {
             Json::Number(value) => value.as_u64(),
             _ => None,
@@ -1030,12 +1030,17 @@ pub fn encode(settings: &Settings) -> String {
         extras(Some(name), &mut root);
     }
 
+    to_text(&Json::Object(root))
+}
+
+/// The text of a file beside the library: two-space indent and one
+/// trailing newline.
+pub(crate) fn to_text(json: &Json) -> String {
     let mut bytes = Vec::new();
     let mut serializer =
         Serializer::with_formatter(&mut bytes, PrettyFormatter::with_indent(b"  "));
-    Json::Object(root)
-        .serialize(&mut serializer)
-        .expect("settings always serialize");
+    json.serialize(&mut serializer)
+        .expect("JSON always serializes");
     let mut text = String::from_utf8(bytes).expect("serde_json writes UTF-8");
     text.push('\n');
     text

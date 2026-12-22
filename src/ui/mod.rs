@@ -507,6 +507,90 @@ pub fn sized_button<'a, Message: Clone + 'a>(
     .focusable(8.0, &tokens)
 }
 
+/// A button of a card in the details: 30 px, its label 13 px.
+pub fn card_button<'a, Message: Clone + 'a>(
+    label: impl text::IntoFragment<'a>,
+    kind: ButtonKind,
+    tokens: &Tokens,
+    on_press: Option<Message>,
+) -> Element<'a, Message> {
+    chip_button(
+        label,
+        kind,
+        (30.0, 12.0, size::SMALL, 7.0),
+        tokens,
+        on_press,
+    )
+}
+
+/// A 36 px button on a dialog in the dialogs' own color
+/// (`Tokens::dialog`), a neutral one with the selection gray under the
+/// pointer.
+pub fn dialog_button<'a, Message: Clone + 'a>(
+    label: impl text::IntoFragment<'a>,
+    kind: ButtonKind,
+    tokens: &Tokens,
+    on_press: Option<Message>,
+) -> Element<'a, Message> {
+    chip_button(label, kind, (36.0, 16.0, size::BODY, 8.0), tokens, on_press)
+}
+
+/// `card_button` and `dialog_button`: the height, the padding at the sides,
+/// the label's size and the corners.
+fn chip_button<'a, Message: Clone + 'a>(
+    label: impl text::IntoFragment<'a>,
+    kind: ButtonKind,
+    (height, side, label_size, radius): (f32, f32, f32, f32),
+    tokens: &Tokens,
+    on_press: Option<Message>,
+) -> Element<'a, Message> {
+    let tokens = *tokens;
+    button(
+        text(label)
+            .size(label_size)
+            .font(font::SEMIBOLD)
+            .height(Fill)
+            .align_y(Vertical::Center),
+    )
+    .height(height)
+    .padding(Padding::from([0.0, side]))
+    .on_press_maybe(on_press)
+    .style(move |_, status| {
+        let mut style = button_style(kind, &tokens, status);
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        if hovered && kind == ButtonKind::Neutral {
+            style.background = Some(Background::Color(tokens.selection));
+        }
+        style.border.radius = radius.into();
+        style
+    })
+    .focusable(radius, &tokens)
+}
+
+/// A link in the secondary gray, `height` px tall: what is there to be
+/// found, not to be pressed first ("Stop suggesting for this album"). The
+/// selection gray fills it under the pointer.
+pub fn quiet_link<'a, Message: Clone + 'a>(
+    label: impl text::IntoFragment<'a>,
+    height: f32,
+    tokens: &Tokens,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let (sub, fill) = (tokens.sub, tokens.selection);
+    button(text(label).size(12).height(Fill).align_y(Vertical::Center))
+        .height(height)
+        .padding(0)
+        .on_press(on_press)
+        .style(move |_, status| button::Style {
+            background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+                .then_some(Background::Color(fill)),
+            text_color: sub,
+            border: Border::default().rounded(4),
+            ..button::Style::default()
+        })
+        .focusable(4.0, tokens)
+}
+
 /// A labeled button that fills the width, its label centered: the plan
 /// form's footer.
 pub fn wide_button<'a, Message: Clone + 'a>(

@@ -27,7 +27,8 @@
 //! has the artist. `settings.json`
 //! beside the library goes the same way: its queued edits are made on
 //! the repo's copy as it is then (`shared::merged`), so a change made on
-//! the phone meanwhile is kept.
+//! the phone meanwhile is kept; and so does `matches.json`
+//! (`matches::merged`).
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -36,7 +37,7 @@ use crate::connection::Target;
 use crate::covers::artists::{self, MissingEdit};
 use crate::covers::{self, Change, backfill};
 use crate::github::{Client, Failure, FailureKind, PutResult, Reply, TreeEdit, TreeFile, blob_sha};
-use crate::shared;
+use crate::{matches, shared};
 
 /// What the commit does to one cover file, by its path in the repo.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +68,8 @@ pub struct Plan {
     /// The edits to `settings.json` beside the library, merged like the
     /// missing record's.
     pub settings: Vec<shared::Edit>,
+    /// The edits to `matches.json` beside the library, merged too.
+    pub matches: Vec<matches::Edit>,
     /// The paths in the repo, among `edits`, of the photos fetched again
     /// at a sharper size: each still has to pass `keep_picked`.
     pub sharper: Vec<String>,
@@ -109,6 +112,7 @@ pub fn plan_guarded(
     let mut guards: HashMap<String, &Change> = HashMap::new();
     let mut missing = Vec::new();
     let mut settings = Vec::new();
+    let mut matches = Vec::new();
     for change in changes {
         match change {
             Change::Put { path, .. } => {
@@ -125,6 +129,7 @@ pub fn plan_guarded(
             }
             Change::Missing(edit) => missing.push(edit.clone()),
             Change::Settings(edit) => settings.push(edit.clone()),
+            Change::Matches(edit) => matches.push(edit.clone()),
             Change::Upload { path } => {
                 ends.insert(full(path), Some(Edit::Upload(path.clone())));
             }
@@ -216,6 +221,7 @@ pub fn plan_guarded(
         dropped,
         missing,
         settings,
+        matches,
         sharper,
     }
 }
@@ -291,6 +297,10 @@ pub fn adds_photo(root: &str, edits: &[(String, Edit)]) -> bool {
     })
 }
 
+/// A file beside the library with its queued edits made on the text the
+/// repo has: the new text, or none when they change nothing.
+type Merge<'a> = dyn Fn(Option<&str>) -> Result<Option<String>, String> + 'a;
+
 /// Makes the commit on `target`'s branch: `library` as the library file
 /// when it changed, and `changes` to the cover files, whose uploads are
 /// read from `covers_dir`. `expected` is the blob the library file must
@@ -363,23 +373,31 @@ pub fn run(
             edits.push((at, TreeEdit::Text(text)));
         }
     }
-    if !plan.settings.is_empty() {
-        let at = shared::path_beside(&target.file);
+    // The files beside the library: each queued edit is made on the
+    // repo's copy as it is now.
+    let mut beside = |at: String, merged: &Merge<'_>| -> Reply<()> {
         let theirs = match tree.iter().any(|file| file.path == at) {
             true => client.file_raw(&at, &target.branch, None)?,
             false => None,
         };
         let theirs = theirs.as_ref().map(|raw| raw.text().unwrap_or("not UTF-8"));
-        match shared::merged(theirs, &plan.settings) {
+        match merged(theirs) {
             Ok(Some(text)) => edits.push((at, TreeEdit::Text(text))),
             Ok(None) => {}
             // Another version's file, or one edited by hand into
             // something else: it stands, and the changes stay on this
             // computer.
-            Err(error) => {
-                eprintln!("libri: sync: settings.json on GitHub is left as it is: {error}")
-            }
+            Err(error) => eprintln!("libri: sync: {at} on GitHub is left as it is: {error}"),
         }
+        Ok(())
+    };
+    if !plan.settings.is_empty() {
+        let at = shared::path_beside(&target.file);
+        beside(at, &|theirs| shared::merged(theirs, &plan.settings))?;
+    }
+    if !plan.matches.is_empty() {
+        let at = matches::path_beside(&target.file);
+        beside(at, &|theirs| matches::merged(theirs, &plan.matches))?;
     }
     let dropped = plan.dropped;
     for (path, edit) in plan.edits {
@@ -791,6 +809,22 @@ mod tests {
         let settings = shared::decode(&text).unwrap();
         assert!(settings.timeline && !settings.seasonal);
         assert!(settings.not_interested.contains("tmdb:movie:1"));
+    }
+
+    #[test]
+    fn matches_edits_are_set_aside_for_their_own_file() {
+        let decline = matches::Edit::Decline {
+            id: "music/a".into(),
+            source: "deezer:album:1".into(),
+        };
+        let changes = [
+            Change::Matches(decline.clone()),
+            Change::Settings(shared::Edit::Timeline(true)),
+        ];
+        let plan = plan_guarded(&tree(&[]), "covers", &changes, &|_| None);
+        assert_eq!(plan.matches, [decline]);
+        assert_eq!(plan.settings, [shared::Edit::Timeline(true)]);
+        assert!(plan.edits.is_empty());
     }
 
     #[test]

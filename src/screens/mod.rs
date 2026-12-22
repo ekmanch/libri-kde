@@ -122,6 +122,9 @@ pub fn details_wants(app: &App, id: &str, wants: &mut Wants) {
     {
         entry::want_large(app, url, wants);
     }
+    if let Some(found) = app.album_matches.suggestion(entry, &app.matches.matches) {
+        wants.images.extend(found.candidate.cover_url.clone());
+    }
     if entry.series.is_some() && entry.can_have_series() {
         wants.series.push(entry.id.clone());
     }

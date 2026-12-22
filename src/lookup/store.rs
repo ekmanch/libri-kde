@@ -50,6 +50,27 @@ pub struct Stores {
     dir: Option<PathBuf>,
 }
 
+/// A track as the cache files hold it.
+pub fn track_to_json(track: &TrackInfo) -> Value {
+    let mut json = json!({"id": track.id, "title": track.title});
+    if let Some(length) = &track.length {
+        json["length"] = json!(length);
+    }
+    if let Some(artist) = &track.artist {
+        json["artist"] = json!(artist);
+    }
+    json
+}
+
+pub fn track_from_json(json: &Value) -> Option<TrackInfo> {
+    Some(TrackInfo {
+        id: str_at(json, "id")?.to_owned(),
+        title: str_at(json, "title")?.to_owned(),
+        length: str_at(json, "length").map(str::to_owned),
+        artist: str_at(json, "artist").map(str::to_owned),
+    })
+}
+
 /// One file per id: "tmdb-tv-1399.json".
 pub fn file_name_for(source: &str) -> String {
     let safe: String = source
@@ -248,12 +269,7 @@ impl Stores {
         }
         Some(
             objects_at(&json, "tracks")
-                .filter_map(|item| {
-                    Some(TrackInfo {
-                        id: str_at(item, "id")?.to_owned(),
-                        title: str_at(item, "title")?.to_owned(),
-                    })
-                })
+                .filter_map(track_from_json)
                 .collect(),
         )
     }
@@ -265,7 +281,7 @@ impl Stores {
         let _ = file.write(&json!({
             "source": album_source,
             "fetched": Timestamp::now().to_rfc3339(),
-            "tracks": tracks.iter().map(|t| json!({"id": t.id, "title": t.title})).collect::<Vec<_>>(),
+            "tracks": tracks.iter().map(track_to_json).collect::<Vec<_>>(),
         }));
     }
 
@@ -628,10 +644,20 @@ mod tests {
             Timestamp(0)
         );
 
-        let tracks = vec![TrackInfo {
-            id: "deezer:track:1".into(),
-            title: "Them Bones".into(),
-        }];
+        let tracks = vec![
+            TrackInfo {
+                id: "deezer:track:1".into(),
+                title: "Them Bones".into(),
+                length: Some("2:30".into()),
+                artist: Some("Alice in Chains".into()),
+            },
+            // As a file from before lengths and artists has it.
+            TrackInfo {
+                id: "deezer:track:2".into(),
+                title: "Dam That River".into(),
+                ..TrackInfo::default()
+            },
+        ];
         stores.write_tracks("deezer:album:9", &tracks);
         assert_eq!(stores.read_tracks("deezer:album:9").unwrap(), tracks);
         assert!(stores.read_tracks("deezer:album:8").is_none());

@@ -1,6 +1,7 @@
 //! Libri for the desktop (KDE Plasma): the front end for a personal media
 //! library kept as `library.json` in a GitHub repo.
 
+pub mod album_match;
 pub mod animation;
 pub mod app;
 pub mod artwork;
@@ -19,6 +20,7 @@ pub mod just_released;
 pub mod keep;
 pub mod keymap;
 pub mod lookup;
+pub mod matches;
 pub mod model;
 pub mod movie_dates;
 pub mod music;

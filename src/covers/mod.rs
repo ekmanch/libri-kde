@@ -269,6 +269,9 @@ pub enum Change {
     /// file but goes out the same way: merged into the repo's copy when
     /// the commit is made (`shared::merged`).
     Settings(crate::shared::Edit),
+    /// A change to `matches.json` beside the library, merged into the
+    /// repo's copy in the same way (`matches::merged`).
+    Matches(crate::matches::Edit),
 }
 
 impl Change {
@@ -294,6 +297,11 @@ impl Change {
             Change::Settings(edit) => {
                 let mut json = edit.to_json();
                 json["change"] = json!("settings");
+                json
+            }
+            Change::Matches(edit) => {
+                let mut json = edit.to_json();
+                json["change"] = json!("matches");
                 json
             }
         }
@@ -332,8 +340,15 @@ impl Change {
             }),
             "missing" => MissingEdit::from_json(json).map(Change::Missing),
             "settings" => crate::shared::Edit::from_json(json).map(Change::Settings),
+            "matches" => crate::matches::Edit::from_json(json).map(Change::Matches),
             _ => None,
         }
+    }
+
+    /// Whether the change is to a file of `covers/`, not to one of the
+    /// files beside the library that go out with them.
+    pub fn is_cover(&self) -> bool {
+        !matches!(self, Change::Settings(_) | Change::Matches(_))
     }
 
     /// The fixed-name path the change writes or deletes on a condition.
@@ -744,7 +759,7 @@ impl Covers {
             Change::Delete { path } | Change::Remove { path, .. } => {
                 files.retain(|file| file.path != *path)
             }
-            Change::Missing(_) | Change::Settings(_) => {}
+            Change::Missing(_) | Change::Settings(_) | Change::Matches(_) => {}
             Change::Move { from, to } => {
                 if let Some(at) = files.iter().position(|file| file.path == *from) {
                     let mut moved = files.remove(at);
@@ -785,7 +800,8 @@ impl Covers {
             Change::Upload { .. }
             | Change::Put { .. }
             | Change::Sharpen { .. }
-            | Change::Settings(_) => {}
+            | Change::Settings(_)
+            | Change::Matches(_) => {}
             Change::Delete { path } | Change::Remove { path, .. } => {
                 if let Some(local) = self.local_path(path) {
                     let _ = crate::storage::remove_if_exists(&local);

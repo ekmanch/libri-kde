@@ -9,7 +9,10 @@ use super::{
     Match, MusicList, MusicPage, MusicRequest, MusicScope, Record, Reply, SeriesPart, SeriesParts,
     Source, TrackInfo,
 };
-use crate::model::{Date, Entry, EntryKind, MediaType, Released, Season, Series, text};
+use crate::album_match::Candidate;
+use crate::model::{
+    Date, Entry, EntryKind, EntryStatus, MediaType, Released, Season, Series, Track, text,
+};
 use crate::public_rating::{Ask, Provider, PublicRating};
 
 /// One match of the catalog, as a constant.
@@ -575,9 +578,174 @@ pub fn track_list(artist: &str, album: &str) -> Option<Vec<TrackInfo>> {
                 .map(|(i, title)| TrackInfo {
                     id: format!("fake:track:{}:{}", text::slugify(album), i + 1),
                     title: (*title).to_owned(),
+                    ..TrackInfo::default()
                 })
                 .collect()
         })
+}
+
+/// The compilations the fake suggests as an album's online match
+/// (`album_match`), the design's among them: Irish Pub Songs as the owner
+/// has it but for two songs and one spelling, and another album of the
+/// same name. The title, the year, the id, and each track with its
+/// seconds.
+type CompilationRow = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [(&'static str, u32)],
+);
+
+const COMPILATIONS: &[CompilationRow] = &[
+    (
+        "Irish Pub Songs",
+        "1999",
+        "fake:album:irish-pub-songs",
+        &[
+            ("The Irish Rover", 257),
+            ("Whiskey in the Jar", 235),
+            ("The Wild Rover", 244),
+            ("Dirty Ol' Town", 250),
+            ("Molly Malone", 256),
+            ("The Fields of Athenry", 188),
+            ("The Black Velvet Band", 271),
+            ("Danny Boy", 203),
+            ("The Leaving of Liverpool", 214),
+            ("Finnegan's Wake", 178),
+            ("Seven Drunken Nights", 246),
+            ("The Rocky Road to Dublin", 159),
+            ("Galway Bay", 192),
+            ("I'll Tell Me Ma", 141),
+            ("Star of the County Down", 197),
+            ("Whiskey, You're the Devil", 168),
+        ],
+    ),
+    (
+        "Irish Pub Songs",
+        "2012",
+        "fake:album:irish-pub-songs-2012",
+        &[
+            ("The Foggy Dew", 221),
+            ("Carrickfergus", 262),
+            ("The Irish Rover", 249),
+            ("Raglan Road", 243),
+        ],
+    ),
+];
+
+/// The design's example album as its owner saved it: Irish Pub Songs, a
+/// compilation of 1999 with 16 tracks entered by hand and no online match,
+/// one of them rated. The first of `COMPILATIONS` is its match.
+pub fn irish_pub_songs() -> Entry {
+    let tracks = [
+        ("The Irish Rover", "4:17"),
+        ("Whiskey in the Jar", "3:55"),
+        ("The Wild Rover", "4:04"),
+        ("Dirty Old Town", "4:10"),
+        ("Molly Malone", "4:16"),
+        ("The Fields of Athenry", "3:08"),
+        ("Black Velvet Band", "4:31"),
+        ("Danny Boy", "3:23"),
+        ("The Leaving of Liverpool", "3:34"),
+        ("Finnegan's Wake", "2:58"),
+        ("Seven Drunken Nights", "4:06"),
+        ("The Rocky Road to Dublin", "2:39"),
+        ("Galway Bay", "3:12"),
+        ("I'll Tell Me Ma", "2:21"),
+        ("The Holy Ground", "3:05"),
+        ("The Parting Glass", "2:44"),
+    ];
+    let tracks = tracks
+        .into_iter()
+        .zip(1..)
+        .map(|((title, length), n)| Track {
+            n: Some(n),
+            title: title.to_owned(),
+            length: Some(length.to_owned()),
+            rating: (title == "Whiskey in the Jar").then_some(9),
+            ..Track::default()
+        });
+    Entry {
+        id: "music/irish-pub-songs-various-artists".to_owned(),
+        media: MediaType::Music,
+        kind: Some(EntryKind::Album),
+        title: "Irish Pub Songs".to_owned(),
+        creator: Some("Various Artists".to_owned()),
+        released: Released::parse("1999"),
+        status: EntryStatus::Done,
+        rating: None,
+        tags: Vec::new(),
+        tag_categories: None,
+        note: String::new(),
+        description: String::new(),
+        seasonal_only: false,
+        added: Date::parse("2026-12-01").expect("a date"),
+        source: None,
+        tmdb: None,
+        cover_from: None,
+        cover_keep_mine: None,
+        platform: None,
+        formats: None,
+        pages: None,
+        series: None,
+        album: None,
+        tracks: Some(tracks.collect()),
+        seasons_from: None,
+        seasons: None,
+    }
+}
+
+/// The match the fake finds for it.
+pub fn irish_pub_songs_match() -> Candidate {
+    let row = &COMPILATIONS[0];
+    Candidate {
+        tracks: tracks_by_source(row.2),
+        ..Candidate::of(&compilation_match(row), None)
+    }
+}
+
+fn compilation_match(row: &CompilationRow) -> Match {
+    let (title, released, source, _) = *row;
+    Match {
+        creator: Some("Various Artists".to_owned()),
+        released: Released::parse(released),
+        kind: Some(EntryKind::Album),
+        record: Some(Record::Compilation),
+        cover_url: Some(format!("fake://cover/{source}")),
+        ..Match::new(MediaType::Music, title, source)
+    }
+}
+
+/// The track list of an album the fake's searches find, by its id.
+fn tracks_by_source(source: &str) -> Vec<TrackInfo> {
+    let track = |n: usize, title: &str, seconds: u32, artist: Option<&str>| TrackInfo {
+        id: format!("fake:track:{}:{}", text::slugify(source), n + 1),
+        title: title.to_owned(),
+        length: Some(super::text::minutes(seconds)),
+        artist: artist.map(str::to_owned),
+    };
+    if let Some(row) = COMPILATIONS.iter().find(|row| row.2 == source) {
+        let tracks = row.3.iter().enumerate();
+        return tracks.map(|(n, (t, s))| track(n, t, *s, None)).collect();
+    }
+    if let Some((artist, album, .., songs)) = ALBUMS.iter().find(|row| row.3 == source) {
+        let songs = songs.iter().enumerate();
+        return songs
+            .map(|(n, song)| track(n, song, duration_of(song, album), Some(artist)))
+            .collect();
+    }
+    EXTENDED
+        .iter()
+        .filter(|row| format!("itunes:album:{}", row.6) == source)
+        .enumerate()
+        .map(|(n, row)| track(n, row.0, duration_of(row.0, row.2), Some(row.1)))
+        .collect()
+}
+
+/// Whether the album stands for one with an online match: the fixture's
+/// albums carry no `source`, and the fake lists the tracks of some.
+pub fn stands_linked(entry: &Entry) -> bool {
+    track_list(crate::music::artist_of(entry), &entry.title).is_some()
 }
 
 /// The parts of a series of `media`, in series order, when the fake knows
@@ -1316,7 +1484,17 @@ pub fn music_page(request: &MusicRequest, limit: usize) -> MusicPage {
                 .iter()
                 .filter(|row| holds(row.0, &query) || holds(row.1, &query));
             let rows = match request.scope {
-                MusicScope::Albums => albums.map(album_match).collect(),
+                MusicScope::Albums => albums
+                    .map(album_match)
+                    .chain(
+                        COMPILATIONS
+                            .iter()
+                            .filter(|row| {
+                                holds(row.0, &query) || query.contains(&row.0.to_lowercase())
+                            })
+                            .map(compilation_match),
+                    )
+                    .collect(),
                 MusicScope::Songs => ALBUMS
                     .iter()
                     .flat_map(song_matches)
@@ -1729,8 +1907,22 @@ impl Source for Fake {
         true
     }
 
-    fn album_tracks(&self, _album_source: &str) -> Reply<Vec<TrackInfo>> {
-        Ok(Vec::new())
+    fn album_tracks(&self, album_source: &str) -> Reply<Vec<TrackInfo>> {
+        Ok(tracks_by_source(album_source))
+    }
+
+    /// The compilations alone, so no album of the fixture is suggested a
+    /// match: those the fake has a track list for stand for linked ones.
+    fn albums_titled(
+        &self,
+        title: &str,
+        _artist: Option<&str>,
+    ) -> Reply<Vec<(Match, Option<u32>)>> {
+        Ok(COMPILATIONS
+            .iter()
+            .filter(|row| row.0.eq_ignore_ascii_case(title))
+            .map(|row| (compilation_match(row), Some(row.3.len() as u32)))
+            .collect())
     }
 
     fn music_page(&self, request: &MusicRequest, limit: usize) -> Reply<MusicPage> {
@@ -1753,10 +1945,12 @@ impl Source for Fake {
     }
 
     fn album_released(&self, album_source: &str) -> Reply<Option<Released>> {
-        Ok(ALBUMS
-            .iter()
-            .find(|row| row.3 == album_source)
-            .and_then(|row| Released::parse(row.2)))
+        let albums = ALBUMS.iter().map(|row| (row.3, row.2));
+        let compilations = COMPILATIONS.iter().map(|row| (row.2, row.1));
+        Ok(albums
+            .chain(compilations)
+            .find(|(source, _)| *source == album_source)
+            .and_then(|(_, released)| Released::parse(released)))
     }
 }
 

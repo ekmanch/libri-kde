@@ -569,6 +569,10 @@ pub struct Tokens {
     /// The amber of a warning (the token expiry dialog), and its disc.
     pub warning: Color,
     pub warning_fill: Color,
+    /// What differs between an album and its online match, in the Review
+    /// dialog (`screens::entry::review`): the Halloween orange, and on
+    /// Light a darker one that reads on white.
+    pub differs: Color,
     /// The faint red card fill behind an error state.
     pub danger_fill: Color,
 }
@@ -676,6 +680,7 @@ impl Tokens {
             warning,
             warning_fill: pick(hex(0xFDEBD9), hex(0xF2B544).scale_alpha(0.16)),
             danger_fill: faint(danger),
+            differs: pick(hex(0xC9611A), HALLOWEEN),
             scrim: pick(
                 Color::from_rgba8(20, 22, 28, 0.32),
                 Color::from_rgba8(8, 9, 10, 0.62),

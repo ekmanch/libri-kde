@@ -30,6 +30,9 @@ fn msg(message: Message) -> AppMessage {
 pub fn view<'a>(app: &'a App, form: &'a Form) -> Element<'a, AppMessage> {
     let tokens = app.tokens();
     let adding = form.editing.is_none();
+    if form.matching.is_some() {
+        return matching_view(app, form, &tokens);
+    }
 
     let mut body = Row::new().height(Fill);
     if adding || form.again {
@@ -97,6 +100,33 @@ pub fn view<'a>(app: &'a App, form: &'a Form) -> Element<'a, AppMessage> {
         msg(Message::ReplaceCancel),
         &tokens,
     )
+}
+
+/// The lookup alone, to pick an album's online match by hand ("Look for
+/// another…", or "Find online match…" without a clear one).
+fn matching_view<'a>(app: &'a App, form: &'a Form, tokens: &Tokens) -> Element<'a, AppMessage> {
+    let header = container(
+        row![
+            text("Find online match").size(18).font(font::BOLD),
+            space::horizontal(),
+            ui::icon_button(Icon::Close, 12.0, tokens, msg(Message::Close)),
+        ]
+        .align_y(Center),
+    )
+    .height(52)
+    .padding(Padding::ZERO.left(18).right(14))
+    .align_y(Center);
+    let tokens = *tokens;
+    let panel = container(column![header, lookup(app, form, &tokens)])
+        .width(MATCHING_WIDTH)
+        .max_height(640)
+        .height(Fill)
+        .clip(true)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(tokens.dialog_chrome)),
+            ..ui::panel_style(&tokens, 14.0)
+        });
+    container(panel).padding([30, 40]).center(Fill).into()
 }
 
 /// The details pane's "+ Tag": the tag picker alone over the library,
@@ -445,6 +475,8 @@ fn lookup<'a>(app: &'a App, form: &'a Form, tokens: &Tokens) -> Element<'a, AppM
             let (head, busy) = music_head(form, scope);
             waiting = busy;
             head
+        } else if form.matching.is_some() {
+            "Pick the album. You compare it with yours before they are connected.".to_owned()
         } else if again {
             "Pick a match. It replaces the creator, year, description and pages; your title, note, \
          status and tags stay."
@@ -695,10 +727,12 @@ fn lookup<'a>(app: &'a App, form: &'a Form, tokens: &Tokens) -> Element<'a, AppM
     if form.media == MediaType::Games {
         pane = pane.push(platform_filter(app, form, tokens));
     }
-    if music {
+    if music && form.matching.is_none() {
         let scopes = [("Albums", MusicScope::Albums), ("Songs", MusicScope::Songs)]
             .map(|(label, s)| (label, scope == s, msg(Message::Kind(s.kind()))));
         pane = pane.push(container(ui::segmented(scopes, 30.0, tokens)).width(192));
+    }
+    if music {
         // While the lists are the second catalog's, the banner says so
         // and leads back.
         if on_extended {
@@ -727,11 +761,18 @@ fn lookup<'a>(app: &'a App, form: &'a Form, tokens: &Tokens) -> Element<'a, AppM
         pane = pane.push(extended_line(app, extended, tokens));
     }
     pane = pane.push(container(foot).center_x(Fill));
-    let chrome = tokens.dialog_chrome;
+    // Alone in its dialog, the lookup is the dialog's width, under its
+    // title, and leaves the surface with its round corners to it.
+    let (width, padding, chrome) = if form.matching.is_some() {
+        let padding = Padding::new(18.0).top(4);
+        (MATCHING_WIDTH, padding, iced::Color::TRANSPARENT)
+    } else {
+        (380.0, Padding::new(18.0), tokens.dialog_chrome)
+    };
     container(pane)
-        .width(380)
+        .width(width)
         .height(Fill)
-        .padding(18)
+        .padding(padding)
         .style(move |_| container::background(chrome))
         .into()
 }
@@ -827,10 +868,6 @@ fn row_link<'a>(label: String, on_press: AppMessage, tokens: &Tokens) -> Element
 }
 
 /// A song's length as "4:17".
-fn minutes(seconds: u32) -> String {
-    format!("{}:{:02}", seconds / 60, seconds % 60)
-}
-
 /// One release of a song, in its releases' list: the album's cover and
 /// name, "Album · 1977 · 4:17", and a badge: "Original" on the first, in
 /// the accent, and what the others are ("Compilation", "Live", "Deluxe",
@@ -858,7 +895,7 @@ fn version_row<'a>(
             .to_owned(),
     ];
     parts.extend(form.music.released(found).map(|r| r.year.to_string()));
-    parts.extend(found.duration.map(minutes));
+    parts.extend(found.duration.map(lookup::text::minutes));
     let words = column![
         text(found.album.as_deref().unwrap_or(&found.title))
             .size(14.5)
@@ -1480,6 +1517,8 @@ fn form_cover(app: &App, form: &Form) -> (Option<iced::widget::image::Handle>, C
 
 /// The lookup field's id, focused when the dialog opens.
 pub const LOOKUP_ID: &str = "entry-lookup";
+/// The lookup alone in its dialog (`matching_view`).
+const MATCHING_WIDTH: f32 = 460.0;
 /// The lookup's list of rows.
 pub const LOOKUP_LIST_ID: &str = "entry-lookup-list";
 /// The filter of an artist's songs, focused when their list opens.

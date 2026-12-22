@@ -197,6 +197,57 @@ fn a_cover_is_resolved_and_its_image_fetched() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The match suggested for an album without one: Mezzanine with its tracks
+/// typed by hand, a typo among them, finds the album and not its deluxe
+/// edition; a compilation with hundreds of namesakes finds nothing that
+/// does not share its songs.
+#[test]
+#[ignore = "asks the real providers; run with --ignored"]
+fn an_albums_match_is_found_by_its_tracks() {
+    use libri::album_match;
+    use libri::model::{Released, Track};
+    let service = Service::real(&Keys::load(), None);
+    let own = libri::lookup::fake::irish_pub_songs();
+    let found = album_match::look(&service, &own, &[]).unwrap();
+    println!("Irish Pub Songs: {:?}", found.map(|f| f.source));
+    let mut album = own;
+    album.id = "music/mezzanine-massive-attack".into();
+    album.title = "Mezzanine".into();
+    album.creator = Some("Massive Attack".into());
+    album.released = Released::parse("1998");
+    let titles = [
+        "Angel",
+        "Risingson",
+        "Teardop",
+        "Inertia Creeps",
+        "Exchange",
+        "Dissolved Girl",
+        "Man Next Door",
+        "Black Milk",
+        "Mezzanine",
+        "Group Four",
+        "(Exchange)",
+    ];
+    let tracks = titles.iter().zip(1..).map(|(title, n)| Track {
+        n: Some(n),
+        title: (*title).to_owned(),
+        ..Track::default()
+    });
+    album.tracks = Some(tracks.collect());
+    let found = album_match::look(&service, &album, &[]).unwrap();
+    let found = found.expect("a clear winner");
+    let matched = album_match::matched(&album, &found);
+    println!("{} · {} · {matched} of 11", found.source, found.summary());
+    println!("{:?} {:?}", found.cover_url, found.tracks.first());
+    assert!(found.source.starts_with("deezer:album:"));
+    assert_eq!(found.tracks.len(), 11);
+    assert!(matched >= 10);
+    // Declined, it never comes again.
+    let declined = [found.source.clone()];
+    let next = album_match::look(&service, &album, &declined).unwrap();
+    assert_ne!(next.map(|next| next.source), Some(found.source));
+}
+
 /// Frieren as the phone's standing check leaves it: an anime whose
 /// `cover_from` is its TMDB show. The desktop shows that poster, the
 /// AniList cover once it is picked under the entry's own id, and offers

@@ -1,6 +1,7 @@
-//! The Tracks dialog: an album's own track list, made by hand. Only an
-//! album without an online match has one; a matched album's list is
-//! fetched and never stored. Numbered rows (a title, an optional length,
+//! The Tracks dialog: an album's own track list, made by hand. An album
+//! without an online match has one, and one that was connected to its match
+//! may keep it: it wins over the fetched list, which is never stored.
+//! Numbered rows (a title, an optional length,
 //! ✕, the grip to drag a row to another place), "+ Add track", and Paste
 //! a list, where every line becomes a track. Nothing reaches the library
 //! until Save; a row keeps its rating through a rename and a move.
@@ -331,12 +332,15 @@ pub fn view<'a>(app: &'a App, form: &'a Form) -> Element<'a, AppMessage> {
         Some(artist) => format!("{} · {artist}. ", album.title),
         None => format!("{}. ", album.title),
     });
-    let lead = text(format!(
-        "{name}This album has no online match, so the list is yours to keep. Saved with the album in library.json."
-    ))
-    .size(13.5)
-    .line_height(1.45)
-    .color(tokens.sub);
+    let why = if album.is_some_and(|album| album.source.is_some()) {
+        "This list is your own, so it shows instead of the online one."
+    } else {
+        "This album has no online match, so the list is yours to keep."
+    };
+    let lead = text(format!("{name}{why} Saved with the album in library.json."))
+        .size(13.5)
+        .line_height(1.45)
+        .color(tokens.sub);
 
     let mut rows = Column::new().spacing(ROW_GAP);
     for (index, track) in form.rows.iter().enumerate() {

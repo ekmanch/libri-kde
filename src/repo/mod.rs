@@ -72,12 +72,20 @@ pub enum Operation {
         id: String,
         status: EntryStatus,
     },
-    /// Keeps the online match found for an entry that had none, so every
-    /// device reads the same one: `source` is set only while it is null,
-    /// and a match the owner picked meanwhile stays.
-    SetSource {
+    /// Links an album to the online match the owner confirmed (Connect in
+    /// the Review dialog), the only change that gives an entry a match on
+    /// its own. The whole answer is one change: `source` is the match's
+    /// id; with `keep_cover` the album's own cover stays (one of the
+    /// owner's files for good, `cover_keep_mine`), without it the
+    /// match's cover is used; `tracks` is the list to store in place of
+    /// the album's (its ratings on the match's tracks), `None` leaving it
+    /// as it is. An album linked meanwhile on another device stays as it
+    /// is.
+    ConnectAlbum {
         id: String,
         source: String,
+        keep_cover: bool,
+        tracks: Option<Vec<Track>>,
     },
     SetRating {
         id: String,
@@ -156,8 +164,9 @@ pub enum Operation {
         rating: Option<u8>,
     },
     /// Replaces an album's own track list, made by hand for an album
-    /// without an online match: the tracks in order, numbered from 1 here,
-    /// each with the rating it carries. An empty list stores none.
+    /// without an online match (and kept by one that was linked since):
+    /// the tracks in order, numbered from 1 here, each with the rating it
+    /// carries. An empty list stores none.
     SetTracks {
         album: String,
         tracks: Vec<Track>,
@@ -244,7 +253,7 @@ impl Operation {
         match self {
             Operation::UpdateEntry(entry) => Some(&entry.id),
             Operation::SetStatus { id, .. }
-            | Operation::SetSource { id, .. }
+            | Operation::ConnectAlbum { id, .. }
             | Operation::SetRating { id, .. }
             | Operation::SetTags { id, .. }
             | Operation::SetNote { id, .. }
@@ -280,7 +289,9 @@ impl Operation {
             Operation::SetStatus { id, status } => {
                 format!("Mark {} as {}", title(id), status_word(Some(*status)))
             }
-            Operation::SetSource { id, .. } => format!("Keep the online match of {}", title(id)),
+            Operation::ConnectAlbum { id, .. } => {
+                format!("Connect {} to its online match", title(id))
+            }
             Operation::SetRating {
                 id,
                 rating: Some(rating),
@@ -458,8 +469,31 @@ impl Operation {
                 library.remove_unused_tags();
             }
             Operation::SetStatus { id, status } => entry_mut(library, &id)?.status = status,
-            Operation::SetSource { id, source } => {
-                entry_mut(library, &id)?.source.get_or_insert(source);
+            Operation::ConnectAlbum {
+                id,
+                source,
+                keep_cover,
+                tracks,
+            } => {
+                let rating = tracks.iter().flatten().filter_map(|t| t.rating);
+                if let Some(rating) = rating.clone().find(|r| !(1..=10).contains(r)) {
+                    return Err(RepoError::InvalidRating(rating));
+                }
+                let album = entry_mut(library, &id)?;
+                // Linked on another device meanwhile: that answer stays.
+                if album.source.is_some() {
+                    return Ok(());
+                }
+                album.source = Some(source);
+                if !keep_cover {
+                    album.cover_from = None;
+                    album.cover_keep_mine = None;
+                } else if crate::covers::is_repo(album.cover_from.as_deref()) {
+                    album.cover_keep_mine = Some(true);
+                }
+                if let Some(tracks) = tracks {
+                    album.tracks = (!tracks.is_empty()).then_some(tracks);
+                }
             }
             Operation::SetRating { id, rating } => {
                 if rating.is_some_and(|r| !(1..=10).contains(&r)) {

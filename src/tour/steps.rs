@@ -1051,6 +1051,35 @@ fn details(steps: &mut Steps, picks: &Picks) {
         &picks.unmatched,
         |c, album| c.details(album),
     );
+    // The design's album, whose match only the fake knows: added to the
+    // copy in memory, with the match as the look would have found it.
+    for (name, about, message) in [
+        (
+            "match-card",
+            "An album with a possible online match: the card in its details",
+            None,
+        ),
+        (
+            "match-review",
+            "The Review dialog: an album beside its possible online match",
+            Some(entry::review::Message::Open as fn(String) -> entry::review::Message),
+        ),
+    ] {
+        steps.add("details", name, about, move |c| {
+            // An id of its own: the owner may have the real one.
+            let mut album = crate::lookup::fake::irish_pub_songs();
+            album.id = "music/irish-pub-songs-tour".into();
+            let picked = Picked::of(&album);
+            c.app.apply(crate::repo::Operation::AddEntry(album.clone()));
+            let found = crate::lookup::fake::irish_pub_songs_match();
+            let matches = c.app.matches.matches.clone();
+            c.app.album_matches.remember(&album, &matches, found);
+            c.details(&picked);
+            if let Some(message) = message {
+                c.entry(entry::Message::Review(message(picked.id.clone())));
+            }
+        });
+    }
     // Seasons.
     steps.with(
         "details",
