@@ -37,7 +37,7 @@ use crate::model::{
     Season, Series, TagCategory, TagPicks, text,
 };
 use crate::music;
-use crate::repo::Operation;
+use crate::repo::{Operation, TrackPlace};
 use crate::screens::library::DetailsPop;
 use crate::tags::{self, PickerMessage, PickerState};
 use crate::ui;
@@ -498,6 +498,8 @@ pub struct Context<'a> {
     /// The lookup id the edited entry was matched to on this computer,
     /// when it carries none itself.
     pub matched: Option<String>,
+    /// The fetched track lists, for the disc of a song rated on its album.
+    pub artwork: &'a crate::artwork::Artwork,
 }
 
 impl Context<'_> {
@@ -698,11 +700,17 @@ pub enum Message {
     ToggleDetailsRating,
     /// An album track's rating picker, by the track's row in the list.
     ToggleTrackRating(usize),
+    /// A rating picked there, with how the track is found among the
+    /// stored ones.
     RateTrack {
         album: String,
         title: String,
+        track_id: Option<String>,
+        place: TrackPlace,
         rating: Option<u8>,
     },
+    /// A disc's row in the details: opens or closes it.
+    ToggleDisc(String, u32),
     /// Retry on "Couldn't load the track list.".
     RetryTracks(String),
     /// "+ Add tracks manually" and Edit tracks: the Tracks dialog on an
@@ -2600,6 +2608,7 @@ impl Form {
             series: None,
             kind: None,
             album: None,
+            disc_names: None,
             tracks: None,
             seasons_from: None,
             seasons: None,
@@ -2713,6 +2722,7 @@ impl Form {
             .then(|| album.to_owned());
         if !is(MediaType::Music) || self.kind == EntryKind::Song {
             entry.tracks = None;
+            entry.disc_names = None;
         }
         if entry.uses_seasons() {
             let mut seasons = self.season_list();
@@ -2770,15 +2780,26 @@ fn handle(app: &mut App, message: Message) -> Task<AppMessage> {
         Message::RateTrack {
             album,
             title,
+            track_id,
+            place,
             rating,
         } => {
             app.apply(Operation::SetTrackRating {
                 album,
                 title,
-                track_id: None,
+                track_id,
+                place,
                 rating,
             });
             app.library.track_rating_open = None;
+        }
+        Message::ToggleDisc(album, disc) => {
+            if let Some(entry) = app.repo.library().entry(&album) {
+                let discs = details::disc_count(app, entry);
+                let open = app.library.disc_open(&album, disc, discs);
+                app.library.discs_open.insert((album, disc), !open);
+                app.library.track_rating_open = None;
+            }
         }
         Message::RetryTracks(id) => app.artwork.retry_tracks(&id),
         Message::EditTracks(id) => tracks::open(app, &id),
@@ -3063,6 +3084,7 @@ fn form_update(app: &mut App, message: Message) -> Task<AppMessage> {
         service: &service,
         platforms,
         matched,
+        artwork: &app.artwork,
     };
     let Some(Dialog::Form(form) | Dialog::Tags(form)) = &mut app.dialog else {
         return Task::none();
@@ -4114,10 +4136,13 @@ fn update_form(form: &mut Form, message: Message, ctx: &Context) -> Option<Vec<O
                 && let Some(album) = album
                 && let Some(rating) = entry.rating
             {
+                let fetched = ctx.artwork.known_tracks(album);
+                let id = entry.source.as_deref();
                 return Some(vec![Operation::SetTrackRating {
                     album: album.id.clone(),
                     title: entry.title.clone(),
                     track_id: entry.source.clone(),
+                    place: music::place_on(album, &fetched, &entry.title, id),
                     rating: Some(rating),
                 }]);
             }
@@ -4188,6 +4213,12 @@ pub fn dismiss_top(app: &mut App) -> bool {
                 pick::revert(app);
                 let _ = update(app, Message::Artist(artist::Message::Done));
             } else {
+                app.dialog = None;
+            }
+            true
+        }
+        Some(Dialog::Tracks(form)) => {
+            if !form.dismiss_inner() {
                 app.dialog = None;
             }
             true
@@ -4310,7 +4341,12 @@ pub fn overlay<'a>(app: &'a App, base: Element<'a, AppMessage>) -> Element<'a, A
         Dialog::Tracks(form) => tracks::view(app, form),
         Dialog::Review(review) => review::view(app, review),
     });
-    ui::modal(base, dialog, AppMessage::Entry(on_dismiss), &tokens)
+    // Always a stack, so the tree under it keeps its state (`ui::modal`).
+    iced::widget::stack![
+        ui::modal(base, dialog, AppMessage::Entry(on_dismiss), &tokens),
+        tracks::toast(app),
+    ]
+    .into()
 }
 
 #[cfg(test)]
@@ -4892,10 +4928,12 @@ mod tests {
             &app,
             "No tracks yet. Add them one by one, or paste a whole list below."
         ));
-        send(&mut app, Message::Tracks(T::Add));
-        send(&mut app, Message::Tracks(T::Title(0, "So What".into())));
-        send(&mut app, Message::Tracks(T::Length(0, "9m:22s".into())));
-        send(&mut app, Message::Tracks(T::Add));
+        let add = Message::Tracks(T::Add(tracks::disc_key(&app, 0)));
+        send(&mut app, add.clone());
+        let first = tracks::row_key(&app, 0);
+        send(&mut app, Message::Tracks(T::Title(first, "So What".into())));
+        send(&mut app, Message::Tracks(T::Length(first, "9m:22s".into())));
+        send(&mut app, add);
         let paste = "2. Freddie Freeloader 9:46\n3. Blue in Green (5:37)";
         send(
             &mut app,
@@ -4934,18 +4972,21 @@ mod tests {
             Message::RateTrack {
                 album: id.into(),
                 title: "Blue in Green".into(),
+                track_id: None,
+                place: TrackPlace::default(),
                 rating: Some(9),
             },
         );
         send(&mut app, Message::EditTracks(id.into()));
+        let [first, _, last] = [0, 1, 2].map(|at| tracks::row_key(&app, at));
         send(
             &mut app,
-            Message::Tracks(T::Title(2, "Blue in Green (take 5)".into())),
+            Message::Tracks(T::Title(last, "Blue in Green (take 5)".into())),
         );
-        send(&mut app, Message::Tracks(T::Grab(2)));
+        send(&mut app, Message::Tracks(T::Grab(last)));
         send(&mut app, Message::Tracks(T::DragTo(3.0)));
         send(&mut app, Message::Tracks(T::Drop));
-        send(&mut app, Message::Tracks(T::Remove(1)));
+        send(&mut app, Message::Tracks(T::Remove(first)));
         send(&mut app, Message::Tracks(T::Save));
         assert_eq!(
             stored(&app),
@@ -4957,11 +4998,195 @@ mod tests {
 
         // Saving with no titled rows stores none.
         send(&mut app, Message::EditTracks(id.into()));
-        send(&mut app, Message::Tracks(T::Remove(0)));
-        send(&mut app, Message::Tracks(T::Title(0, "  ".into())));
+        let [first, second] = [0, 1].map(|at| tracks::row_key(&app, at));
+        send(&mut app, Message::Tracks(T::Remove(first)));
+        send(&mut app, Message::Tracks(T::Title(second, "  ".into())));
         send(&mut app, Message::Tracks(T::Save));
         assert_eq!(app.repo.library().entry(id).unwrap().tracks, None);
         assert!(shows(&app, "+ Add tracks manually"));
+    }
+
+    /// The app with `album` in the library and its details open.
+    fn with_music(album: Entry) -> App {
+        let mut app = app();
+        app.show_album(album, false);
+        app
+    }
+
+    fn click(app: &mut App, label: &str) {
+        let mut ui = iced_test::Simulator::with_size(
+            crate::app::settings(),
+            crate::app::WINDOW_SIZE,
+            app.view(),
+        );
+        ui.click(label).unwrap_or_else(|_| panic!("no {label}"));
+        for message in ui.into_messages().collect::<Vec<_>>() {
+            let _ = app.update(message);
+        }
+    }
+
+    #[test]
+    fn an_album_of_many_discs_opens_on_the_first_with_its_works() {
+        let mut app = with_music(crate::lookup::fake::karajan());
+        assert!(shows(&app, "13 discs · 117 tracks · 2 rated"));
+        assert!(shows(&app, "2011 · 13 discs"));
+        assert!(shows(&app, "Disc 1"));
+        assert!(shows(&app, "· 8 tracks · 57:39"));
+        assert!(shows(&app, "Symphony No. 1 In C Major, Op. 21"));
+        assert!(shows(&app, "26:24"));
+        // A closed disc names its works, an open one counts its tracks.
+        assert!(shows(&app, "· Symphonies No. 3, No. 8 · 75:00"));
+        assert!(!shows(&app, "· 8 tracks · 75:00"));
+        click(&mut app, "Disc 1");
+        assert!(!shows(&app, "Symphony No. 1 In C Major, Op. 21"));
+        click(&mut app, "Disc 2");
+        assert!(shows(&app, "· 8 tracks · 75:00"));
+        assert!(shows(&app, "Edit tracks"));
+        // It is so for the session, and nothing of it is written.
+        let id = crate::lookup::fake::karajan().id;
+        select(&mut app, "music/kind-of-blue-miles-davis");
+        select(&mut app, &id);
+        assert!(!shows(&app, "Symphony No. 1 In C Major, Op. 21"));
+        let stored = app.repo.library().entry(&id).unwrap().tracks.clone();
+        assert_eq!(stored, crate::lookup::fake::karajan().tracks);
+    }
+
+    #[test]
+    fn two_discs_start_open_and_a_name_follows_the_number() {
+        let mut album = crate::lookup::fake::karajan();
+        let tracks = album.tracks.as_mut().unwrap();
+        tracks.retain(|track| track.disc < Some(3));
+        for track in tracks.iter_mut().filter(|track| track.disc == Some(2)) {
+            track.work = None;
+        }
+        album.disc_names = Some([(2, "Bonus tracks".to_owned())].into());
+        let mut app = with_music(album);
+        assert!(shows(&app, "2 discs · 16 tracks · 2 rated"));
+        assert!(shows(&app, "Disc 2 · Bonus tracks"));
+        assert!(shows(&app, "· 8 tracks · 75:00"));
+        // Without works a closed disc still counts its tracks.
+        click(&mut app, "Disc 1");
+        assert!(shows(&app, "· Symphonies No. 1, No. 2 · 57:39"));
+        click(&mut app, "Disc 2 · Bonus tracks");
+        assert!(shows(&app, "· 8 tracks · 75:00"));
+    }
+
+    #[test]
+    fn a_rating_on_a_fetched_list_of_two_discs_keeps_its_disc() {
+        let mut album = crate::lookup::fake::fame_monster();
+        album.source = Some(crate::lookup::fake::fame_monster_match().source);
+        // A rating from before discs were known.
+        album.tracks = Some(vec![crate::model::Track {
+            title: "Telephone".into(),
+            rating: Some(8),
+            ..crate::model::Track::default()
+        }]);
+        let id = album.id.clone();
+        let mut app = with_music(album);
+        let tracks = crate::lookup::fake::fame_monster_match().tracks;
+        app.artwork.set_tracks(&id, tracks);
+        assert!(shows(&app, "2 discs · 22 tracks · 1 rated"));
+        assert!(shows(&app, "Disc 2"));
+        let entry = app.repo.library().entry(&id).unwrap();
+        let fetched = app.artwork.known_tracks(entry);
+        let place = music::place_on(entry, &fetched, "Poker Face", None);
+        send(
+            &mut app,
+            Message::RateTrack {
+                album: id.clone(),
+                title: "Poker Face".into(),
+                track_id: Some(fetched[11].id.clone()),
+                place,
+                rating: Some(9),
+            },
+        );
+        let stored = app.repo.library().entry(&id).unwrap().tracks.clone();
+        let stored: Vec<_> = stored.unwrap().into_iter().collect();
+        let of = |title: &str| stored.iter().find(|t| t.title == title).unwrap();
+        assert_eq!(
+            (of("Poker Face").disc, of("Poker Face").rating),
+            (Some(2), Some(9))
+        );
+        assert_eq!(
+            (of("Telephone").disc, of("Telephone").rating),
+            (Some(1), Some(8))
+        );
+        assert!(stored.iter().all(|track| track.n.is_none()));
+    }
+
+    #[test]
+    fn discs_are_added_named_moved_and_removed_in_the_dialog() {
+        use tracks::Message as T;
+        let id = "music/irish-pub-songs-various-artists";
+        let mut album = crate::lookup::fake::irish_pub_songs();
+        album.id = id.into();
+        let own = album.tracks.clone().unwrap();
+        let mut app = with_music(album);
+        send(&mut app, Message::EditTracks(id.into()));
+        assert!(!shows(&app, "Disc 1"), "one disc has no heading");
+        assert!(shows(&app, "+ Add work heading"));
+        click(&mut app, "+ Add disc");
+        assert!(shows(&app, "Disc 1"));
+        let first = tracks::disc_key(&app, 0);
+        send(&mut app, Message::Tracks(T::ToggleDisc(first)));
+        assert!(shows(&app, "Disc 2"));
+        assert!(shows(&app, "0 tracks"));
+
+        // A name, typed in the heading row.
+        let second = tracks::disc_key(&app, 1);
+        send(&mut app, Message::Tracks(T::Menu(Some(second))));
+        assert!(shows(&app, "Move up"));
+        click(&mut app, "Rename…");
+        send(
+            &mut app,
+            Message::Tracks(T::DiscName(second, "Bonus tracks".into())),
+        );
+        // Esc closes the field, not the dialog.
+        assert!(dismiss_top(&mut app));
+        assert!(app.dialog.is_some());
+        assert!(shows(&app, "Disc 2 · Bonus tracks"));
+        send(&mut app, Message::Tracks(T::Add(second)));
+        let row = tracks::row_key(&app, own.len());
+        send(&mut app, Message::Tracks(T::Title(row, "Encore".into())));
+
+        // At the ends there is nowhere to go.
+        send(&mut app, Message::Tracks(T::Menu(Some(second))));
+        click(&mut app, "Move down");
+        assert_eq!(tracks::disc_key(&app, 1), second);
+        click(&mut app, "Move up");
+        assert_eq!(tracks::disc_key(&app, 0), second);
+        assert!(shows(&app, "Disc 1 · Bonus tracks"));
+
+        // Removed, with its tracks, and back.
+        send(&mut app, Message::Tracks(T::Menu(Some(first))));
+        click(&mut app, "Remove disc");
+        assert!(shows(&app, "Removed Disc 2"));
+        assert!(!shows(&app, "Disc 1 · Bonus tracks"), "one is left");
+        click(&mut app, "Undo");
+        assert!(shows(&app, "Disc 1 · Bonus tracks"));
+        assert!(!tracks::can_undo(&app));
+        send(&mut app, Message::Tracks(T::Save));
+        let entry = app.repo.library().entry(id).unwrap();
+        let names = entry.disc_names.clone().unwrap();
+        assert_eq!(names.get(&1).map(String::as_str), Some("Bonus tracks"));
+        let saved = entry.tracks.as_deref().unwrap();
+        assert_eq!(saved.len(), own.len() + 1);
+        assert_eq!((saved[0].disc, saved[0].n), (Some(1), Some(1)));
+        assert_eq!((saved[1].disc, saved[1].n), (Some(2), Some(1)));
+        assert_eq!(saved[1].rating, own[0].rating);
+
+        // The toast goes by itself, and takes the disc with it.
+        send(&mut app, Message::EditTracks(id.into()));
+        let gone = tracks::disc_key(&app, 0);
+        send(&mut app, Message::Tracks(T::RemoveDisc(gone)));
+        assert!(tracks::can_undo(&app));
+        let later = app.now + crate::screens::plans::TOAST_TIME;
+        tracks::settle(&mut app, later);
+        assert!(!tracks::can_undo(&app));
+        send(&mut app, Message::Tracks(T::Save));
+        let entry = app.repo.library().entry(id).unwrap();
+        assert_eq!(entry.tracks.as_deref(), Some(own.as_slice()));
+        assert_eq!(entry.disc_names, None);
     }
 
     #[test]

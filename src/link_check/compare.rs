@@ -3,7 +3,8 @@
 //! what differs marked.
 
 use super::snapshot::{SeenEpisode, SeenSeason, Snapshot, minutes, noun};
-use crate::album_match::{self, Listed, count_of, same_text};
+use crate::album_match::{self, Fit, Listed, count_of, same_text};
+use crate::discs;
 use crate::model::{Entry, MediaType, Track};
 
 /// A run of text, and whether it is marked as different.
@@ -49,6 +50,7 @@ enum Fact {
     Seasons,
     Episodes,
     Specials,
+    Discs,
     Tracks,
     Length,
     Runtime,
@@ -65,6 +67,8 @@ fn facts(side: &Snapshot) -> Vec<(Fact, String)> {
     add(Fact::Seasons, some(seasons, "season"));
     add(Fact::Episodes, some(episodes, "episode"));
     add(Fact::Specials, some(side.specials(), "special"));
+    let discs = side.disc_count();
+    add(Fact::Discs, (discs > 1).then(|| count_of(discs, "disc")));
     add(Fact::Tracks, some(side.tracks.len(), "track"));
     let length = side.length.clone();
     add(Fact::Length, length.or(side.total_length().map(minutes)));
@@ -82,11 +86,17 @@ fn facts(side: &Snapshot) -> Vec<(Fact, String)> {
 pub fn facts_line(side: &Snapshot, other: Option<&Snapshot>) -> Vec<Run> {
     let theirs = other.map(facts).unwrap_or_default();
     let listed = other.is_some_and(|other| other.season_counts().1 > 0);
+    // Discs the other side does not say it has: it is on one, unless its
+    // list is this one's as a whole (a record kept from before discs).
+    let one_disc = other.is_some_and(|other| {
+        side.disc_count() > 1 && !other.tracks.is_empty() && fit(side, other).by_disc()
+    });
     let mut runs: Vec<Run> = Vec::new();
     let mut last = false;
     for (fact, words) in facts(side) {
         let same = theirs.iter().find(|(known, _)| *known == fact);
-        let extra = same.is_none() && listed && fact == Fact::Specials;
+        let extra = same.is_none()
+            && ((listed && fact == Fact::Specials) || (one_disc && fact == Fact::Discs));
         let differs = extra || same.is_some_and(|(_, theirs)| *theirs != words);
         if !runs.is_empty() {
             push(&mut runs, " ", false);
@@ -125,10 +135,18 @@ pub struct SeasonLine {
     pub episodes: Vec<Line>,
 }
 
+/// A disc of an album's track list, with its row on top when the albums are
+/// compared disc by disc: "Disc 2", "14 tracks · 51:30".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscLines {
+    pub head: Option<(Run, Run)>,
+    pub tracks: Vec<Line>,
+}
+
 /// What "Show details" opens, by type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Details {
-    Tracks(Vec<Line>),
+    Tracks(Vec<DiscLines>),
     Seasons(Vec<SeasonLine>),
     /// "Runtime", "128 min".
     Facts(Vec<(&'static str, Run)>),
@@ -137,7 +155,7 @@ pub enum Details {
 impl Details {
     pub fn is_empty(&self) -> bool {
         match self {
-            Details::Tracks(rows) => rows.is_empty(),
+            Details::Tracks(discs) => discs.iter().all(|disc| disc.tracks.is_empty()),
             Details::Seasons(rows) => rows.is_empty(),
             Details::Facts(rows) => rows.is_empty(),
         }
@@ -158,36 +176,58 @@ pub fn details(side: &Snapshot, other: Option<&Snapshot>, media: MediaType) -> D
 fn listed(side: &Snapshot) -> Vec<Listed<'_>> {
     let tracks = side.tracks.iter().map(|track| Listed {
         title: &track.title,
-        artist: None,
+        length: track.length.as_deref(),
+        disc: track.disc,
+        ..Listed::default()
     });
     tracks.collect()
 }
 
-/// For each of `side`'s tracks its place among `other`'s.
-pub fn pairs(side: &Snapshot, other: &Snapshot) -> Vec<Option<usize>> {
-    album_match::pair(&listed(side), &listed(other))
+/// `side`'s tracks beside `other`'s, disc by disc as an album's match is
+/// compared.
+pub fn fit(side: &Snapshot, other: &Snapshot) -> Fit {
+    album_match::fit_lists(&listed(side), &listed(other), true)
 }
 
-fn tracks(side: &Snapshot, other: Option<&Snapshot>) -> Vec<Line> {
-    let differs = match other.filter(|other| !other.tracks.is_empty()) {
-        Some(other) => {
+fn tracks(side: &Snapshot, other: Option<&Snapshot>) -> Vec<DiscLines> {
+    let other = other.filter(|other| !other.tracks.is_empty());
+    let fit = other.map(|other| fit(other, side));
+    let differs = match other.zip(fit.as_ref()) {
+        Some((other, fit)) => {
             let own = other.tracks.iter().map(|track| Track {
                 title: track.title.clone(),
                 length: track.length.clone(),
                 ..Track::default()
             });
             let own: Vec<Track> = own.collect();
-            album_match::compare(&own, &side.track_infos(), &pairs(other, side))
+            album_match::compare(&own, &side.track_infos(), &fit.tracks)
         }
         None => vec![album_match::Differs::default(); side.tracks.len()],
     };
-    let rows = side.tracks.iter().zip(differs).zip(1..);
-    rows.map(|((track, differs), number)| Line {
-        number,
-        title: (track.title.clone(), differs.title),
-        aside: (track.length.clone().unwrap_or_default(), differs.length),
-    })
-    .collect()
+    let parts = discs::split(side.tracks.iter().map(|track| track.disc));
+    let headed = parts.len() > 1 || fit.as_ref().is_some_and(Fit::by_disc);
+    let disc = |(disc, places): (u32, Vec<usize>)| {
+        let extra = fit.as_ref().is_some_and(|fit| fit.extra.contains(&disc));
+        let lengths = places.iter().map(|at| side.tracks[*at].length.as_deref());
+        let count = discs::tracks_text(places.len());
+        let aside = match discs::total(lengths) {
+            Some(total) => format!("{count} · {total}"),
+            None => count,
+        };
+        let lines = places.into_iter().zip(1..).map(|(at, number)| {
+            let (track, differs) = (&side.tracks[at], differs[at]);
+            Line {
+                number,
+                title: (track.title.clone(), differs.title),
+                aside: (track.length.clone().unwrap_or_default(), differs.length),
+            }
+        });
+        DiscLines {
+            head: headed.then(|| ((discs::disc_title(disc, None), extra), (aside, extra))),
+            tracks: lines.collect(),
+        }
+    };
+    parts.into_iter().map(disc).collect()
 }
 
 fn season_line(season: &SeenSeason, other: Option<&Snapshot>) -> SeasonLine {
@@ -303,7 +343,7 @@ fn fact_rows(
 
 /// How many of `last`'s tracks `their` has.
 pub fn matched_tracks(last: &Snapshot, their: &Snapshot) -> usize {
-    pairs(last, their).iter().flatten().count()
+    fit(last, their).matched()
 }
 
 /// How many of `last`'s episodes, the specials aside, `their` has in the
@@ -349,9 +389,20 @@ pub fn evidence(entry: &Entry, last: &Snapshot, their: &Snapshot) -> String {
         said.push("Same ISBN.".to_owned());
     }
     if !last.tracks.is_empty() && !their.tracks.is_empty() {
-        let matched = matched_tracks(last, their);
-        said.extend(share(matched, last.tracks.len(), "track"));
-        let more = their.tracks.len() - matched;
+        let fit = fit(last, their);
+        let matched = fit.matched();
+        // On the discs both have: a whole disc more is said as one.
+        let on_both = their.tracks.iter();
+        let on_both = on_both.filter(|t| !fit.extra.contains(&t.disc.unwrap_or(1)));
+        let more = on_both.count() - matched;
+        if fit.by_disc() {
+            let discs: Vec<Option<u32>> = last.tracks.iter().map(|track| track.disc).collect();
+            let (by_disc, extra) = album_match::disc_evidence(&discs, &fit, "the replacement");
+            said.extend(by_disc);
+            said.extend(extra.map(|extra| format!("{extra}.")));
+        } else {
+            said.extend(share(matched, last.tracks.len(), "track"));
+        }
         if more > 0 {
             let more = count_of(more, "extra track");
             said.push(format!("The replacement has {more}."));

@@ -705,11 +705,13 @@ fn what_differs_is_marked_inside_the_text() {
         compare::evidence(&album, &last, &now),
         "12 of 12 tracks match. The replacement has 3 extra tracks."
     );
-    let compare::Details::Tracks(lines) = compare::details(&now, Some(&last), MediaType::Music)
+    let compare::Details::Tracks(discs) = compare::details(&now, Some(&last), MediaType::Music)
     else {
         panic!("tracks");
     };
-    let extra: Vec<usize> = lines
+    assert!(discs.len() == 1 && discs[0].head.is_none());
+    let extra: Vec<usize> = discs[0]
+        .tracks
         .iter()
         .filter(|l| l.title.1)
         .map(|l| l.number)

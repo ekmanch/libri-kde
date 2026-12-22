@@ -677,6 +677,14 @@ impl Source for Deezer {
         if let Some(cover) = Deezer::cover(album, Size::Big) {
             json[super::RAW_COVER] = cover.into();
         }
+        // The album's own copy of its tracks leaves the discs out, which
+        // its track list has.
+        if kind == "album" && objects_at(&json["tracks"], "data").next().is_some() {
+            let tracks = self.list(&format!("/album/{id}/tracks"), &[("limit", "200")])?;
+            if !tracks.is_empty() {
+                json["tracks"]["data"] = Value::Array(tracks);
+            }
+        }
         Ok(json)
     }
 
@@ -685,18 +693,17 @@ impl Source for Deezer {
         if kind != "album" {
             return Err(Failure::other(format!("not an album id: {album_source}")));
         }
-        Ok(self
-            .list(&format!("/album/{id}/tracks"), &[("limit", "200")])?
-            .iter()
-            .filter_map(|item| {
-                Some(TrackInfo {
-                    id: format!("deezer:track:{}", int_at(item, "id")?),
-                    title: str_at(item, "title")?.to_owned(),
-                    length: Deezer::duration(item).map(minutes),
-                    artist: Deezer::artist_name(item),
-                })
+        let items = self.list(&format!("/album/{id}/tracks"), &[("limit", "200")])?;
+        let tracks = items.iter().filter_map(|item| {
+            Some(TrackInfo {
+                id: format!("deezer:track:{}", int_at(item, "id")?),
+                title: str_at(item, "title")?.to_owned(),
+                length: Deezer::duration(item).map(minutes),
+                artist: Deezer::artist_name(item),
+                disc: int_at(item, "disk_number").and_then(|n| u32::try_from(n).ok()),
             })
-            .collect())
+        });
+        Ok(crate::discs::tidy(tracks.collect()))
     }
 
     /// Deezer's own album query is strict and finds few of the copies of a

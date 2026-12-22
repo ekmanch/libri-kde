@@ -127,7 +127,7 @@ pub fn near_identical(last: &Snapshot, their: &Snapshot) -> bool {
         let length = track.length.as_deref()?;
         album_match::seconds_of(length)
     };
-    let pairs = compare::pairs(last, their);
+    let pairs = compare::fit(last, their).tracks;
     let same = last.tracks.iter().zip(pairs).filter(|(track, place)| {
         let their = place.map(|place| &their.tracks[place]);
         match (seconds(track), their.and_then(seconds)) {

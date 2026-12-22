@@ -666,7 +666,18 @@ pub fn quiet_link<'a, Message: Clone + 'a>(
     tokens: &Tokens,
     on_press: Message,
 ) -> Element<'a, Message> {
-    let (sub, fill) = (tokens.sub, tokens.selection);
+    colored_link(label, height, tokens.sub, tokens, on_press)
+}
+
+/// The quiet link in another color, where it stands for rows in that color.
+pub fn colored_link<'a, Message: Clone + 'a>(
+    label: impl text::IntoFragment<'a>,
+    height: f32,
+    color: Color,
+    tokens: &Tokens,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let (sub, fill) = (color, tokens.selection);
     button(text(label).size(12).height(Fill).align_y(Vertical::Center))
         .height(height)
         .padding(0)

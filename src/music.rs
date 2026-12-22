@@ -8,6 +8,7 @@ use std::cmp::Reverse;
 use crate::browse::Sort;
 use crate::lookup::TrackInfo;
 use crate::model::{Entry, EntryKind, MediaType, Track};
+use crate::repo::{TrackPlace, add_track};
 
 /// Pinned after Z in the artist list.
 pub const VARIOUS_ARTISTS: &str = "Various Artists";
@@ -226,6 +227,11 @@ pub fn may_list_tracks(entry: &Entry, query: &str) -> bool {
         && !crate::browse::search_words(query).is_empty()
 }
 
+/// Whether the entry is an album: music that is no song.
+pub fn is_album(entry: &Entry) -> bool {
+    entry.media == MediaType::Music && !is_song(entry)
+}
+
 /// An album (not a song) without an online match: it gets one only when
 /// the owner connects it (`album_match`), so nothing is fetched for it.
 pub fn is_unlinked_album(entry: &Entry) -> bool {
@@ -260,20 +266,83 @@ fn tracks_of<'a>(
         let stored = stored.iter().filter(|t| holds(&t.title));
         return stored.map(|t| row(&t.title, t.rating)).collect();
     };
-    let key = crate::lookup::text::track_title_key;
-    let listed = fetched.iter().filter(|t| holds(&t.title)).map(|track| {
-        let rating = stored
-            .iter()
-            .find(|t| key(&t.title) == key(&track.title))
-            .and_then(|t| t.rating);
-        row(&track.title, rating)
+    let places = stored_places(stored, fetched);
+    let extra = stored.iter().enumerate().filter(|(at, track)| {
+        track.rating.is_some() && holds(&track.title) && !places.contains(&Some(*at))
     });
-    let extra = stored
+    let extra = extra.map(|(_, track)| row(&track.title, track.rating));
+    let listed = fetched.iter().zip(&places);
+    let listed = listed.filter(|(track, _)| holds(&track.title));
+    listed
+        .map(|(track, place)| row(&track.title, place.and_then(|at| stored[at].rating)))
+        .chain(extra)
+        .collect()
+}
+
+/// For each track of an album's fetched list, the place in `stored` of the
+/// rated track it is: by lookup id, else by title on the same disc, else by
+/// title alone. On several discs a title comes back ("1. Allegro"), so
+/// there each stored track is one track of the list and no more.
+pub fn stored_places(stored: &[Track], fetched: &[TrackInfo]) -> Vec<Option<usize>> {
+    let key = crate::lookup::text::track_title_key;
+    let keys: Vec<String> = stored.iter().map(|track| key(&track.title)).collect();
+    let mut places = vec![None; fetched.len()];
+    let mut used = vec![false; stored.len()];
+    let by_id = |at: usize, track: &TrackInfo, _: &str| {
+        !track.id.is_empty() && stored[at].id.as_deref() == Some(track.id.as_str())
+    };
+    let on_disc = |at: usize, track: &TrackInfo, title: &str| {
+        keys[at] == title && stored[at].disc == track.disc
+    };
+    let by_title = |at: usize, _: &TrackInfo, title: &str| keys[at] == title;
+    type Fits<'f> = &'f dyn Fn(usize, &TrackInfo, &str) -> bool;
+    let passes: [Fits<'_>; 3] = [&by_id, &on_disc, &by_title];
+    for fits in passes {
+        for (track, place) in fetched.iter().zip(&mut places) {
+            if place.is_some() {
+                continue;
+            }
+            let title = key(&track.title);
+            *place = (0..stored.len())
+                .find(|&at| (track.disc.is_none() || !used[at]) && fits(at, track, &title));
+            if let Some(at) = *place {
+                used[at] = true;
+            }
+        }
+    }
+    places
+}
+
+/// Where the track `title` (or `id`) is on a linked album whose fetched
+/// list is `fetched`, for a rating stored on it.
+pub fn place_on(album: &Entry, fetched: &[TrackInfo], title: &str, id: Option<&str>) -> TrackPlace {
+    if has_own_list(album) {
+        return TrackPlace::default();
+    }
+    let key = crate::lookup::text::track_title_key;
+    let track = fetched
         .iter()
-        .filter(|t| t.rating.is_some() && holds(&t.title))
-        .filter(|t| !fetched.iter().any(|l| key(&l.title) == key(&t.title)))
-        .map(|t| row(&t.title, t.rating));
-    listed.chain(extra).collect()
+        .find(|track| id == Some(track.id.as_str()))
+        .or_else(|| fetched.iter().find(|track| key(&track.title) == key(title)));
+    TrackPlace {
+        disc: track.and_then(|track| track.disc),
+        n: None,
+        others: missing_discs(album.tracks.as_deref().unwrap_or_default(), fetched),
+    }
+}
+
+/// The discs of the stored tracks that have none written yet, once the
+/// fetched list is known to be on several.
+pub fn missing_discs(stored: &[Track], fetched: &[TrackInfo]) -> Vec<(String, u32)> {
+    if stored.iter().all(|track| track.disc.is_some()) {
+        return Vec::new();
+    }
+    let places = stored_places(stored, fetched);
+    let known = fetched.iter().zip(places).filter_map(|(track, place)| {
+        let stored = &stored[place?];
+        (stored.disc.is_none()).then_some((stored.title.clone(), track.disc?))
+    });
+    known.collect()
 }
 
 /// The Songs tab, in the order of `entries` (the current sort). Without
@@ -362,7 +431,11 @@ pub fn absorb_songs(mut album: Entry, songs: &[&Entry]) -> Entry {
             Some(track) => {
                 track.rating.get_or_insert(rating);
             }
-            None => tracks.push(Track::rated(song.title.clone(), None, rating)),
+            None => add_track(
+                &mut tracks,
+                Track::rated(song.title.clone(), None, rating),
+                None,
+            ),
         }
     }
     album.tracks = (!tracks.is_empty()).then_some(tracks);

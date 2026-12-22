@@ -256,12 +256,23 @@ fn igdb(game: &Value) -> Option<Snapshot> {
     })
 }
 
+/// The tracks with their discs as the app counts them (`discs::told`).
+fn tidy(mut tracks: Vec<SeenTrack>) -> Vec<SeenTrack> {
+    let discs: Vec<Option<u32>> = tracks.iter().map(|track| track.disc).collect();
+    for (track, disc) in tracks.iter_mut().zip(crate::discs::told(&discs)) {
+        track.disc = disc;
+    }
+    tracks.sort_by_key(|track| track.disc);
+    tracks
+}
+
 fn deezer(source: &str, json: &Value) -> Option<Snapshot> {
     let song = source.contains(":track:");
     let kind = if song { "track" } else { "album" };
     let length = |item: &Value| count(item, "duration").map(minutes);
     let tracks = objects_at(&json["tracks"], "data").filter_map(|track| {
         Some(SeenTrack {
+            disc: count(track, "disk_number"),
             title: owned(track, "title")?,
             length: length(track),
             id: Some(format!("deezer:track:{}", int_at(track, "id")?)),
@@ -273,7 +284,7 @@ fn deezer(source: &str, json: &Value) -> Option<Snapshot> {
         cover: owned(json, RAW_COVER),
         album: owned(&json["album"], "title").filter(|_| song),
         length: length(json).filter(|_| song),
-        tracks: tracks.collect(),
+        tracks: tidy(tracks.collect()),
         ..Snapshot::new(
             format!("deezer:{kind}:{}", int_at(json, "id")?),
             str_at(json, "title")?,
@@ -315,6 +326,7 @@ fn apple(source: &str, json: &Value) -> Option<Snapshot> {
         songs.sort_by_key(|song| (int_at(song, "discNumber"), int_at(song, "trackNumber")));
         let tracks = songs.into_iter().filter_map(|song| {
             Some(SeenTrack {
+                disc: count(song, "discNumber"),
                 title: owned(song, "trackName")?,
                 length: length(song),
                 id: Some(format!("itunes:track:{}", int_at(song, "trackId")?)),
@@ -322,7 +334,7 @@ fn apple(source: &str, json: &Value) -> Option<Snapshot> {
         });
         let id = format!("itunes:album:{}", int_at(album, "collectionId")?);
         return Some(Snapshot {
-            tracks: tracks.collect(),
+            tracks: tidy(tracks.collect()),
             ..named(album, id, &plain(str_at(album, "collectionName")?))
         });
     }

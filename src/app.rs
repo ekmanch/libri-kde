@@ -786,9 +786,20 @@ impl App {
             let _ = app.check_discover(false);
         }
         // `LIBRI_MATCH=card` or `review`: the design's album with its
-        // possible online match, in its details or in the dialog.
+        // possible online match, in its details or in the dialog; `discs`
+        // reviews a match with a disc more, `box` opens an album of 13
+        // discs and `tracks` its Tracks dialog.
         if let Some(look) = var("LIBRI_MATCH") {
-            app.show_match(look == "review");
+            let album = match look.as_str() {
+                "discs" => lookup::fake::fame_monster(),
+                "box" | "tracks" => lookup::fake::karajan(),
+                _ => lookup::fake::irish_pub_songs(),
+            };
+            let id = album.id.clone();
+            app.show_album(album, matches!(look.as_str(), "review" | "discs"));
+            if look == "tracks" {
+                let _ = app.update(Message::Entry(entry::Message::EditTracks(id)));
+            }
         }
         // `LIBRI_LINKS=page|review|…`: Settings › Library data with the
         // design's online links.
@@ -1113,11 +1124,10 @@ impl App {
     // Just released (`just_released`, `shared`): the open that lists what
     // came out, and what leaves the list.
 
-    /// The design's album in the library with its details open, and the
-    /// match suggested for it (`LIBRI_MATCH`, the captures); with `review`
-    /// the dialog that compares them.
-    pub fn show_match(&mut self, review: bool) {
-        let album = lookup::fake::irish_pub_songs();
+    /// One of the design's albums in the library with its details open, and
+    /// the match suggested for it, if the fake has one (`LIBRI_MATCH`, the
+    /// captures); with `review` the dialog that compares them.
+    pub fn show_album(&mut self, album: crate::model::Entry, review: bool) {
         let id = album.id.clone();
         self.apply(Operation::AddEntry(album));
         let music = library::Message::ShowType(Some(crate::model::MediaType::Music));
@@ -3234,6 +3244,7 @@ impl App {
         {
             self.plans.toast = None;
         }
+        entry::tracks::settle(self, now);
         if self
             .plans
             .tab_slide
@@ -3754,6 +3765,13 @@ impl App {
             {
                 KeyPress::Undo
             }
+            Key::Character(c)
+                if modifiers == keyboard::Modifiers::CTRL
+                    && c.eq_ignore_ascii_case("z")
+                    && entry::tracks::can_undo(self) =>
+            {
+                KeyPress::Undo
+            }
             _ => return None,
         };
         Some(Message::Key(press))
@@ -4147,6 +4165,10 @@ impl App {
             }
             Message::Key(key @ (KeyPress::Space | KeyPress::Delete | KeyPress::Insert)) => {
                 return plans::row_key(self, key);
+            }
+            Message::Key(KeyPress::Undo) if entry::tracks::can_undo(self) => {
+                let undo = entry::tracks::Message::Undo;
+                return entry::update(self, entry::Message::Tracks(undo));
             }
             Message::Key(KeyPress::Undo) => return plans::update(self, plans::Message::Undo),
             Message::Key(KeyPress::Menu) if plans::row_keys_free(self) => {
@@ -4653,7 +4675,7 @@ impl App {
             || entry::is_busy(self)
         {
             subscriptions.push(time::every(Duration::from_millis(16)).map(|_| Message::Tick));
-        } else if self.plans.toast.is_some() {
+        } else if self.plans.toast.is_some() || entry::tracks::can_undo(self) {
             // The clock that takes the Undo toast away (`updated_at`).
             subscriptions.push(time::every(Duration::from_millis(250)).map(|_| Message::Tick));
         }

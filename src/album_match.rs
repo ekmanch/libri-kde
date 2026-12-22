@@ -17,6 +17,14 @@
 //! points clear of the next. An album without tracks has nothing to
 //! compare: it gets a suggestion only when exactly one candidate passes.
 //!
+//! Albums of several discs are compared disc by disc ([`fit`]): each of
+//! the album's discs with the online one it fits best. The score goes by
+//! the album's own discs, so an online disc it does not have (a deluxe
+//! edition's second) costs nothing and is told apart in the dialog, while
+//! one of its own that is missing online counts against the match. Of
+//! candidates that score alike, the one without a disc too many is the
+//! album.
+//!
 //! [`look`] asks the catalog, [`Store`] keeps the answers and says which
 //! album is next. The rest is what the dialog shows: which of the match's
 //! tracks differ ([`compare`]) and where the ratings go when the match's
@@ -29,6 +37,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::clock::Timestamp;
+use crate::discs;
 use crate::lookup::http::{objects_at, str_at};
 use crate::lookup::store::{self, JsonFile};
 use crate::lookup::text::{loose_title, title_words};
@@ -58,6 +67,8 @@ const SAME_LENGTH: u32 = 2;
 /// long a look that failed waits.
 const LOOK_AGAIN: i64 = 14 * 86_400;
 const RETRY: Duration = Duration::from_secs(10 * 60);
+/// `album_matches.json`: 2 since its track lists have discs.
+const VERSION: u64 = 2;
 
 /// An album of the online catalog, as far as it is known.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -219,97 +230,256 @@ pub fn suggest(album: &Entry, candidates: &[Candidate], declined: &[String]) -> 
             _ => None,
         };
     }
-    let mut scored: Vec<(f32, f32, usize)> = passing
+    let mut scored: Vec<(Score, usize)> = passing
         .into_iter()
-        .map(|at| {
-            let (share, score) = score(album, &candidates[at]);
-            (score, share, at)
-        })
+        .map(|at| (score(album, &candidates[at]), at))
         .collect();
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let (best, share, at) = *scored.first()?;
-    let next = scored.get(1).map_or(0.0, |(score, ..)| *score);
+    scored.sort_by(|(a, _), (b, _)| b.score.total_cmp(&a.score));
+    let best = scored.first()?.0.score;
     // One candidate is as clear as it gets.
-    let clear = scored.len() == 1 || best - next >= LEAD;
-    (share >= SHARE && clear).then_some(at)
+    let close = scored.iter().filter(|(of, _)| best - of.score < LEAD);
+    let close: Vec<&(Score, usize)> = close.collect();
+    let (winner, at) = match close.as_slice() {
+        [only] => only,
+        _ => {
+            // Editions that have the album's discs alike: the one that has
+            // no more than those, when it is as good as any.
+            let mut plain = close.iter().filter(|(of, _)| of.extra == 0);
+            let only = plain.next().filter(|_| plain.next().is_none())?;
+            if only.0.score < best {
+                return None;
+            }
+            only
+        }
+    };
+    (winner.share >= SHARE).then_some(*at)
 }
 
-/// How much of the album's list the candidate has, and its score, both in
-/// percent: the share counts the album's own tracks, the score the longer
-/// of the two lists. A list of rated tracks alone says nothing of the
-/// album's length, so there the two are the same.
-fn score(album: &Entry, candidate: &Candidate) -> (f32, f32) {
-    let own = album.tracks.as_deref().unwrap_or_default();
-    let matched = matched(album, candidate) as f32;
-    let of = |count: usize| 100.0 * matched / count.max(1) as f32;
-    let longer = if music::has_own_list(album) {
-        own.len().max(candidate.track_count().unwrap_or_default())
-    } else {
-        own.len()
+/// How well a candidate is the album, in percent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Score {
+    /// How many of the album's own tracks it has.
+    share: f32,
+    /// The same of the longer of the two lists, disc by disc.
+    score: f32,
+    /// How many discs it has that the album does not.
+    extra: usize,
+}
+
+/// The candidate's score. A list of rated tracks alone says nothing of the
+/// album's length, so there the score is the share.
+fn score(album: &Entry, candidate: &Candidate) -> Score {
+    let own = album.tracks.iter().flatten().count();
+    let fit = fit(album, candidate);
+    let of = |count: usize| 100.0 * fit.matched() as f32 / count.max(1) as f32;
+    let longer = match candidate.track_count() {
+        // Its tracks are not known, only how many there are.
+        Some(count) if candidate.tracks.is_empty() && music::has_own_list(album) => own.max(count),
+        _ => fit.length,
     };
-    (of(own.len()), of(longer))
+    Score {
+        share: of(own),
+        score: of(longer),
+        extra: fit.extra.len(),
+    }
 }
 
 /// How many of the album's tracks the candidate has.
 pub fn matched(album: &Entry, candidate: &Candidate) -> usize {
-    pair_with(album, candidate).iter().flatten().count()
+    fit(album, candidate).matched()
 }
 
-/// For each of the album's tracks, its place in the candidate's list.
-pub fn pair_with(album: &Entry, candidate: &Candidate) -> Vec<Option<usize>> {
+/// The album's list beside the candidate's.
+pub fn fit(album: &Entry, candidate: &Candidate) -> Fit {
     // The album's tracks carry no artist of their own: they are the
     // album's, except on a compilation.
     let artist = album
         .creator
         .as_deref()
         .filter(|artist| !artist.trim().is_empty() && !is_various(artist));
-    let own: Vec<Listed<'_>> = album
-        .tracks
-        .iter()
-        .flatten()
-        .map(|track| Listed {
-            title: &track.title,
-            artist,
-        })
-        .collect();
-    let theirs: Vec<Listed<'_>> = candidate
-        .tracks
-        .iter()
-        .map(|track| Listed {
-            title: &track.title,
-            artist: track.artist.as_deref(),
-        })
-        .collect();
-    pair(&own, &theirs)
+    let own = album.tracks.iter().flatten().map(|track| Listed {
+        title: &track.title,
+        artist,
+        length: track.length.as_deref(),
+        disc: track.disc,
+    });
+    let theirs = candidate.tracks.iter().map(|track| Listed {
+        title: &track.title,
+        artist: track.artist.as_deref(),
+        length: track.length.as_deref(),
+        disc: track.disc,
+    });
+    let (own, theirs): (Vec<_>, Vec<_>) = (own.collect(), theirs.collect());
+    fit_lists(&own, &theirs, music::has_own_list(album))
 }
 
-/// A track as it is compared.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A track as it is compared: its title, with the lengths to tell discs
+/// apart. A work heading is no part of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Listed<'a> {
     pub title: &'a str,
     pub artist: Option<&'a str>,
+    pub length: Option<&'a str>,
+    pub disc: Option<u32>,
+}
+
+/// How two track lists fit together.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Fit {
+    /// For each of the album's tracks, its place in the other list.
+    pub tracks: Vec<Option<usize>>,
+    /// The album's discs, each with the other list's disc it is, if any.
+    /// Empty when both lists are on one disc, or are compared as one.
+    pub discs: Vec<(u32, Option<u32>)>,
+    /// The other list's discs that are none of the album's.
+    pub extra: Vec<u32>,
+    /// How many tracks the two lists have side by side: on each of the
+    /// album's discs the longer one's.
+    length: usize,
+}
+
+impl Fit {
+    pub fn matched(&self) -> usize {
+        self.tracks.iter().flatten().count()
+    }
+
+    /// Whether the lists were compared disc by disc.
+    pub fn by_disc(&self) -> bool {
+        !self.discs.is_empty()
+    }
+}
+
+/// Fits `theirs` to `own`, disc by disc when either is on several. Each of
+/// the album's discs takes the disc with the most of its titles, then of its
+/// lengths; the best pairs go first. `whole` is whether `own` is all of
+/// the album and not its rated tracks alone.
+///
+/// A list on one disc that has several discs' tracks (typed without discs,
+/// or kept from before they were) fits better as one list, and is compared
+/// so.
+pub fn fit_lists(own: &[Listed<'_>], theirs: &[Listed<'_>], whole: bool) -> Fit {
+    let read = |tracks: &[Listed<'_>]| tracks.iter().map(Words::of).collect::<Vec<_>>();
+    let (left, right) = (read(own), read(theirs));
+    let longer = |mine: usize, other: usize| if whole { mine.max(other) } else { mine };
+    let as_one = || Fit {
+        tracks: pair_words(
+            &left.iter().collect::<Vec<_>>(),
+            &right.iter().collect::<Vec<_>>(),
+        ),
+        length: longer(own.len(), theirs.len()),
+        ..Fit::default()
+    };
+    let mine = discs::split(own.iter().map(|track| track.disc));
+    let others = discs::split(theirs.iter().map(|track| track.disc));
+    if own.is_empty() || theirs.is_empty() || (mine.len() < 2 && others.len() < 2) {
+        return as_one();
+    }
+
+    struct Pair {
+        titles: f32,
+        lengths: f32,
+        at: (usize, usize),
+        tracks: Vec<Option<usize>>,
+    }
+    let mut pairs = Vec::new();
+    for (i, (_, a)) in mine.iter().enumerate() {
+        let a_words: Vec<&Words> = a.iter().map(|at| &left[*at]).collect();
+        for (j, (_, b)) in others.iter().enumerate() {
+            let b_words: Vec<&Words> = b.iter().map(|at| &right[*at]).collect();
+            let tracks = pair_words(&a_words, &b_words);
+            let titles = tracks.iter().flatten().count();
+            let same = |(a, b): &(&usize, &usize)| {
+                same_length(own[**a].length, theirs[**b].length) == Some(true)
+            };
+            let lengths = a.iter().zip(b).filter(same).count();
+            let of = longer(a.len(), b.len()) as f32;
+            // Nothing in common is no pair; the lengths alone make one
+            // when most of them agree.
+            if titles > 0 || 2 * lengths > a.len().max(b.len()) {
+                pairs.push(Pair {
+                    titles: titles as f32 / of,
+                    lengths: lengths as f32 / of,
+                    at: (i, j),
+                    tracks,
+                });
+            }
+        }
+    }
+    pairs.sort_by(|a, b| {
+        let away = |pair: &Pair| pair.at.0.abs_diff(pair.at.1);
+        let titles = b.titles.total_cmp(&a.titles);
+        let lengths = b.lengths.total_cmp(&a.lengths);
+        titles.then(lengths).then(away(a).cmp(&away(b)))
+    });
+    let mut fit = Fit {
+        tracks: vec![None; own.len()],
+        discs: mine.iter().map(|(disc, _)| (*disc, None)).collect(),
+        ..Fit::default()
+    };
+    let mut used = vec![false; others.len()];
+    let mut length: usize = own.len();
+    for Pair {
+        at: (i, j), tracks, ..
+    } in pairs
+    {
+        if fit.discs[i].1.is_some() || used[j] {
+            continue;
+        }
+        fit.discs[i].1 = Some(others[j].0);
+        used[j] = true;
+        let (a, b) = (&mine[i].1, &others[j].1);
+        length += longer(a.len(), b.len()) - a.len();
+        for (at, place) in a.iter().zip(tracks) {
+            fit.tracks[*at] = place.map(|place| b[place]);
+        }
+    }
+    let extra = others.iter().zip(used).filter(|(_, used)| !used);
+    fit.extra = extra.map(|((disc, _), _)| *disc).collect();
+    fit.length = length;
+    if mine.len() < 2 || others.len() < 2 {
+        let one = as_one();
+        let share = |fit: &Fit| fit.matched() as f32 / fit.length.max(1) as f32;
+        if share(&one) > share(&fit) {
+            return one;
+        }
+    }
+    fit
+}
+
+/// Whether two lengths are the same, when both are known.
+fn same_length(a: Option<&str>, b: Option<&str>) -> Option<bool> {
+    let (a, b) = (seconds_of(a?)?, seconds_of(b?)?);
+    Some(a.abs_diff(b) <= SAME_LENGTH)
+}
+
+/// A track's title and artist read for comparing.
+struct Words {
+    words: Vec<String>,
+    joined: String,
+    artist: Option<String>,
+}
+
+impl Words {
+    fn of(track: &Listed<'_>) -> Words {
+        let words = words(track.title);
+        Words {
+            joined: words.join(" "),
+            words,
+            artist: track.artist.map(|artist| self::words(artist).concat()),
+        }
+    }
 }
 
 /// For each track of `own` the place of the same track in `theirs`, each
 /// used once: the most similar titles first, and of equals the nearest
 /// place in the list.
-pub fn pair(own: &[Listed<'_>], theirs: &[Listed<'_>]) -> Vec<Option<usize>> {
-    let read = |tracks: &[Listed<'_>]| -> Vec<(Vec<String>, String, Option<String>)> {
-        let mut read = Vec::with_capacity(tracks.len());
-        for track in tracks {
-            let words = words(track.title);
-            let joined = words.join(" ");
-            read.push((words, joined, track.artist.map(|a| self::words(a).concat())));
-        }
-        read
-    };
-    let (left, right) = (read(own), read(theirs));
+fn pair_words(own: &[&Words], theirs: &[&Words]) -> Vec<Option<usize>> {
     let mut pairs: Vec<(f32, usize, usize)> = Vec::new();
-    for (i, (own_words, own, own_artist)) in left.iter().enumerate() {
-        for (j, (their_words, their, their_artist)) in right.iter().enumerate() {
-            let agree = matches!((own_artist, their_artist), (Some(a), Some(b)) if a == b);
+    for (i, own) in own.iter().enumerate() {
+        for (j, their) in theirs.iter().enumerate() {
+            let agree = matches!((&own.artist, &their.artist), (Some(a), Some(b)) if a == b);
             let bonus = if agree { SAME_ARTIST_BONUS } else { 0.0 };
-            let similar = similarity(own_words, own, their_words, their) + bonus;
+            let similar = similarity(&own.words, &own.joined, &their.words, &their.joined) + bonus;
             if similar >= SIMILAR {
                 pairs.push((similar, i, j));
             }
@@ -414,7 +584,7 @@ pub struct Differs {
 
 /// For each of the match's tracks, what differs from the album's. A track
 /// the album does not have differs in both; an album without tracks has
-/// nothing to differ from. `pairs` is [`pair_with`]'s answer.
+/// nothing to differ from. `pairs` is [`Fit::tracks`].
 pub fn compare(own: &[Track], theirs: &[TrackInfo], pairs: &[Option<usize>]) -> Vec<Differs> {
     if own.is_empty() {
         return vec![Differs::default(); theirs.len()];
@@ -430,16 +600,69 @@ pub fn compare(own: &[Track], theirs: &[TrackInfo], pairs: &[Option<usize>]) -> 
         let Some(their) = place.and_then(|place| theirs.get(place)) else {
             continue;
         };
-        let seconds = |length: &Option<String>| length.as_deref().and_then(seconds_of);
+        let same = same_length(track.length.as_deref(), their.length.as_deref());
         differs[place.unwrap_or_default()] = Differs {
             title: !same_text(&track.title, &their.title),
-            length: match (seconds(&track.length), seconds(&their.length)) {
-                (Some(own), Some(theirs)) => own.abs_diff(theirs) > SAME_LENGTH,
-                _ => false,
-            },
+            length: same == Some(false),
         };
     }
     differs
+}
+
+/// What a comparison disc by disc comes to, a sentence for each of the
+/// album's discs (all of them in one from four discs up) and for those only
+/// one side has: "Disc 1: 8 of 8 tracks match.", "Disc 2 is only in the
+/// online album". The last one has no full stop, so the dialog can say how
+/// it is marked. `other` is what the other list is called.
+pub fn disc_evidence(own: &[Option<u32>], fit: &Fit, other: &str) -> (Vec<String>, Option<String>) {
+    let mut said = Vec::new();
+    let mut missing = Vec::new();
+    if fit.discs.len() > 3 {
+        said.push(format!("{} of {} tracks match.", fit.matched(), own.len()));
+    }
+    for (disc, places) in discs::split(own.iter().copied()) {
+        let their = fit.discs.iter().find(|(of, _)| *of == disc);
+        let Some((_, Some(their))) = their else {
+            missing.push(disc);
+            continue;
+        };
+        if fit.discs.len() > 3 {
+            continue;
+        }
+        let matched = places.iter().filter(|at| fit.tracks[**at].is_some());
+        let (matched, all) = (matched.count(), places.len());
+        let verb = if all == 1 {
+            "track matches"
+        } else {
+            "tracks match"
+        };
+        let of = if *their == disc {
+            String::new()
+        } else {
+            format!(" Disc {their} of {other}")
+        };
+        said.push(format!("Disc {disc}: {matched} of {all} {verb}{of}."));
+    }
+    if !missing.is_empty() {
+        let (named, one) = discs_named(&missing);
+        let verb = if one { "isn't" } else { "aren't" };
+        said.push(format!("{named} {verb} in {other}."));
+    }
+    let extra = (!fit.extra.is_empty()).then(|| {
+        let (named, one) = discs_named(&fit.extra);
+        format!("{named} {} only in {other}", if one { "is" } else { "are" })
+    });
+    (said, extra)
+}
+
+/// "Disc 2", "Discs 2 and 3", and whether it is one.
+pub fn discs_named(discs: &[u32]) -> (String, bool) {
+    let numbers: Vec<String> = discs.iter().map(u32::to_string).collect();
+    match numbers.as_slice() {
+        [one] => (format!("Disc {one}"), true),
+        [rest @ .., last] => (format!("Discs {} and {last}", rest.join(", ")), false),
+        [] => (String::new(), true),
+    }
 }
 
 /// Whether two texts read the same: case and the kind of apostrophe or
@@ -480,23 +703,27 @@ pub struct Moved {
 
 /// Moves the album's ratings to the match's tracks. A rating without a
 /// counterpart is lost with a list made by hand; on an album that stores
-/// rated tracks alone it stays where it is, since nothing replaces it.
+/// rated tracks alone it stays where it is, since nothing replaces it. Each
+/// carries its disc when the match is on several.
 pub fn move_ratings(album: &Entry, candidate: &Candidate) -> Moved {
     let own_list = music::has_own_list(album);
     let mut moved = Moved::default();
-    let pairs = pair_with(album, candidate);
+    let several = candidate.tracks.iter().any(|track| track.disc.is_some());
+    let pairs = fit(album, candidate).tracks;
     for (track, place) in album.tracks.iter().flatten().zip(pairs) {
         let Some(rating) = track.rating else {
             continue;
         };
         match place.map(|place| &candidate.tracks[place]) {
-            Some(their) => moved.tracks.push(Track::rated(
-                their.title.clone(),
-                Some(their.id.clone()),
-                rating,
-            )),
+            Some(their) => moved.tracks.push(Track {
+                disc: their.disc,
+                ..Track::rated(their.title.clone(), Some(their.id.clone()), rating)
+            }),
             None if own_list => moved.lost.push(track.title.clone()),
-            None => moved.tracks.push(track.clone()),
+            None => moved.tracks.push(Track {
+                disc: several.then(|| track.disc.unwrap_or(1)),
+                ..track.clone()
+            }),
         }
     }
     moved
@@ -637,6 +864,8 @@ impl Store {
     pub fn at(cache: Option<&Path>) -> Store {
         let file = cache.map(|dir| JsonFile(dir.join("album_matches.json")));
         let json = file.as_ref().and_then(JsonFile::read);
+        // Answers from before discs do not say which disc a track is on.
+        let json = json.filter(|json| json["version"].as_u64() == Some(VERSION));
         let rows = json.as_ref().and_then(|json| json["albums"].as_object());
         let records = rows.into_iter().flatten().filter_map(|(id, row)| {
             let found = match Candidate::from_json(&row["found"]) {
@@ -668,7 +897,12 @@ impl Store {
             album.year().map(|y| y.to_string()).unwrap_or_default(),
             declined.join(" "),
         ];
-        let numbered = |track: &Track| track.n.map(|n| n.to_string()).unwrap_or_default();
+        // "2-5" on the second of several discs, "5" on one.
+        let numbered = |track: &Track| {
+            let disc = track.disc.map(|disc| format!("{disc}-"));
+            let n = track.n.map(|n| n.to_string());
+            disc.unwrap_or_default() + &n.unwrap_or_default()
+        };
         let tracks = album.tracks.iter().flatten();
         parts.extend(tracks.map(|track| format!("{} {}", numbered(track), track.title)));
         store::key_for(&parts.join("\n"))
@@ -815,7 +1049,7 @@ impl Store {
             }
             albums.insert(id.clone(), row);
         }
-        let _ = file.write(&json!({"albums": albums}));
+        let _ = file.write(&json!({"version": VERSION, "albums": albums}));
     }
 }
 
@@ -890,10 +1124,10 @@ mod tests {
         let listed = |title| {
             [Listed {
                 title,
-                artist: None,
+                ..Listed::default()
             }]
         };
-        pair(&listed(a), &listed(b)) == [Some(0)]
+        fit_lists(&listed(a), &listed(b), true).tracks == [Some(0)]
     }
 
     #[test]
@@ -926,13 +1160,14 @@ mod tests {
         // Just under the line on the title alone.
         let (a, b) = ("Finnegan's Wake", "Vinnegan's Weke");
         let near = |artist: Option<&str>, other: Option<&str>| {
-            pair(
-                &[Listed { title: a, artist }],
-                &[Listed {
-                    title: b,
-                    artist: other,
-                }],
-            ) == [Some(0)]
+            let listed = |title, artist| {
+                [Listed {
+                    title,
+                    artist,
+                    ..Listed::default()
+                }]
+            };
+            fit_lists(&listed(a, artist), &listed(b, other), true).tracks == [Some(0)]
         };
         assert!(!near(None, None));
         assert!(!near(Some("The Dubliners"), Some("The Pogues")));
@@ -944,12 +1179,13 @@ mod tests {
         let list = |titles: &[&'static str]| -> Vec<Listed<'static>> {
             let listed = titles.iter().map(|title| Listed {
                 title,
-                artist: None,
+                ..Listed::default()
             });
             listed.collect()
         };
         let own = list(&["Intro", "Danny Boy", "Intro"]);
         let theirs = list(&["Intro", "Intro", "Danny Boy"]);
+        let pair = |own: &[Listed<'_>], theirs: &[Listed<'_>]| fit_lists(own, theirs, true).tracks;
         assert_eq!(pair(&own, &theirs), [Some(0), Some(2), Some(1)]);
         assert_eq!(pair(&own, &list(&["Danny Boy"])), [None, Some(0), None]);
     }
@@ -1101,7 +1337,7 @@ mod tests {
         {
             track.length = Some(length.into());
         }
-        let pairs = pair_with(&own, &theirs);
+        let pairs = fit(&own, &theirs).tracks;
         let differs = compare(own.tracks.as_ref().unwrap(), &theirs.tracks, &pairs);
         let of = |title, length| Differs { title, length };
         assert_eq!(
@@ -1152,6 +1388,175 @@ mod tests {
         let moved = move_ratings(&own, &theirs);
         assert_eq!(moved.tracks, own.tracks.clone().unwrap());
         assert!(moved.lost.is_empty());
+    }
+
+    /// The Fame Monster's eight tracks, and a deluxe edition's second disc.
+    const MONSTER: [&str; 8] = [
+        "Bad Romance",
+        "Alejandro",
+        "Monster",
+        "Speechless",
+        "Dance in the Dark",
+        "Telephone",
+        "So Happy I Could Die",
+        "Teeth",
+    ];
+    const FAME: [&str; 6] = [
+        "Just Dance",
+        "LoveGame",
+        "Paparazzi",
+        "Poker Face",
+        "Money Honey",
+        "The Fame",
+    ];
+
+    /// A candidate with a disc of each list, or an own album of them.
+    fn online(source: &str, discs: &[&[&str]]) -> Candidate {
+        let tracks = discs
+            .iter()
+            .zip(1..)
+            .flat_map(|(titles, disc)| titles.iter().map(move |title| (disc, *title)));
+        let tracks = tracks.zip(1..).map(|((disc, title), n)| TrackInfo {
+            disc: (discs.len() > 1).then_some(disc),
+            ..track(n, title)
+        });
+        let tracks: Vec<TrackInfo> = tracks.collect();
+        Candidate {
+            count: Some(tracks.len() as u32),
+            tracks,
+            ..candidate(source, &[])
+        }
+    }
+
+    fn on_discs(discs: &[&[&str]]) -> Entry {
+        let tracks = online("", discs).tracks.into_iter().map(|t| Track {
+            disc: t.disc,
+            title: t.title,
+            n: Some(1),
+            ..Track::default()
+        });
+        let mut own = album(&[]);
+        own.tracks = Some(tracks.collect());
+        own
+    }
+
+    #[test]
+    fn one_disc_matches_the_first_of_a_deluxe_edition() {
+        let own = on_discs(&[&MONSTER]);
+        let deluxe = online("deezer:album:2", &[&MONSTER, &FAME]);
+        let fits = fit(&own, &deluxe);
+        assert_eq!(fits.discs, [(1, Some(1))]);
+        assert_eq!((fits.matched(), fits.extra.as_slice()), (8, &[2][..]));
+        // The disc too many costs nothing.
+        let of = score(&own, &deluxe);
+        assert_eq!((of.share, of.score, of.extra), (100.0, 100.0, 1));
+        assert_eq!(suggest(&own, std::slice::from_ref(&deluxe), &[]), Some(0));
+        // The edition of one disc is the album when both are there, and two
+        // deluxe ones are no clear winner.
+        let plain = online("deezer:album:1", &[&MONSTER]);
+        assert_eq!(suggest(&own, &[deluxe.clone(), plain], &[]), Some(1));
+        let other = online("deezer:album:3", &[&MONSTER, &FAME]);
+        assert_eq!(suggest(&own, &[deluxe.clone(), other], &[]), None);
+        // Nor is a poorer one of one disc the album before a better deluxe.
+        let poorer = online("deezer:album:4", &[&MONSTER[..7]]);
+        assert_eq!(suggest(&own, &[deluxe.clone(), poorer], &[]), None);
+
+        let discs: Vec<Option<u32>> = vec![None; 8];
+        let (said, extra) = disc_evidence(&discs, &fits, "the online album");
+        assert_eq!(said, ["Disc 1: 8 of 8 tracks match."]);
+        assert_eq!(extra.as_deref(), Some("Disc 2 is only in the online album"));
+    }
+
+    #[test]
+    fn a_disc_missing_online_counts_against_the_match() {
+        let own = on_discs(&[&MONSTER, &FAME]);
+        let plain = online("deezer:album:1", &[&MONSTER]);
+        let of = score(&own, &plain);
+        assert_eq!(of.extra, 0);
+        assert!((of.score - 100.0 * 8.0 / 14.0).abs() < 0.01, "{of:?}");
+        assert_eq!(suggest(&own, std::slice::from_ref(&plain), &[]), None);
+        let fits = fit(&own, &plain);
+        let discs: Vec<Option<u32>> = own.tracks.iter().flatten().map(|t| t.disc).collect();
+        let (said, extra) = disc_evidence(&discs, &fits, "the online album");
+        assert_eq!(
+            said,
+            [
+                "Disc 1: 8 of 8 tracks match.",
+                "Disc 2 isn't in the online album."
+            ]
+        );
+        assert_eq!(extra, None);
+        // The whole album is the clear winner over it.
+        let whole = online("deezer:album:2", &[&MONSTER, &FAME]);
+        assert_eq!(suggest(&own, &[plain, whole], &[]), Some(1));
+    }
+
+    #[test]
+    fn discs_in_another_order_are_paired_by_what_is_on_them() {
+        let own = on_discs(&[&MONSTER, &FAME]);
+        let turned = online("deezer:album:1", &[&FAME, &MONSTER]);
+        let fits = fit(&own, &turned);
+        assert_eq!(fits.discs, [(1, Some(2)), (2, Some(1))]);
+        assert_eq!(fits.matched(), 14);
+        assert_eq!(fits.tracks[0], Some(6), "its place in the whole list");
+        assert_eq!(score(&own, &turned).score, 100.0);
+    }
+
+    #[test]
+    fn the_lengths_tell_discs_with_the_same_titles_apart() {
+        let titles: [&str; 2] = ["Allegro", "Largo"];
+        let timed = |lengths: [&'static str; 4]| {
+            let tracks = lengths.into_iter().enumerate().map(|(at, length)| Listed {
+                title: titles[at % 2],
+                length: Some(length),
+                disc: Some(at as u32 / 2 + 1),
+                ..Listed::default()
+            });
+            tracks.collect::<Vec<_>>()
+        };
+        let own = timed(["3:00", "4:00", "5:00", "6:00"]);
+        let theirs = timed(["5:01", "6:00", "3:00", "3:59"]);
+        let fits = fit_lists(&own, &theirs, true);
+        assert_eq!(fits.discs, [(1, Some(2)), (2, Some(1))]);
+        assert_eq!(fits.tracks, [Some(2), Some(3), Some(0), Some(1)]);
+    }
+
+    #[test]
+    fn a_list_typed_without_discs_is_compared_as_one() {
+        let all: Vec<&str> = MONSTER.into_iter().chain(FAME).collect();
+        let own = on_discs(&[&all]);
+        let deluxe = online("deezer:album:2", &[&MONSTER, &FAME]);
+        let fits = fit(&own, &deluxe);
+        assert!(!fits.by_disc() && fits.extra.is_empty());
+        assert_eq!(fits.matched(), 14);
+        assert_eq!(score(&own, &deluxe).score, 100.0);
+        // Its work headings are no part of what is compared.
+        let mut headed = own.clone();
+        for track in headed.tracks.iter_mut().flatten() {
+            track.work = Some("Symphony No. 9".into());
+        }
+        assert_eq!(fit(&headed, &deluxe), fits);
+    }
+
+    #[test]
+    fn a_moved_rating_has_its_disc_on_an_album_of_several() {
+        let mut own = on_discs(&[&MONSTER, &["Just Dance", "My Own Song"]]);
+        for track in own.tracks.iter_mut().flatten() {
+            let rated = ["Teeth", "Just Dance"].contains(&track.title.as_str());
+            track.rating = rated.then_some(9);
+        }
+        let place = |candidate: &Candidate| -> Vec<(String, Option<u32>)> {
+            let moved = move_ratings(&own, candidate).tracks;
+            moved.into_iter().map(|t| (t.title, t.disc)).collect()
+        };
+        assert_eq!(
+            place(&online("a:album:1", &[&MONSTER, &FAME])),
+            [("Teeth".into(), Some(1)), ("Just Dance".into(), Some(2))]
+        );
+        assert_eq!(
+            place(&online("a:album:2", &[&MONSTER])),
+            [("Teeth".into(), None)]
+        );
     }
 
     /// The fake's catalog has Irish Pub Songs twice.

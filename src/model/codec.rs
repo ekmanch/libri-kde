@@ -86,6 +86,39 @@ mod tests {
         assert_eq!(encode(&cleared), fixtures::LIBRARY_JSON);
     }
 
+    /// An album from before discs loads as it is and saves to the same
+    /// bytes, its tracks without a disc or a work; one with them has every
+    /// key in its place.
+    #[test]
+    fn a_one_disc_album_saves_as_before_and_discs_and_works_round_trip() {
+        let album = |names: &str, tracks: &str| {
+            format!(
+                "{{\n  \"version\": 2,\n  \"tags\": {{}},\n  \"entries\": [\n    {{\n      \"id\": \"music/a-b\",\n      \"type\": \"music\",\n      \"title\": \"A\",\n      \"released\": \"1986\",\n      \"creator\": \"B\",\n      \"status\": \"done\",\n      \"rating\": null,\n      \"tags\": [],\n      \"note\": \"\",\n      \"description\": \"\",\n      \"seasonal_only\": false,\n      \"added\": \"2026-12-01\",\n      \"source\": null,\n      \"kind\": \"album\",\n{names}      \"tracks\": [\n{tracks}\n      ]\n    }}\n  ],\n  \"plans\": []\n}}\n"
+            )
+        };
+        let old = album(
+            "",
+            "        {\n          \"n\": 1,\n          \"title\": \"One\",\n          \"length\": \"4:31\",\n          \"rating\": 9\n        },\n        {\n          \"n\": 2,\n          \"title\": \"Two\"\n        }",
+        );
+        let library = decode(&old).unwrap();
+        let entry = &library.entries[0];
+        assert_eq!(entry.disc_names, None);
+        let tracks = entry.tracks.as_ref().unwrap();
+        assert!(tracks.iter().all(|t| t.disc.is_none() && t.work.is_none()));
+        assert_eq!(encode(&library), old);
+
+        let new = album(
+            "      \"disc_names\": {\n        \"2\": \"Bonus tracks\",\n        \"10\": \"Demos\"\n      },\n",
+            "        {\n          \"disc\": 1,\n          \"n\": 1,\n          \"title\": \"1. Allegro\",\n          \"work\": \"Symphony No. 1\",\n          \"length\": \"4:31\",\n          \"id\": \"deezer:track:1\",\n          \"rating\": 9\n        }",
+        );
+        let library = decode(&new).unwrap();
+        assert_eq!(
+            library.entries[0].disc_names.as_ref().unwrap()[&2],
+            "Bonus tracks"
+        );
+        assert_eq!(encode(&library), new);
+    }
+
     #[test]
     fn the_fixture_file_on_disk_round_trips_to_the_same_bytes() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/fixtures/library.json");

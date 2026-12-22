@@ -12,6 +12,7 @@ pub mod connection;
 pub mod covers;
 pub mod decoration;
 pub mod discover;
+pub mod discs;
 pub mod fixtures;
 pub mod follows;
 pub mod github;
@@ -42,6 +43,7 @@ pub mod theme;
 mod timings;
 #[cfg(debug_assertions)]
 pub mod tour;
+pub mod track_paste;
 pub mod ui;
 pub mod upcoming;
 pub mod wallet;

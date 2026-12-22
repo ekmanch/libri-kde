@@ -247,6 +247,11 @@ pub struct Entry {
     pub kind: Option<EntryKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album: Option<String>,
+    /// The names of an album's discs by number ({"2": "Bonus tracks"}),
+    /// written only while a disc has one and only for discs the tracks
+    /// have (`discs::numbered`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc_names: Option<DiscNames>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tracks: Option<Vec<Track>>,
     /// Shows and anime series: which of the sources' splits the seasons
@@ -395,6 +400,9 @@ impl Entry {
     }
 }
 
+/// The names of an album's discs, by disc number.
+pub type DiscNames = std::collections::BTreeMap<u32, String>;
+
 /// A track on an album entry. An album holds one of two lists. A list
 /// made by hand has every track with its number `n` and an optional
 /// `length` ("4:31"), rated or not; it wins over a fetched list, so an
@@ -404,9 +412,18 @@ impl Entry {
 /// The keys are written in this order, each only when present.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Track {
+    /// The disc it is on, from 1: on every track of an album of two or
+    /// more discs, on none of a one-disc album.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc: Option<u32>,
+    /// Its number, from 1 on each disc.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub n: Option<u32>,
     pub title: String,
+    /// The work heading it sits under ("Symphony No. 1 in C Major, Op.
+    /// 21"). Tracks in a row with the same work are one group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -580,6 +597,7 @@ mod tests {
             series: None,
             kind: None,
             album: None,
+            disc_names: None,
             tracks: None,
             seasons_from: None,
             seasons: None,

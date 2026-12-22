@@ -393,7 +393,7 @@ fn album_match(app: &mut App, dialog: bool) -> String {
     let side = libri::covers::picture::LONG_SIDE;
     let prepared = libri::covers::picture::prepare(&png, side).unwrap();
     app.add_cover_file(COVER, &prepared.bytes);
-    app.show_match(false);
+    app.show_album(libri::lookup::fake::irish_pub_songs(), false);
     let id = libri::lookup::fake::irish_pub_songs().id;
     show_own(app, &id, COVER, false);
     // The first frame asks for the pictures, the next for their sizes.
@@ -434,15 +434,34 @@ fn tracks_dialog(app: &mut App) {
     .into_iter()
     .enumerate()
     {
-        track(app, T::Add);
-        track(app, T::Title(index, title.into()));
-        track(app, T::Length(index, length.into()));
+        track(app, T::Add(entry::tracks::disc_key(app, 0)));
+        let row = entry::tracks::row_key(app, index);
+        track(app, T::Title(row, title.into()));
+        track(app, T::Length(row, length.into()));
     }
     let paste = "4. All Blues 11:33\n5. Flamenco Sketches 9:26";
     track(
         app,
         T::Paste(Action::Edit(Edit::Paste(std::sync::Arc::new(paste.into())))),
     );
+}
+
+/// Karajan's Beethoven box of 13 discs with its Tracks dialog, and the
+/// Discogs list pasted that it was made of.
+fn discs_dialog(app: &mut App, paste: bool) {
+    use entry::tracks::Message as T;
+    use iced::widget::text_editor::{Action, Edit};
+    let album = libri::lookup::fake::karajan();
+    let id = album.id.clone();
+    app.show_album(album, false);
+    let _ = app.update(Message::Entry(entry::Message::EditTracks(id)));
+    if paste {
+        let list = libri::lookup::fake::DISCOGS_KARAJAN;
+        track(
+            app,
+            T::Paste(Action::Edit(Edit::Paste(std::sync::Arc::new(list.into())))),
+        );
+    }
 }
 
 /// Runs the daily check against the fake, so Discover has rows.
@@ -1662,6 +1681,8 @@ fn capture_every_screen() {
                 let _ = app.update(Message::Entry(entry::Message::RateTrack {
                     album,
                     title: "The Parting Glass".into(),
+                    track_id: None,
+                    place: Default::default(),
                     rating: Some(10),
                 }));
                 review(app, entry::review::Message::KeepTracks);
@@ -1690,6 +1711,48 @@ fn capture_every_screen() {
                 tracks_dialog(app);
             }),
         ),
+        // Albums of several discs (design: Details › Album, multi-disc;
+        // Edit › Tracks dialog, multi-disc; Menus › Disc menu; Dialogs ›
+        // Album match review, per disc).
+        (
+            Screen::Library,
+            ("discs-details", |app| {
+                app.show_album(libri::lookup::fake::karajan(), false);
+            }),
+        ),
+        (
+            Screen::Library,
+            ("discs-dialog", |app| discs_dialog(app, true)),
+        ),
+        (
+            Screen::Library,
+            ("discs-menu", |app| {
+                use entry::tracks::Message as T;
+                discs_dialog(app, false);
+                track(app, T::ToggleDisc(entry::tracks::disc_key(app, 0)));
+                track(app, T::Menu(Some(entry::tracks::disc_key(app, 1))));
+            }),
+        ),
+        (
+            Screen::Library,
+            ("discs-removed", |app| {
+                use entry::tracks::Message as T;
+                discs_dialog(app, false);
+                track(app, T::ToggleDisc(entry::tracks::disc_key(app, 0)));
+                let named = entry::tracks::disc_key(app, 4);
+                track(app, T::DiscName(named, "The Ninth".into()));
+                let disc = entry::tracks::disc_key(app, 1);
+                track(app, T::DiscName(disc, "Bonus tracks".into()));
+                track(app, T::Rename(disc));
+                track(app, T::RemoveDisc(entry::tracks::disc_key(app, 2)));
+            }),
+        ),
+        (
+            Screen::Library,
+            ("discs-review", |app| {
+                app.show_album(libri::lookup::fake::fame_monster(), true);
+            }),
+        ),
         (
             Screen::Library,
             ("tracks-own", |app| {
@@ -1701,6 +1764,8 @@ fn capture_every_screen() {
                 let _ = app.update(Message::Entry(entry::Message::RateTrack {
                     album: KIND_OF_BLUE.into(),
                     title: "Blue in Green".into(),
+                    track_id: None,
+                    place: Default::default(),
                     rating: Some(9),
                 }));
             }),

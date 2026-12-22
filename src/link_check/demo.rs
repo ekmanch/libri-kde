@@ -96,6 +96,7 @@ pub fn evil_urges(tracks: usize, source: &str, title: &str) -> Snapshot {
         title: (*title).to_owned(),
         length: Some(minutes(*seconds)),
         id: None,
+        disc: None,
     };
     Snapshot {
         creator: Some("My Morning Jacket".to_owned()),

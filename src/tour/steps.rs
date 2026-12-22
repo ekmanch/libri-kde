@@ -1085,6 +1085,33 @@ fn details(steps: &mut Steps, picks: &Picks) {
             }
         });
     }
+    // An album whose match has a disc more.
+    steps.add(
+        "details",
+        "match-review-discs",
+        "The Review dialog on a match with a disc the album doesn't have",
+        |c| {
+            let mut album = crate::lookup::fake::fame_monster();
+            album.id = "music/the-fame-monster-tour".into();
+            let picked = Picked::of(&album);
+            c.app.apply(crate::repo::Operation::AddEntry(album.clone()));
+            let found = crate::lookup::fake::fame_monster_match();
+            let matches = c.app.matches.matches.clone();
+            c.app.album_matches.remember(&album, &matches, found);
+            c.details(&picked);
+            c.entry(entry::Message::Review(entry::review::Message::Open(
+                picked.id,
+            )));
+        },
+    );
+    steps.add(
+        "details",
+        "tracks-discs",
+        "An album of 13 discs with work headings: Disc 1 open, the others closed",
+        |c| {
+            many_discs(c);
+        },
+    );
     // Seasons.
     steps.with(
         "details",
@@ -1875,9 +1902,11 @@ fn add_and_edit(steps: &mut Steps, picks: &Picks) {
                     ("Third", ""),
                 ];
                 for (index, (title, length)) in rows.into_iter().enumerate() {
-                    track(c, T::Add);
-                    track(c, T::Title(index, title.into()));
-                    track(c, T::Length(index, length.into()));
+                    let disc = entry::tracks::disc_key(c.app, 0);
+                    track(c, T::Add(disc));
+                    let row = entry::tracks::row_key(c.app, index);
+                    track(c, T::Title(row, title.into()));
+                    track(c, T::Length(row, length.into()));
                 }
                 let paste = "4. A pasted track 5:01\n5. Another pasted track 2:59";
                 track(
@@ -1886,6 +1915,45 @@ fn add_and_edit(steps: &mut Steps, picks: &Picks) {
                 );
             }
         });
+    // An album of many discs, added to the copy in memory.
+    for (name, about, menu) in [
+        (
+            "tracks-dialog-discs",
+            "The Tracks dialog on an album of 13 discs with work headings",
+            false,
+        ),
+        (
+            "tracks-disc-menu",
+            "The menu of a disc in the Tracks dialog",
+            true,
+        ),
+    ] {
+        steps.add("edit", name, about, move |c| {
+            use entry::tracks::{Message as T, disc_key};
+            let id = many_discs(c);
+            c.entry(entry::Message::EditTracks(id));
+            if menu {
+                // Disc 1 closed, so the menu's disc is on screen.
+                let first = disc_key(c.app, 0);
+                c.entry(entry::Message::Tracks(T::ToggleDisc(first)));
+                let disc = disc_key(c.app, 1);
+                c.entry(entry::Message::Tracks(T::Menu(Some(disc))));
+            }
+        });
+    }
+}
+
+/// The design's album of 13 discs on the tour's copy, under an id of its
+/// own, with its details open. Its id.
+fn many_discs(c: &mut Ctx<'_>) -> String {
+    let mut album = crate::lookup::fake::karajan();
+    album.id = "music/karajan-tour".into();
+    let picked = Picked::of(&album);
+    if c.app.repo.library().entry(&album.id).is_none() {
+        c.app.apply(crate::repo::Operation::AddEntry(album));
+    }
+    c.details(&picked);
+    picked.id
 }
 
 /// The dialogs and windows over the app that belong to no one screen.

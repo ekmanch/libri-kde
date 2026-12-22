@@ -1708,6 +1708,11 @@ mod tests {
         assert!(matches_search(&album, "mariah silent"));
         assert!(matches_search(&album, "silent  Carey"));
         assert!(!matches_search(&album, "mariah whitney"));
+        // A work heading and a disc's name are not searched.
+        album.tracks.as_mut().unwrap()[0].work = Some("Weihnachtsoratorium".into());
+        album.disc_names = Some([(2, "Bonus tracks".to_owned())].into());
+        assert!(!matches_search(&album, "weihnachtsoratorium"));
+        assert!(!matches_search(&album, "bonus"));
     }
 
     #[test]

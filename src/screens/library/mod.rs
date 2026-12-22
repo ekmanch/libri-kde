@@ -275,6 +275,9 @@ pub struct State {
     /// track list: a title can be listed twice (a single and its bonus
     /// version), and each row opens only its own picker.
     pub track_rating_open: Option<usize>,
+    /// The discs opened or closed in the details, by album and disc: for
+    /// this session only. A disc not in it is as it starts.
+    pub discs_open: HashMap<(String, u32), bool>,
     pub music_tab: MusicTab,
     /// The artist whose page is open, within Music.
     pub artist: Option<String>,
@@ -1413,6 +1416,14 @@ impl State {
         self.details_pop = None;
         self.track_rating_open = None;
         self.season_menu = None;
+    }
+
+    /// Whether a disc of an album of `discs` is open in its details.
+    pub fn disc_open(&self, album: &str, disc: u32, discs: usize) -> bool {
+        let picked = self.discs_open.get(&(album.to_owned(), disc));
+        picked
+            .copied()
+            .unwrap_or(crate::discs::starts_open(disc, discs))
     }
 
     /// Whether the search field is on show with nothing open over the

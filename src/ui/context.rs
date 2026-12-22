@@ -438,6 +438,9 @@ pub struct RowLook {
     pub active: bool,
     /// In the danger color: Delete….
     pub danger: bool,
+    /// It has nothing to do here (Move up on the first row) and takes no
+    /// press.
+    pub disabled: bool,
 }
 
 /// One row of a menu.
@@ -447,7 +450,9 @@ pub fn menu_row<'a, Message: Clone + 'a>(
     on_press: Message,
 ) -> Element<'a, Message> {
     let tokens = *tokens;
-    let color = if look.danger {
+    let color = if look.disabled {
+        tokens.sub.scale_alpha(0.55)
+    } else if look.danger {
         tokens.danger
     } else {
         tokens.text
@@ -482,7 +487,7 @@ pub fn menu_row<'a, Message: Clone + 'a>(
         .width(Fill)
         .height(ROW)
         .padding([0, 10])
-        .on_press(on_press)
+        .on_press_maybe((!look.disabled).then_some(on_press))
         .style(move |theme, status| button::Style {
             text_color: color,
             ..style(theme, status)

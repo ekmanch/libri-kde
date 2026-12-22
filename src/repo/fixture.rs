@@ -65,7 +65,8 @@ impl LibraryRepository for FixtureLibraryRepository {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{EntryStatus, PlanItem, TagCategory};
+    use crate::model::{DiscNames, EntryStatus, PlanItem, TagCategory, Track};
+    use crate::repo::TrackPlace;
 
     const MUMMY: &str = "movies/the-mummy-1999";
 
@@ -228,7 +229,6 @@ mod tests {
 
     #[test]
     fn an_albums_own_tracks_are_numbered_and_keep_their_ratings() {
-        use crate::model::Track;
         let mut repo = repo();
         let album = "music/kind-of-blue-miles-davis";
         let track = |title: &str, length: Option<&str>, rating| Track {
@@ -244,6 +244,7 @@ mod tests {
                     track("So What", Some("9:22"), Some(10)),
                     track("Freddie Freeloader", None, None),
                 ],
+                disc_names: DiscNames::new(),
             })
             .unwrap();
         let entry = library.entry(album).unwrap();
@@ -256,6 +257,7 @@ mod tests {
             album: album.into(),
             title: title.into(),
             track_id: None,
+            place: TrackPlace::default(),
             rating,
         };
         repo.apply(rate("Freddie Freeloader", Some(8))).unwrap();
@@ -270,9 +272,98 @@ mod tests {
             .apply(Operation::SetTracks {
                 album: album.into(),
                 tracks: Vec::new(),
+                disc_names: DiscNames::new(),
             })
             .unwrap();
         assert_eq!(library.entry(album).unwrap().tracks, None);
+    }
+
+    #[test]
+    fn an_album_of_two_discs_numbers_each_and_rates_the_track_that_is_meant() {
+        let mut repo = repo();
+        let album = "music/kind-of-blue-miles-davis";
+        let track = |disc, title: &str| Track {
+            disc: Some(disc),
+            title: title.into(),
+            work: Some("Symphony No. 1".into()),
+            ..Track::default()
+        };
+        let library = repo
+            .apply(Operation::SetTracks {
+                album: album.into(),
+                tracks: vec![track(1, "Allegro"), track(1, "Largo"), track(3, "Allegro")],
+                disc_names: DiscNames::from([(3, "Bonus tracks".into())]),
+            })
+            .unwrap();
+        let entry = library.entry(album).unwrap();
+        assert_eq!(
+            serde_json::to_string(&entry.tracks).unwrap(),
+            r#"[{"disc":1,"n":1,"title":"Allegro","work":"Symphony No. 1"},{"disc":1,"n":2,"title":"Largo","work":"Symphony No. 1"},{"disc":2,"n":1,"title":"Allegro","work":"Symphony No. 1"}]"#
+        );
+        assert_eq!(
+            serde_json::to_string(&entry.disc_names).unwrap(),
+            r#"{"2":"Bonus tracks"}"#
+        );
+        let rate = |disc, n, rating| Operation::SetTrackRating {
+            album: album.into(),
+            title: "Allegro".into(),
+            track_id: None,
+            place: TrackPlace {
+                disc: Some(disc),
+                n: Some(n),
+                others: Vec::new(),
+            },
+            rating,
+        };
+        let ratings = |library: &Library| -> Vec<Option<u8>> {
+            let tracks = library.entry(album).unwrap().tracks.as_ref().unwrap();
+            tracks.iter().map(|t| t.rating).collect()
+        };
+        let library = repo.apply(rate(2, 1, Some(9))).unwrap();
+        assert_eq!(ratings(library), [None, None, Some(9)]);
+        // Back to one disc: no discs and no names.
+        let library = repo
+            .apply(Operation::SetTracks {
+                album: album.into(),
+                tracks: vec![track(2, "Allegro")],
+                disc_names: DiscNames::from([(2, "Bonus tracks".into())]),
+            })
+            .unwrap();
+        let entry = library.entry(album).unwrap();
+        assert_eq!(entry.disc_names, None);
+        assert_eq!(entry.tracks.as_ref().unwrap()[0].disc, None);
+        assert_eq!(entry.tracks.as_ref().unwrap()[0].n, Some(1));
+    }
+
+    #[test]
+    fn the_rated_tracks_of_a_linked_album_get_their_discs_together() {
+        let mut repo = repo();
+        let dirt = "music/dirt-alice-in-chains";
+        let rate = |title: &str, id: &str, disc| Operation::SetTrackRating {
+            album: dirt.into(),
+            title: title.into(),
+            track_id: Some(id.into()),
+            place: TrackPlace {
+                disc: Some(disc),
+                n: None,
+                others: vec![("Rooster".into(), 2)],
+            },
+            rating: Some(7),
+        };
+        // Its stored tracks have no disc yet.
+        let before = repo.library().entry(dirt).unwrap().tracks.clone().unwrap();
+        assert!(before.iter().all(|t| t.disc.is_none()));
+        repo.apply(rate("Allegro", "x:1", 1)).unwrap();
+        repo.apply(rate("Allegro", "x:2", 1)).unwrap();
+        let library = repo.apply(rate("Allegro", "x:3", 2)).unwrap();
+        let tracks = library.entry(dirt).unwrap().tracks.clone().unwrap();
+        assert!(tracks.iter().all(|t| t.disc.is_some() && t.n.is_none()));
+        let disc = |title: &str| tracks.iter().find(|t| t.title == title).unwrap().disc;
+        assert_eq!(disc("Rooster"), Some(2));
+        assert_eq!(disc("Them Bones"), Some(1));
+        // One title three times, each its own track by its id.
+        let allegros = tracks.iter().filter(|t| t.title == "Allegro");
+        assert_eq!(allegros.count(), 3);
     }
 
     #[test]
@@ -283,6 +374,7 @@ mod tests {
             album: dirt.into(),
             title: title.into(),
             track_id: None,
+            place: TrackPlace::default(),
             rating,
         };
         repo.apply(rate("Would?", Some(10))).unwrap();

@@ -181,20 +181,19 @@ pub fn track_list(items: &[Value]) -> Vec<TrackInfo> {
     let mut songs: Vec<&Value> = items.iter().filter(|item| is_song(item)).collect();
     // Stable, so songs Apple gives no number keep its order.
     songs.sort_by_key(|item| (at(item, "discNumber"), at(item, "trackNumber")));
-    songs
-        .into_iter()
-        .filter_map(|item| {
-            Some(TrackInfo {
-                id: format!("itunes:track:{}", int_at(item, "trackId")?),
-                title: str_at(item, "trackName")?.to_owned(),
-                length: int_at(item, "trackTimeMillis")
-                    .and_then(|millis| u32::try_from((millis + 500) / 1000).ok())
-                    .filter(|seconds| *seconds > 0)
-                    .map(minutes),
-                artist: str_at(item, "artistName").map(str::to_owned),
-            })
+    let tracks = songs.into_iter().filter_map(|item| {
+        Some(TrackInfo {
+            id: format!("itunes:track:{}", int_at(item, "trackId")?),
+            title: str_at(item, "trackName")?.to_owned(),
+            length: int_at(item, "trackTimeMillis")
+                .and_then(|millis| u32::try_from((millis + 500) / 1000).ok())
+                .filter(|seconds| *seconds > 0)
+                .map(minutes),
+            artist: str_at(item, "artistName").map(str::to_owned),
+            disc: int_at(item, "discNumber").and_then(|n| u32::try_from(n).ok()),
         })
-        .collect()
+    });
+    crate::discs::tidy(tracks.collect())
 }
 
 impl AppleMusic {

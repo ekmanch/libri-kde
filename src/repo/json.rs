@@ -9,10 +9,10 @@
 use serde_json::{Map, Value, json};
 
 use crate::model::{
-    Date, Entry, EntryStatus, Plan, PlanItem, Season, TagCategory, TagPicks, Track,
+    Date, DiscNames, Entry, EntryStatus, Plan, PlanItem, Season, TagCategory, TagPicks, Track,
 };
 
-use super::Operation;
+use super::{Operation, TrackPlace};
 
 /// The operation as a JSON object: `op` and the fields.
 pub fn encode(operation: &Operation) -> Value {
@@ -89,6 +89,7 @@ pub fn encode(operation: &Operation) -> Value {
             album,
             title,
             track_id,
+            place,
             rating: Some(rating),
         } => {
             // The phone's track: the id only when there is one.
@@ -96,19 +97,31 @@ pub fn encode(operation: &Operation) -> Value {
             if let Some(track_id) = track_id {
                 track["id"] = json!(track_id);
             }
-            ("rateTrack", json!({ "entryId": album, "track": track }))
+            let mut value = json!({ "entryId": album, "track": track });
+            place_to_json(place, &mut value);
+            ("rateTrack", value)
         }
         Operation::SetTrackRating {
             album,
             title,
             track_id,
+            place,
             rating: None,
-        } => (
-            "clearTrackRating",
-            json!({ "entryId": album, "trackId": track_id, "title": title }),
-        ),
-        Operation::SetTracks { album, tracks } => {
-            ("setTracks", json!({ "entryId": album, "tracks": tracks }))
+        } => {
+            let mut value = json!({ "entryId": album, "trackId": track_id, "title": title });
+            place_to_json(place, &mut value);
+            ("clearTrackRating", value)
+        }
+        Operation::SetTracks {
+            album,
+            tracks,
+            disc_names,
+        } => {
+            let mut value = json!({ "entryId": album, "tracks": tracks });
+            if !disc_names.is_empty() {
+                value["discNames"] = json!(disc_names);
+            }
+            ("setTracks", value)
         }
         Operation::SetSeasonStatus {
             id,
@@ -162,6 +175,29 @@ pub fn encode(operation: &Operation) -> Value {
         object.extend(fields);
     }
     Value::Object(object)
+}
+
+/// Where a rated track is, each part only when known, so a track of a
+/// one-disc album without a list of its own is written as the phone's.
+fn place_to_json(place: &TrackPlace, value: &mut Value) {
+    if let Some(disc) = place.disc {
+        value["disc"] = json!(disc);
+    }
+    if let Some(n) = place.n {
+        value["n"] = json!(n);
+    }
+    if !place.others.is_empty() {
+        value["discs"] = json!(place.others);
+    }
+}
+
+fn place_from_json(value: &Value) -> TrackPlace {
+    let number = |key: &str| value[key].as_u64().and_then(|n| u32::try_from(n).ok());
+    TrackPlace {
+        disc: number("disc"),
+        n: number("n"),
+        others: serde_json::from_value(value["discs"].clone()).unwrap_or_default(),
+    }
 }
 
 /// The inverse of [`encode`]. An unknown `op` or a missing field is an
@@ -279,6 +315,7 @@ pub fn decode(value: &Value) -> Result<Operation, String> {
                 .map(str::to_owned)
                 .ok_or_else(|| format!("{op}: no track title"))?,
             track_id: value["track"]["id"].as_str().map(str::to_owned),
+            place: place_from_json(value),
             rating: Some(
                 value["track"]["rating"]
                     .as_u64()
@@ -290,11 +327,16 @@ pub fn decode(value: &Value) -> Result<Operation, String> {
             album: string("entryId")?,
             title: string("title")?,
             track_id: value["trackId"].as_str().map(str::to_owned),
+            place: place_from_json(value),
             rating: None,
         },
         "setTracks" => Operation::SetTracks {
             album: string("entryId")?,
             tracks: field::<Vec<Track>>(op, value, "tracks")?,
+            disc_names: match value.get("discNames") {
+                Some(_) => field::<DiscNames>(op, value, "discNames")?,
+                None => DiscNames::new(),
+            },
         },
         "setSeasonStatus" => Operation::SetSeasonStatus {
             id: string("entryId")?,
@@ -441,12 +483,28 @@ mod tests {
                 album: "music/album".into(),
                 title: "Enter Sandman".into(),
                 track_id: Some("deezer:track:3135556".into()),
+                place: TrackPlace::default(),
+                rating: Some(9),
+            },
+            Operation::SetTrackRating {
+                album: "music/album".into(),
+                title: "1. Allegro".into(),
+                track_id: None,
+                place: TrackPlace {
+                    disc: Some(2),
+                    n: Some(1),
+                    others: vec![("Largo".into(), 1)],
+                },
                 rating: Some(9),
             },
             Operation::SetTrackRating {
                 album: "music/album".into(),
                 title: "Enter Sandman".into(),
                 track_id: None,
+                place: TrackPlace {
+                    n: Some(3),
+                    ..TrackPlace::default()
+                },
                 rating: None,
             },
             Operation::ConnectAlbum {
@@ -482,12 +540,20 @@ mod tests {
             Operation::SetTracks {
                 album: "music/album".into(),
                 tracks: vec![Track {
+                    disc: Some(2),
                     n: Some(1),
                     title: "Hometown Glory".into(),
+                    work: Some("The demos".into()),
                     length: Some("4:31".into()),
                     id: None,
                     rating: Some(9),
                 }],
+                disc_names: DiscNames::from([(2, "Bonus tracks".into())]),
+            },
+            Operation::SetTracks {
+                album: "music/album".into(),
+                tracks: Vec::new(),
+                disc_names: DiscNames::new(),
             },
             Operation::SetSeasonStatus {
                 id: id(),

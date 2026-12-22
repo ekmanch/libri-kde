@@ -394,9 +394,14 @@ fn press<'a>(
 fn details_view<'a>(details: Details, state: &State, tokens: &Tokens) -> Element<'a, AppMessage> {
     let mut list = Column::new();
     match details {
-        Details::Tracks(tracks) => {
-            for track in tracks {
-                list = list.push(line_row(track, false, tokens));
+        Details::Tracks(discs) => {
+            for disc in discs {
+                if let Some((title, aside)) = disc.head {
+                    list = list.push(disc_row(title, aside, tokens));
+                }
+                for track in disc.tracks {
+                    list = list.push(line_row(track, false, tokens));
+                }
             }
         }
         Details::Seasons(seasons) => {
@@ -439,6 +444,27 @@ fn details_view<'a>(details: Details, state: &State, tokens: &Tokens) -> Element
         }
     }
     list.width(Fill).into()
+}
+
+/// A disc's row on top of its tracks.
+fn disc_row<'a>(
+    (title, title_differs): Run,
+    (aside, aside_differs): Run,
+    tokens: &Tokens,
+) -> Element<'a, AppMessage> {
+    let color = |differs: bool, plain| if differs { tokens.differs } else { plain };
+    row![
+        text(title)
+            .size(size::SMALL)
+            .font(font::BOLD)
+            .color(color(title_differs, tokens.text))
+            .width(Fill),
+        ui::figure(aside, 12.0, color(aside_differs, tokens.sub)),
+    ]
+    .spacing(12)
+    .align_y(Center)
+    .height(LINE_H)
+    .into()
 }
 
 fn season_row<'a>(

@@ -18,10 +18,11 @@ use crate::app::{App, Message as AppMessage};
 use crate::artwork::Wants;
 use crate::clock::Timestamp;
 use crate::covers;
+use crate::discs;
 use crate::link_check;
 use crate::lookup::{self, FailureKind};
 use crate::matches::Edit;
-use crate::model::{Entry, Track};
+use crate::model::{DiscNames, Entry, Track};
 use crate::music;
 use crate::repo::Operation;
 use crate::screens::library_data;
@@ -37,6 +38,8 @@ const AROUND: f32 = 310.0;
 const COVER: f32 = 96.0;
 const TRACK_H: f32 = 26.0;
 const FIRST_TRACKS: usize = 6;
+/// The same on a disc of several.
+const FIRST_OF_DISC: usize = 3;
 /// The card's cover.
 const THUMB: f32 = 44.0;
 /// The card's lines, tighter than the text's own.
@@ -704,6 +707,56 @@ struct TrackRow<'a> {
     title: &'a str,
     length: Option<&'a str>,
     differs: Differs,
+    /// One of the owner's that the match has just so.
+    matches: bool,
+}
+
+/// The tracks of a disc in the dialog, under its row when the albums are
+/// compared disc by disc or the list is on several.
+struct Section<'a> {
+    /// "Disc 2 · The Fame", "14 tracks · 51:30".
+    head: Option<(String, String)>,
+    /// Only this side has the disc.
+    extra: bool,
+    tracks: Vec<TrackRow<'a>>,
+}
+
+/// `rows` by disc. `discs` is each row's, `extra` those the other side does
+/// not have.
+fn sections<'a>(
+    rows: Vec<TrackRow<'a>>,
+    discs: &[Option<u32>],
+    by_disc: bool,
+    extra: &[u32],
+    names: Option<&DiscNames>,
+) -> Vec<Section<'a>> {
+    let mut rows: Vec<Option<TrackRow<'a>>> = rows.into_iter().map(Some).collect();
+    let parts = discs::split(discs.iter().copied());
+    let headed = by_disc || parts.len() > 1;
+    let section = |(disc, places): (u32, Vec<usize>)| {
+        let tracks: Vec<_> = places.iter().filter_map(|at| rows[*at].take()).collect();
+        let head = headed.then(|| {
+            let name = names.and_then(|names| names.get(&disc));
+            let count = discs::tracks_text(tracks.len());
+            let total = discs::total(tracks.iter().map(|track| track.length));
+            let aside = count_and_total(count, total);
+            (discs::disc_title(disc, name.map(String::as_str)), aside)
+        });
+        Section {
+            head,
+            extra: extra.contains(&disc),
+            tracks,
+        }
+    };
+    parts.into_iter().map(section).collect()
+}
+
+/// "8 tracks · 34:13".
+fn count_and_total(count: String, total: Option<String>) -> String {
+    match total {
+        Some(total) => format!("{count} · {total}"),
+        None => count,
+    }
 }
 
 pub fn view<'a>(app: &'a App, review: &'a Review) -> Element<'a, AppMessage> {
@@ -758,9 +811,14 @@ pub fn view<'a>(app: &'a App, review: &'a Review) -> Element<'a, AppMessage> {
         return surface(column![title, body].spacing(14).into(), 460.0, &tokens);
     };
 
-    let pairs = album_match::pair_with(album, candidate);
-    let matched = pairs.iter().flatten().count();
-    let differs = album_match::compare(own, &candidate.tracks, &pairs);
+    let fit = album_match::fit(album, candidate);
+    let matched = fit.matched();
+    let differs = album_match::compare(own, &candidate.tracks, &fit.tracks);
+    let own_discs: Vec<Option<u32>> = own.iter().map(|track| track.disc).collect();
+    let their_discs = candidate.tracks.iter().map(|track| track.disc);
+    let their_discs: Vec<Option<u32>> = their_discs.collect();
+    let missing = fit.discs.iter().filter(|(_, their)| their.is_none());
+    let missing: Vec<u32> = missing.map(|(disc, _)| *disc).collect();
     let artist = album.creator.as_deref().unwrap_or_default();
     let title_differs = !album_match::same_text(&album.title, &candidate.title);
     let artist_differs = !artist.is_empty()
@@ -770,7 +828,20 @@ pub fn view<'a>(app: &'a App, review: &'a Review) -> Element<'a, AppMessage> {
     // The two albums side by side.
     let own_list = music::has_own_list(album);
     let rated = own.iter().filter(|track| track.rating.is_some()).count();
+    // "2 discs" beside the tracks, once either has more than one.
+    let with_discs = |mut facts: Vec<String>, year: bool, discs: &[Option<u32>]| {
+        let several = discs::count(own_discs.iter().copied()) > 1
+            || discs::count(their_discs.iter().copied()) > 1;
+        if several && !discs.is_empty() {
+            let discs = discs::count(discs.iter().copied());
+            facts.insert(usize::from(year), album_match::count_of(discs, "disc"));
+        }
+        facts
+    };
     let mut facts = album_match::year_and_tracks(album.year(), own_list.then_some(own.len()));
+    if own_list {
+        facts = with_discs(facts, album.year().is_some(), &own_discs);
+    }
     if rated > 0 {
         facts.push(format!("{rated} rated"));
     }
@@ -780,6 +851,21 @@ pub fn view<'a>(app: &'a App, review: &'a Review) -> Element<'a, AppMessage> {
         Some(_) => sized("Your cover", own_size),
         None => "No cover".to_owned(),
     };
+    let marked = |on: bool| on.then_some(tokens.differs);
+    let own_rows = own.iter().enumerate().map(|(at, track)| {
+        let extra = missing.contains(&track.disc.unwrap_or(1));
+        TrackRow {
+            number: track.n.map(|n| n.to_string()).unwrap_or_default(),
+            title: &track.title,
+            length: track.length.as_deref(),
+            differs: Differs {
+                title: extra,
+                length: extra,
+            },
+            matches: fit.tracks[at].is_some_and(|their| differs[their] == Differs::default()),
+        }
+    });
+    let own_names = album.disc_names.as_ref();
     let mine = column_card(
         "Your album",
         info(
@@ -794,20 +880,19 @@ pub fn view<'a>(app: &'a App, review: &'a Review) -> Element<'a, AppMessage> {
             [
                 (album.title.clone(), None),
                 (artist.to_owned(), None),
-                (facts.join(" · "), None),
+                (facts.join(" · "), marked(!missing.is_empty())),
                 (own_cover, None),
             ],
             &tokens,
         ),
         track_list(
-            own.iter()
-                .map(|track| TrackRow {
-                    number: track.n.map(|n| n.to_string()).unwrap_or_default(),
-                    title: &track.title,
-                    length: track.length.as_deref(),
-                    differs: Differs::default(),
-                })
-                .collect(),
+            sections(
+                own_rows.collect(),
+                &own_discs,
+                fit.by_disc(),
+                &missing,
+                own_names,
+            ),
             review.expanded,
             &tokens,
         ),
@@ -818,7 +903,18 @@ pub fn view<'a>(app: &'a App, review: &'a Review) -> Element<'a, AppMessage> {
         Some(url) => sized("Cover", best_size(app, url)),
         None => "No cover".to_owned(),
     };
-    let marked = |on: bool| on.then_some(tokens.differs);
+    let their_rows = candidate.tracks.iter().zip(&differs);
+    let their_rows = discs::split(their_discs.iter().copied())
+        .into_iter()
+        .flat_map(|(_, places)| (1..=places.len()).collect::<Vec<_>>())
+        .zip(their_rows)
+        .map(|(n, (track, differs))| TrackRow {
+            number: n.to_string(),
+            title: &track.title,
+            length: track.length.as_deref(),
+            differs: *differs,
+            matches: false,
+        });
     let list: Element<'a, AppMessage> = match review.tracks {
         Tracks::Loading => row![
             ui::spinner(12.0, tokens.sub, app.splash_phase),
@@ -839,18 +935,13 @@ pub fn view<'a>(app: &'a App, review: &'a Review) -> Element<'a, AppMessage> {
         .align_y(Center)
         .into(),
         Tracks::Ready => track_list(
-            candidate
-                .tracks
-                .iter()
-                .zip(1..)
-                .zip(&differs)
-                .map(|((track, n), differs)| TrackRow {
-                    number: n.to_string(),
-                    title: &track.title,
-                    length: track.length.as_deref(),
-                    differs: *differs,
-                })
-                .collect(),
+            sections(
+                their_rows.collect(),
+                &their_discs,
+                fit.by_disc(),
+                &fit.extra,
+                None,
+            ),
             review.expanded,
             &tokens,
         ),
@@ -869,9 +960,13 @@ pub fn view<'a>(app: &'a App, review: &'a Review) -> Element<'a, AppMessage> {
                 (candidate.title.clone(), marked(title_differs)),
                 (candidate.artist.clone(), marked(artist_differs)),
                 (
-                    album_match::year_and_tracks(candidate.year(), candidate.track_count())
-                        .join(" · "),
-                    None,
+                    with_discs(
+                        album_match::year_and_tracks(candidate.year(), candidate.track_count()),
+                        candidate.year().is_some(),
+                        &their_discs,
+                    )
+                    .join(" · "),
+                    marked(!fit.extra.is_empty()),
                 ),
                 (their_cover, None),
             ],
@@ -891,15 +986,30 @@ pub fn view<'a>(app: &'a App, review: &'a Review) -> Element<'a, AppMessage> {
     // What the comparison comes to, and what Connect leaves as it is.
     let any_difference = title_differs
         || artist_differs
-        || (review.tracks == Tracks::Ready && differs.iter().any(|d| d.title || d.length));
+        || !missing.is_empty()
+        || (review.tracks == Tracks::Ready
+            && candidate.tracks.iter().zip(&differs).any(|(track, d)| {
+                (d.title || d.length) && !fit.extra.contains(&track.disc.unwrap_or(1))
+            }));
     let mut lines = Vec::new();
+    let mut only_online = None;
     if review.tracks == Tracks::Ready {
-        lines.push(if own.is_empty() {
-            "Your album has no tracks to compare.".to_owned()
+        if own.is_empty() {
+            lines.push("Your album has no tracks to compare.".to_owned());
+        } else if fit.by_disc() {
+            (lines, only_online) = album_match::disc_evidence(&own_discs, &fit, "the online album");
         } else {
-            format!("{}.", evidence(album, matched))
-        });
+            lines.push(format!("{}.", evidence(album, matched)));
+        }
     }
+    lines.extend(only_online.map(|discs| {
+        let marked = if any_difference {
+            ""
+        } else {
+            ", marked in orange"
+        };
+        format!("{discs}{marked}.")
+    }));
     if any_difference {
         lines.push("Differences are marked in orange.".to_owned());
     }
@@ -924,7 +1034,7 @@ pub fn view<'a>(app: &'a App, review: &'a Review) -> Element<'a, AppMessage> {
     if own_list {
         options = options.push(keep_option(
             "Keep my track list and ratings",
-            tracks_stay(own),
+            tracks_stay(own, &fit.extra),
             review.keep_tracks,
             Message::KeepTracks,
             &tokens,
@@ -1019,10 +1129,25 @@ fn cover_width(size: Option<(u32, u32)>) -> f32 {
     })
 }
 
-/// "Your 16 tracks and 1 rating stay as you entered them."
-fn tracks_stay(own: &[Track]) -> String {
+/// "Your 16 tracks and 1 rating stay as you entered them.", and what of the
+/// online album stays out: with discs of its own (`extra`), "Your 8 tracks
+/// and 2 ratings stay as they are. Disc 2 isn't added."
+fn tracks_stay(own: &[Track], extra: &[u32]) -> String {
     let rated = own.iter().filter(|track| track.rating.is_some()).count();
     let tracks = album_match::count_of(own.len(), "track");
+    if !extra.is_empty() {
+        let stay = match (own.len(), rated) {
+            (1, 0) => "Your 1 track stays as it is".to_owned(),
+            (_, 0) => format!("Your {tracks} stay as they are"),
+            _ => {
+                let ratings = album_match::count_of(rated, "rating");
+                format!("Your {tracks} and {ratings} stay as they are")
+            }
+        };
+        let (discs, one) = album_match::discs_named(extra);
+        let verb = if one { "isn't" } else { "aren't" };
+        return format!("{stay}. {discs} {verb} added.");
+    }
     match (own.len(), rated) {
         (1, 0) => "Your 1 track stays as you entered it.".to_owned(),
         (_, 0) => format!("Your {tracks} stay as you entered them."),
@@ -1080,31 +1205,87 @@ fn info<'a>(
         .into()
 }
 
-/// The first six tracks, or all of them, with the line that shows the rest.
+/// The first tracks of each disc, or all of them, with the lines that show
+/// the rest: six of a one-disc album, three of a disc, one of a disc only
+/// this side has or of a box of many.
 fn track_list<'a>(
-    tracks: Vec<TrackRow<'a>>,
+    sections: Vec<Section<'a>>,
     expanded: bool,
     tokens: &Tokens,
 ) -> Element<'a, AppMessage> {
-    if tracks.is_empty() {
+    if sections.iter().all(|section| section.tracks.is_empty()) {
         return text("No tracks.")
             .size(size::SMALL)
             .color(tokens.sub)
             .into();
     }
-    // One more is shown rather than counted.
-    let more = tracks.len().saturating_sub(FIRST_TRACKS);
-    let folds = more > 1;
-    let shown = if folds && !expanded {
-        FIRST_TRACKS
-    } else {
-        tracks.len()
-    };
+    let many = sections.len() > 3;
+    let mut any_folds = false;
     let mut list = Column::new();
+    for (at, section) in sections.into_iter().enumerate() {
+        let first = match &section.head {
+            None => FIRST_TRACKS,
+            Some(_) if section.extra || many => 1,
+            Some(_) => FIRST_OF_DISC,
+        };
+        let headed = section.head.is_some();
+        if let Some((title, aside)) = section.head {
+            let color = |plain| if section.extra { tokens.differs } else { plain };
+            let height = if at == 0 { TRACK_H } else { TRACK_H + 6.0 };
+            list = list.push(
+                row![
+                    ui::music::cut_line(&title, 12.5, font::BOLD, Some(color(tokens.text)), tokens),
+                    ui::figure(aside, 12.0, color(tokens.sub)),
+                ]
+                .spacing(10)
+                .align_y(iced::Bottom)
+                .height(height)
+                .padding(Padding::ZERO.bottom(4)),
+            );
+        }
+        // One more is shown rather than counted.
+        let more = section.tracks.len().saturating_sub(first);
+        let folds = more > 1;
+        any_folds |= folds;
+        let shown = if folds && !expanded {
+            first
+        } else {
+            section.tracks.len()
+        };
+        let all_match = section.tracks[shown..].iter().all(|track| track.matches);
+        list = section_rows(list, section.tracks, shown, section.extra, tokens);
+        if folds && !expanded {
+            let label = match (headed, all_match) {
+                (false, _) => format!("… {more} more tracks"),
+                (true, true) => format!("… {more} more, all matching"),
+                (true, false) => format!("… {more} more"),
+            };
+            let link = if section.extra {
+                ui::colored_link(label, 20.0, tokens.differs, tokens, msg(Message::Expand))
+            } else {
+                ui::quiet_link(label, 20.0, tokens, msg(Message::Expand))
+            };
+            list = list.push(container(link).center_y(TRACK_H));
+        }
+    }
+    if any_folds && expanded {
+        let link = ui::quiet_link("Show fewer tracks", 20.0, tokens, msg(Message::Expand));
+        list = list.push(container(link).center_y(TRACK_H));
+    }
+    list.into()
+}
+
+fn section_rows<'a>(
+    mut list: Column<'a, AppMessage>,
+    tracks: Vec<TrackRow<'a>>,
+    shown: usize,
+    extra: bool,
+    tokens: &Tokens,
+) -> Column<'a, AppMessage> {
     for track in tracks.into_iter().take(shown) {
         let color = |differs: bool, plain| if differs { tokens.differs } else { plain };
         let mut line = row![
-            container(ui::figure(track.number, 12.0, tokens.sub)).width(16),
+            container(ui::figure(track.number, 12.0, color(extra, tokens.sub))).width(16),
             ui::music::cut_line(
                 track.title,
                 13.0,
@@ -1122,17 +1303,7 @@ fn track_list<'a>(
         }
         list = list.push(line);
     }
-    if folds {
-        let label = if expanded {
-            "Show fewer tracks".to_owned()
-        } else {
-            format!("… {more} more tracks")
-        };
-        list = list.push(
-            container(ui::quiet_link(label, 20.0, tokens, msg(Message::Expand))).center_y(TRACK_H),
-        );
-    }
-    list.into()
+    list
 }
 
 /// A box to keep something, with what it means under its label. The whole
@@ -1207,6 +1378,34 @@ mod tests {
 
     fn own_cover(album: &mut Entry) {
         album.cover_from = Some("repo:music/irish-pub-songs-various-artists.jpg".into());
+    }
+
+    #[test]
+    fn a_match_with_a_disc_more_is_compared_per_disc() {
+        let mut app = App::new(Screen::Library);
+        app.show_album(fake::fame_monster(), true);
+        for words in [
+            "Disc 1",
+            "8 tracks · 34:13",
+            "Disc 2",
+            "14 tracks · 50:21",
+            "… 13 more",
+            "Disc 1: 8 of 8 tracks match. Disc 2 is only in the online album, marked in orange.",
+            "Your 8 tracks and 2 ratings stay as they are. Disc 2 isn't added.",
+        ] {
+            let size = crate::app::WINDOW_SIZE;
+            let mut ui = iced_test::Simulator::with_size(crate::app::settings(), size, app.view());
+            assert!(ui.find(words).is_ok(), "{words}");
+        }
+        // Kept, the list is still the one disc's.
+        send(&mut app, Message::Connect);
+        let id = fake::fame_monster().id;
+        let entry = app.repo.library().entry(&id).unwrap();
+        assert_eq!(
+            entry.source.as_deref(),
+            Some("fake:album:the-fame-monster-deluxe")
+        );
+        assert_eq!(entry.tracks, fake::fame_monster().tracks);
     }
 
     #[test]

@@ -44,6 +44,9 @@ impl JsonFile {
     }
 }
 
+/// The track lists' files: 2 since they have discs (2026-12-22).
+const TRACKS_VERSION: u64 = 2;
+
 /// The cache folder's files, by kind.
 #[derive(Debug, Clone, Default)]
 pub struct Stores {
@@ -59,6 +62,9 @@ pub fn track_to_json(track: &TrackInfo) -> Value {
     if let Some(artist) = &track.artist {
         json["artist"] = json!(artist);
     }
+    if let Some(disc) = track.disc {
+        json["disc"] = json!(disc);
+    }
     json
 }
 
@@ -68,6 +74,7 @@ pub fn track_from_json(json: &Value) -> Option<TrackInfo> {
         title: str_at(json, "title")?.to_owned(),
         length: str_at(json, "length").map(str::to_owned),
         artist: str_at(json, "artist").map(str::to_owned),
+        disc: json["disc"].as_u64().and_then(|n| u32::try_from(n).ok()),
     })
 }
 
@@ -274,12 +281,20 @@ impl Stores {
         )
     }
 
+    /// Whether the album's list was kept by a build that asks for discs: an
+    /// older one may be of two discs and does not say so.
+    pub fn tracks_know_discs(&self, album_source: &str) -> bool {
+        let json = self.file("tracks", album_source).and_then(|f| f.read());
+        json.is_some_and(|json| json["version"].as_u64() == Some(TRACKS_VERSION))
+    }
+
     pub fn write_tracks(&self, album_source: &str, tracks: &[TrackInfo]) {
         let Some(file) = self.file("tracks", album_source) else {
             return;
         };
         let _ = file.write(&json!({
             "source": album_source,
+            "version": TRACKS_VERSION,
             "fetched": Timestamp::now().to_rfc3339(),
             "tracks": tracks.iter().map(track_to_json).collect::<Vec<_>>(),
         }));
@@ -650,6 +665,7 @@ mod tests {
                 title: "Them Bones".into(),
                 length: Some("2:30".into()),
                 artist: Some("Alice in Chains".into()),
+                disc: Some(2),
             },
             // As a file from before lengths and artists has it.
             TrackInfo {
@@ -660,6 +676,14 @@ mod tests {
         ];
         stores.write_tracks("deezer:album:9", &tracks);
         assert_eq!(stores.read_tracks("deezer:album:9").unwrap(), tracks);
+        assert!(stores.tracks_know_discs("deezer:album:9"));
+        // A list from before discs is still read, and known as one.
+        let file = stores.file("tracks", "deezer:album:9").unwrap();
+        let mut json = file.read().unwrap();
+        json.as_object_mut().unwrap().remove("version");
+        file.write(&json).unwrap();
+        assert!(stores.read_tracks("deezer:album:9").is_some());
+        assert!(!stores.tracks_know_discs("deezer:album:9"));
         assert!(stores.read_tracks("deezer:album:8").is_none());
         assert!(Stores::default().read_tracks("deezer:album:9").is_none());
     }

@@ -12,8 +12,8 @@ pub use fixture::FixtureLibraryRepository;
 pub use local::{LocalLibraryRepository, OpenError};
 
 use crate::model::{
-    Date, Entry, EntryStatus, Library, MediaType, Plan, PlanItem, Season, TagCategory, TagPicks,
-    Track,
+    Date, DiscNames, Entry, EntryStatus, Library, MediaType, Plan, PlanItem, Season, TagCategory,
+    TagPicks, Track,
 };
 
 /// The next revision: one count for every repository, so the library of
@@ -172,20 +172,24 @@ pub enum Operation {
     /// stored. A track is matched by its lookup id when both have one,
     /// else by title, case ignored; `track_id` is stored with a new
     /// rating ("Rate it on the album" passes the song's), and a track
-    /// already stored keeps its own.
+    /// already stored keeps its own. `place` tells tracks of one title
+    /// apart ("1. Allegro" on every disc of a box).
     SetTrackRating {
         album: String,
         title: String,
         track_id: Option<String>,
+        place: TrackPlace,
         rating: Option<u8>,
     },
     /// Replaces an album's own track list, made by hand for an album
     /// without an online match (and kept by one that was linked since):
-    /// the tracks in order, numbered from 1 here, each with the rating it
-    /// carries. An empty list stores none.
+    /// the tracks in order, numbered from 1 on each disc here
+    /// (`discs::numbered`), each with the rating it carries, and the
+    /// names of its discs. An empty list stores none.
     SetTracks {
         album: String,
         tracks: Vec<Track>,
+        disc_names: DiscNames,
     },
     /// Sets one season's status (`None` clears it); the show's status
     /// follows. A season given a status is no longer "new".
@@ -395,7 +399,7 @@ impl Operation {
                 rating: None,
                 ..
             } => format!("Clear the rating of {track} on {}", title(album)),
-            Operation::SetTracks { album, tracks } if tracks.is_empty() => {
+            Operation::SetTracks { album, tracks, .. } if tracks.is_empty() => {
                 format!("Remove the tracks of {}", title(album))
             }
             Operation::SetTracks { album, .. } => format!("Edit the tracks of {}", title(album)),
@@ -514,6 +518,7 @@ impl Operation {
                 }
                 if let Some(tracks) = tracks {
                     album.tracks = (!tracks.is_empty()).then_some(tracks);
+                    album.disc_names = None;
                 }
             }
             Operation::Relink {
@@ -539,6 +544,7 @@ impl Operation {
                 entry.source = to;
                 if let Some(tracks) = tracks {
                     entry.tracks = (!tracks.is_empty()).then_some(tracks);
+                    entry.disc_names = None;
                 }
             }
             Operation::SetRating { id, rating } => {
@@ -644,6 +650,7 @@ impl Operation {
                 album,
                 title,
                 track_id,
+                place,
                 rating,
             } => {
                 if rating.is_some_and(|r| !(1..=10).contains(&r)) {
@@ -651,10 +658,8 @@ impl Operation {
                 }
                 let album = entry_mut(library, &album)?;
                 let tracks = album.tracks.get_or_insert_with(Vec::new);
-                let found = tracks.iter().position(|t| match (&t.id, &track_id) {
-                    (Some(a), Some(b)) if a == b => true,
-                    _ => t.title.eq_ignore_ascii_case(&title),
-                });
+                place.fill_discs(tracks);
+                let found = place.find(tracks, &title, track_id.as_deref());
                 match (found, rating) {
                     (Some(index), Some(rating)) => tracks[index].rating = Some(rating),
                     // A track of the album's own list stays, unrated.
@@ -664,31 +669,26 @@ impl Operation {
                     (Some(index), None) => {
                         tracks.remove(index);
                     }
-                    (None, Some(rating)) => tracks.push(Track::rated(title, track_id, rating)),
+                    (None, Some(rating)) => {
+                        let track = Track::rated(title, track_id, rating);
+                        add_track(tracks, track, place.disc);
+                    }
                     (None, None) => {}
                 }
                 if tracks.is_empty() {
                     album.tracks = None;
                 }
             }
-            Operation::SetTracks { album, tracks } => {
-                if let Some(rating) = tracks
-                    .iter()
-                    .filter_map(|t| t.rating)
-                    .find(|r| !(1..=10).contains(r))
-                {
-                    return Err(RepoError::InvalidRating(rating));
-                }
+            Operation::SetTracks {
+                album,
+                tracks,
+                disc_names,
+            } => {
+                rated_in_range(Some(&tracks))?;
                 let album = entry_mut(library, &album)?;
-                let tracks: Vec<Track> = tracks
-                    .into_iter()
-                    .zip(1..)
-                    .map(|(track, n)| Track {
-                        n: Some(n),
-                        ..track
-                    })
-                    .collect();
+                let (tracks, disc_names) = crate::discs::numbered(tracks, &disc_names);
                 album.tracks = (!tracks.is_empty()).then_some(tracks);
+                album.disc_names = disc_names;
             }
             Operation::SetSeasonStatus {
                 id,
@@ -845,8 +845,82 @@ impl Operation {
     }
 }
 
-/// Mid-sentence status words: "want", "in progress", "done", "DNF", or
-/// "not set" for none.
+/// Where a rated track is on its album, as the screen that rated it saw
+/// it. All of it is left out for a track that has no place there ("Rate
+/// it on the album" from a song, a change queued by an older build).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TrackPlace {
+    /// Its disc, on an album of two or more.
+    pub disc: Option<u32>,
+    /// Its number in the album's own list.
+    pub n: Option<u32>,
+    /// The discs of the rated tracks stored before the album's discs were
+    /// known, by title: `disc` is on every track of an album or on none.
+    pub others: Vec<(String, u32)>,
+}
+
+impl TrackPlace {
+    /// Gives stored tracks without a disc theirs, once the album is known
+    /// to have several. A list of the owner's own is as they made it.
+    fn fill_discs(&self, tracks: &mut [Track]) {
+        if self.disc.is_none() || tracks.iter().any(|track| track.n.is_some()) {
+            return;
+        }
+        for track in tracks.iter_mut().filter(|track| track.disc.is_none()) {
+            let known = self
+                .others
+                .iter()
+                .find(|(title, _)| title.eq_ignore_ascii_case(&track.title));
+            track.disc = Some(known.map_or(1, |(_, disc)| *disc));
+        }
+    }
+
+    /// The stored track that is meant: by lookup id, else by title at the
+    /// same place, on the same disc, or anywhere. A title that is only on
+    /// another disc of the rated tracks of a linked album is another track.
+    fn find(&self, tracks: &[Track], title: &str, id: Option<&str>) -> Option<usize> {
+        if id.is_some()
+            && let Some(at) = tracks.iter().position(|track| track.id.as_deref() == id)
+        {
+            return Some(at);
+        }
+        // On a box of discs a title comes back on one disc too, and only
+        // the ids tell those apart.
+        let another = |track: &Track| {
+            self.disc.is_some() && id.is_some() && track.id.is_some() && track.id.as_deref() != id
+        };
+        let find = |fits: &dyn Fn(&Track) -> bool| {
+            tracks.iter().position(|track| {
+                track.title.eq_ignore_ascii_case(title) && !another(track) && fits(track)
+            })
+        };
+        let on_disc = || find(&|track| track.disc == self.disc);
+        let exact = self
+            .n
+            .and_then(|_| find(&|track| track.disc == self.disc && track.n == self.n));
+        let own = tracks.iter().any(|track| track.n.is_some());
+        exact.or_else(on_disc).or_else(|| {
+            (own || self.disc.is_none())
+                .then(|| find(&|_| true))
+                .flatten()
+        })
+    }
+}
+
+/// Adds a rated track to an album's stored ones so they stay one list: at
+/// the end of a list of the owner's own with the next number, and with a
+/// disc when the others have one.
+pub fn add_track(tracks: &mut Vec<Track>, mut track: Track, disc: Option<u32>) {
+    let numbered = tracks.iter().rev().find(|other| other.n.is_some());
+    if let Some(last) = numbered {
+        track.n = last.n.map(|n| n + 1);
+        track.disc = last.disc;
+    } else if tracks.is_empty() || tracks.iter().any(|other| other.disc.is_some()) {
+        track.disc = disc.or(tracks.last().and(Some(1)));
+    }
+    tracks.push(track);
+}
+
 fn rated_in_range(tracks: Option<&[Track]>) -> Result<(), RepoError> {
     let mut ratings = tracks.into_iter().flatten().filter_map(|t| t.rating);
     match ratings.find(|rating| !(1..=10).contains(rating)) {
@@ -855,6 +929,8 @@ fn rated_in_range(tracks: Option<&[Track]>) -> Result<(), RepoError> {
     }
 }
 
+/// Mid-sentence status words: "want", "in progress", "done", "DNF", or
+/// "not set" for none.
 fn status_word(status: Option<EntryStatus>) -> &'static str {
     match status {
         None => "not set",
@@ -1190,6 +1266,7 @@ mod summary_tests {
                     album: id(DIRT),
                     title: id("Would?"),
                     track_id: None,
+                    place: TrackPlace::default(),
                     rating: Some(10),
                 },
                 format!("Rate Would? on {dirt} 10 of 10"),
@@ -1199,6 +1276,7 @@ mod summary_tests {
                     album: id(DIRT),
                     title: id("Would?"),
                     track_id: None,
+                    place: TrackPlace::default(),
                     rating: None,
                 },
                 format!("Clear the rating of Would? on {dirt}"),
@@ -1207,6 +1285,7 @@ mod summary_tests {
                 Operation::SetTracks {
                     album: id(DIRT),
                     tracks: vec![Track::default()],
+                    disc_names: DiscNames::new(),
                 },
                 format!("Edit the tracks of {dirt}"),
             ),

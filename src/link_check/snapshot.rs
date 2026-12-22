@@ -46,6 +46,8 @@ pub struct Snapshot {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SeenTrack {
+    /// Its disc, on an album of two or more.
+    pub disc: Option<u32>,
     pub title: String,
     pub length: Option<String>,
     /// The track's lookup id, which a rating moved to it is stored under.
@@ -80,6 +82,7 @@ impl Snapshot {
     pub fn of_entry(entry: &Entry, tracks: &[TrackInfo]) -> Snapshot {
         let own = entry.tracks.iter().flatten().filter(|t| t.n.is_some());
         let own = own.map(|track| SeenTrack {
+            disc: track.disc,
             title: track.title.clone(),
             length: track.length.clone(),
             id: None,
@@ -156,6 +159,7 @@ impl Snapshot {
             title: track.title.clone(),
             length: track.length.clone(),
             artist: None,
+            disc: track.disc,
         });
         tracks.collect()
     }
@@ -185,6 +189,11 @@ impl Snapshot {
         self.tracks.iter().map(seconds).sum()
     }
 
+    /// How many discs its tracks are on.
+    pub fn disc_count(&self) -> usize {
+        crate::discs::count(self.tracks.iter().map(|track| track.disc))
+    }
+
     /// Whether it is of a song or an album.
     pub fn is_song(&self) -> bool {
         self.source.contains(":track:")
@@ -199,6 +208,7 @@ impl Snapshot {
         };
         let tracks = self.tracks.iter().map(|track| {
             object([
+                ("disc", number(track.disc)),
                 ("title", Some(Json::Text(track.title.clone()))),
                 ("length", text(&track.length)),
                 ("id", text(&track.id)),
@@ -266,6 +276,7 @@ impl Snapshot {
         };
         let track = |json: &Json| {
             Some(SeenTrack {
+                disc: number(json, "disc"),
                 title: text(json, "title")?,
                 length: text(json, "length"),
                 id: text(json, "id"),
@@ -323,6 +334,7 @@ impl Snapshot {
 impl SeenTrack {
     pub fn of(track: &TrackInfo) -> SeenTrack {
         SeenTrack {
+            disc: track.disc,
             title: track.title.clone(),
             length: track.length.clone(),
             id: Some(track.id.clone()).filter(|id| !id.is_empty()),

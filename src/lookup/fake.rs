@@ -11,7 +11,8 @@ use super::{
 };
 use crate::album_match::Candidate;
 use crate::model::{
-    Date, Entry, EntryKind, EntryStatus, MediaType, Released, Season, Series, Track, text,
+    Date, DiscNames, Entry, EntryKind, EntryStatus, MediaType, Released, Season, Series, Track,
+    text,
 };
 use crate::public_rating::{Ask, Provider, PublicRating};
 
@@ -689,9 +690,134 @@ pub fn irish_pub_songs() -> Entry {
         pages: None,
         series: None,
         album: None,
+        disc_names: None,
         tracks: Some(tracks.collect()),
         seasons_from: None,
         seasons: None,
+    }
+}
+
+/// The design's example of an album of many discs: Karajan's Beethoven box
+/// with the works of its 13 discs and two tracks rated, made of the
+/// Discogs list the paste is tested with.
+pub fn karajan() -> Entry {
+    let pasted = crate::track_paste::parse(DISCOGS_KARAJAN);
+    let discs = pasted.discs.into_iter();
+    let tracks = discs.flat_map(|disc| {
+        let number = disc.number;
+        disc.tracks.into_iter().map(move |track| Track {
+            disc: number,
+            rating: match track.title.as_str() {
+                "2. Larghetto" if number == Some(1) => Some(8),
+                "1. Allegro Con Brio" if number == Some(2) => Some(9),
+                _ => None,
+            },
+            title: track.title,
+            work: track.work,
+            length: Some(track.length),
+            ..Track::default()
+        })
+    });
+    let (tracks, _) = crate::discs::numbered(tracks.collect(), &DiscNames::new());
+    Entry {
+        id: "music/beethoven-karajan-berliner-philharmoniker".to_owned(),
+        title: "Beethoven: Complete Symphonies, Overtures & Concertos".to_owned(),
+        creator: Some("Herbert von Karajan".to_owned()),
+        released: Released::parse("2011"),
+        tracks: Some(tracks),
+        ..irish_pub_songs()
+    }
+}
+
+/// Discogs' list of release 28162270, as pasted (`track_paste`).
+pub const DISCOGS_KARAJAN: &str = include_str!("../../assets/fixtures/discogs_28162270.txt");
+
+/// The design's example of an album whose match has a disc more: The Fame
+/// Monster's eight tracks as entered by hand, two of them rated. Its match
+/// in `TWO_DISCS` is the deluxe edition.
+pub fn fame_monster() -> Entry {
+    let tracks = TWO_DISCS.3[0].iter().zip(1..);
+    let tracks = tracks.map(|((title, seconds), n)| Track {
+        n: Some(n),
+        title: (*title).to_owned(),
+        length: Some(super::text::minutes(*seconds)),
+        rating: match *title {
+            "Bad Romance" => Some(10),
+            "Telephone" => Some(8),
+            _ => None,
+        },
+        ..Track::default()
+    });
+    Entry {
+        id: "music/the-fame-monster-lady-gaga".to_owned(),
+        title: TWO_DISCS.0.to_owned(),
+        creator: Some("Lady Gaga".to_owned()),
+        released: Released::parse("2009"),
+        tracks: Some(tracks.collect()),
+        ..irish_pub_songs()
+    }
+}
+
+/// An album of two discs in the catalog: the title, the artist, the id, and
+/// the tracks of each disc with their seconds.
+type TwoDiscRow = (
+    &'static str,
+    &'static str,
+    &'static str,
+    [&'static [(&'static str, u32)]; 2],
+);
+
+const TWO_DISCS: TwoDiscRow = (
+    "The Fame Monster (Deluxe Edition)",
+    "Lady Gaga",
+    "fake:album:the-fame-monster-deluxe",
+    [
+        &[
+            ("Bad Romance", 294),
+            ("Alejandro", 274),
+            ("Monster", 249),
+            ("Speechless", 270),
+            ("Dance in the Dark", 288),
+            ("Telephone", 220),
+            ("So Happy I Could Die", 235),
+            ("Teeth", 223),
+        ],
+        &[
+            ("Just Dance", 242),
+            ("LoveGame", 216),
+            ("Paparazzi", 208),
+            ("Poker Face", 237),
+            ("I Like It Rough", 203),
+            ("Eh, Eh (Nothing Else I Can Say)", 175),
+            ("Starstruck", 217),
+            ("Beautiful, Dirty, Rich", 172),
+            ("The Fame", 222),
+            ("Money Honey", 170),
+            ("Boys Boys Boys", 200),
+            ("Paper Gangsta", 263),
+            ("Brown Eyes", 243),
+            ("Summerboy", 253),
+        ],
+    ],
+);
+
+fn two_discs_match() -> Match {
+    let (title, artist, source, _) = TWO_DISCS;
+    Match {
+        creator: Some(artist.to_owned()),
+        released: Released::parse("2009"),
+        kind: Some(EntryKind::Album),
+        record: Some(Record::Album),
+        cover_url: Some(format!("fake://cover/{source}")),
+        ..Match::new(MediaType::Music, title, source)
+    }
+}
+
+/// The match the fake finds for The Fame Monster.
+pub fn fame_monster_match() -> Candidate {
+    Candidate {
+        tracks: tracks_by_source(TWO_DISCS.2),
+        ..Candidate::of(&two_discs_match(), None)
     }
 }
 
@@ -723,7 +849,19 @@ fn tracks_by_source(source: &str) -> Vec<TrackInfo> {
         title: title.to_owned(),
         length: Some(super::text::minutes(seconds)),
         artist: artist.map(str::to_owned),
+        disc: None,
     };
+    if source == TWO_DISCS.2 {
+        let discs = TWO_DISCS.3.iter().zip(1..);
+        let tracks = discs.flat_map(|(tracks, disc)| tracks.iter().map(move |t| (disc, t)));
+        return tracks
+            .enumerate()
+            .map(|(n, (disc, (title, seconds)))| TrackInfo {
+                disc: Some(disc),
+                ..track(n, title, *seconds, Some(TWO_DISCS.1))
+            })
+            .collect();
+    }
     if let Some(row) = COMPILATIONS.iter().find(|row| row.2 == source) {
         let tracks = row.3.iter().enumerate();
         return tracks.map(|(n, (t, s))| track(n, t, *s, None)).collect();
@@ -1918,6 +2056,10 @@ impl Source for Fake {
         title: &str,
         _artist: Option<&str>,
     ) -> Reply<Vec<(Match, Option<u32>)>> {
+        // The look asks without the edition note.
+        if title.eq_ignore_ascii_case("The Fame Monster") {
+            return Ok(vec![(two_discs_match(), Some(22))]);
+        }
         Ok(COMPILATIONS
             .iter()
             .filter(|row| row.0.eq_ignore_ascii_case(title))

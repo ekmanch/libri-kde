@@ -22,9 +22,12 @@ use iced::{Background, Border, Center, Element, Fill, Padding};
 
 use super::{Message, review, seasons};
 use crate::app::{App, Message as AppMessage};
+use crate::artwork::TrackList;
 use crate::browse;
-use crate::model::{Entry, MediaType, Plan, Series};
+use crate::discs;
+use crate::model::{Entry, MediaType, Plan, Series, Track};
 use crate::music;
+use crate::repo::TrackPlace;
 use crate::screens::library::{self, DetailsPop, Page};
 use crate::screens::plans;
 use crate::series;
@@ -84,6 +87,12 @@ const PLAN_CHIP_H: f32 = 28.0;
 const PLAN_CHIP_GAP: f32 = 6.0;
 /// A track row, and how many the track list keeps at least.
 const TRACK_H: f32 = 36.0;
+/// On an album of several discs: a disc's row, a track's, and how far what
+/// is on the disc is indented; and a work heading's row on any album.
+const DISC_H: f32 = 36.0;
+const DISC_TRACK_H: f32 = 32.0;
+const DISC_INDENT: f32 = 20.0;
+const WORK_H: f32 = 28.0;
 const TRACK_MIN_ROWS: f32 = 3.0;
 /// Edit and Delete with the padding around them, and the body's padding
 /// under its last section.
@@ -295,10 +304,16 @@ fn build<'a>(
     }
     if seasons.is_empty() {
         if let Some(released) = entry.first_released() {
-            facts.push((
-                ui::figure(released.to_string(), 12.5, tokens.sub).into(),
-                12.5 * 1.3,
-            ));
+            let discs = if music::is_album(entry) {
+                disc_count(app, entry)
+            } else {
+                1
+            };
+            let line = match discs {
+                0 | 1 => released.to_string(),
+                discs => format!("{released} · {discs} discs"),
+            };
+            facts.push((ui::figure(line, 12.5, tokens.sub).into(), 12.5 * 1.3));
         }
     } else {
         let mut line = entry.years(today).unwrap_or_default();
@@ -1201,84 +1216,59 @@ fn labeled<'a>(
 /// made by hand wins over the fetched one on an album with a match too: it
 /// shows its own list (`Entry::tracks`, made in the Tracks dialog) with
 /// Edit tracks in the header, or without one the line that says so with
-/// "+ Add tracks manually".
+/// "+ Add tracks manually". An album of several discs, its own list or a
+/// fetched one, has a row per disc that opens and closes, and the works of
+/// a list have a heading over their tracks.
 fn tracks<'a>(
     app: &'a App,
     album: &'a Entry,
     height: f32,
     tokens: &Tokens,
 ) -> Element<'a, AppMessage> {
-    use crate::artwork::TrackList;
     let stored = album.tracks.as_deref().unwrap_or_default();
     let rated = stored.iter().filter(|t| t.rating.is_some()).count();
-    let key = crate::lookup::text::track_title_key;
     let list = app.artwork.track_list(album);
     let own = list == TrackList::Own;
-    // The number, the title, the length and the rating of every row.
-    let mut listed: Vec<(String, &str, Option<&str>, Option<u8>)> = Vec::new();
-    match list {
-        // The owner's list: every stored track as it is.
-        TrackList::Own => {
-            for (index, track) in stored.iter().enumerate() {
-                listed.push((
-                    (index + 1).to_string(),
-                    &track.title,
-                    track.length.as_deref(),
-                    track.rating,
+    let listed = listed_tracks(stored, list);
+    let discs = discs::split(listed.iter().map(|track| track.disc));
+    let several = discs.len() > 1;
+
+    let mut rows = Column::new();
+    for (at, (disc, places)) in discs.iter().enumerate() {
+        let on_disc: Vec<&Listed<'a>> = places.iter().map(|at| &listed[*at]).collect();
+        if several {
+            let open = app.library.disc_open(&album.id, *disc, discs.len());
+            let name = album.disc_names.as_ref().and_then(|names| names.get(disc));
+            let title = discs::disc_title(*disc, name.map(String::as_str));
+            rows = rows.push(disc_row(
+                &album.id,
+                *disc,
+                title,
+                &on_disc,
+                open,
+                at > 0,
+                tokens,
+            ));
+            if !open {
+                continue;
+            }
+        }
+        let works: Vec<Option<&str>> = on_disc.iter().map(|track| track.work).collect();
+        for (range, work) in discs::groups(&works) {
+            if let Some(work) = work {
+                rows = rows.push(work_row(work, &on_disc[range.clone()], several, tokens));
+            }
+            for place in &places[range] {
+                rows = rows.push(track_row(
+                    app,
+                    album,
+                    *place,
+                    &listed[*place],
+                    several,
+                    tokens,
                 ));
             }
         }
-        _ => {
-            let fetched = match list {
-                TrackList::Ready(tracks) => tracks,
-                _ => &[],
-            };
-            // A stored rating is matched to a listed track by its title
-            // with case, punctuation and edition notes set aside.
-            for (index, track) in fetched.iter().enumerate() {
-                let rating = stored
-                    .iter()
-                    .find(|t| key(&t.title) == key(&track.title))
-                    .and_then(|t| t.rating);
-                listed.push(((index + 1).to_string(), &track.title, None, rating));
-            }
-            for track in stored.iter().filter(|t| t.rating.is_some()) {
-                if !fetched.iter().any(|l| key(&l.title) == key(&track.title)) {
-                    listed.push((String::new(), &track.title, None, track.rating));
-                }
-            }
-        }
-    }
-    let open = app.library.track_rating_open;
-
-    let mut rows = Column::new();
-    for (index, (number, title, length, rating)) in listed.into_iter().enumerate() {
-        let picker = ui::track_rating(
-            rating,
-            open == Some(index),
-            msg(Message::ToggleTrackRating(index)),
-            move |rating| {
-                msg(Message::RateTrack {
-                    album: album.id.clone(),
-                    title: title.to_owned(),
-                    rating,
-                })
-            },
-            tokens,
-        );
-        let mut line = row![
-            container(ui::figure(number, 12.0, tokens.sub)).width(22),
-            // Cut with an ellipsis, and whole in a tooltip when it is
-            // cut: the movements of one work start alike.
-            ui::music::cut_line(title, 14.0, font::REGULAR, None, tokens),
-        ]
-        .spacing(8)
-        .align_y(iced::Center)
-        .height(TRACK_H);
-        if let Some(length) = length {
-            line = line.push(ui::figure(length, 12.0, tokens.sub));
-        }
-        rows = rows.push(line.push(picker));
     }
     let note = |line: &'static str| -> Element<'a, AppMessage> {
         text(line).size(13).color(tokens.sub).into()
@@ -1320,26 +1310,310 @@ fn tracks<'a>(
                 .spacing(8),
             );
         }
-        TrackList::Ready(_) if rated == 0 => body = body.push(note("No tracks rated yet.")),
+        TrackList::Ready(_) if rated == 0 && !several => {
+            body = body.push(note("No tracks rated yet."));
+        }
         TrackList::Own | TrackList::Ready(_) => {}
     }
-    body = body.push(rows);
-    let mut right = Row::new().spacing(14).align_y(iced::Center);
-    if !(own && stored.is_empty()) {
-        right = right.push(text(format!("{rated} rated")).size(12.5).color(tokens.sub));
-    }
-    if own && !stored.is_empty() {
-        right = right.push(ui::header_link(
+    // The lengths keep clear of the scrollbar.
+    let side = if several { 8.0 } else { 0.0 };
+    body = body.push(container(rows).padding(Padding::ZERO.right(side)));
+    let edit = (own && !stored.is_empty()).then(|| {
+        ui::header_link(
             "Edit tracks",
             false,
             tokens,
             msg(Message::EditTracks(album.id.clone())),
-        ));
+        )
+    });
+    let mut right = Row::new().spacing(14).align_y(iced::Center);
+    if several {
+        let count = crate::album_match::count_of(discs.len(), "disc");
+        let tracks = discs::tracks_text(listed.len());
+        let facts_line = format!("{count} · {tracks} · {rated} rated");
+        right = right.push(text(facts_line.clone()).size(12.5).color(tokens.sub));
+        // Where the counts take the header's room, the link is the list's
+        // last line.
+        let used = [
+            ui::text_width("TRACKS", 12.0, font::SEMIBOLD),
+            ui::text_width(&facts_line, 12.5, font::REGULAR),
+            ui::text_width("Edit tracks", 13.0, font::SEMIBOLD),
+        ];
+        if used.iter().sum::<f32>() + 40.0 <= INNER {
+            right = right.push(edit);
+        } else {
+            body = body.push(edit);
+        }
+    } else {
+        if !(own && stored.is_empty()) {
+            right = right.push(text(format!("{rated} rated")).size(12.5).color(tokens.sub));
+        }
+        right = right.push(edit);
     }
     let header = header_with("Tracks", Some(right.into()), tokens);
     column![header, ui::scroll(body).height(height)]
         .spacing(6)
         .into()
+}
+
+/// A track as the details list it.
+struct Listed<'a> {
+    disc: Option<u32>,
+    /// Its number on its disc; "" for a rated track the list lacks.
+    number: String,
+    title: &'a str,
+    length: Option<&'a str>,
+    work: Option<&'a str>,
+    rating: Option<u8>,
+    /// How a rating given here finds the track (`Operation::SetTrackRating`).
+    id: Option<String>,
+    place: TrackPlace,
+    /// The title the stored track has, when it is rated.
+    stored: &'a str,
+}
+
+/// The rows of an album's list: the owner's as it is, or the fetched one
+/// with the stored ratings on it and the rated tracks it lacks at the end
+/// of their disc.
+fn listed_tracks<'a>(stored: &'a [Track], list: TrackList<'a>) -> Vec<Listed<'a>> {
+    if list == TrackList::Own {
+        let own = stored.iter().zip(1..).map(|(track, at): (_, u32)| Listed {
+            disc: track.disc,
+            number: track.n.unwrap_or(at).to_string(),
+            title: &track.title,
+            length: track.length.as_deref(),
+            work: track.work.as_deref(),
+            rating: track.rating,
+            id: track.id.clone(),
+            place: TrackPlace {
+                disc: track.disc,
+                n: track.n,
+                others: Vec::new(),
+            },
+            stored: &track.title,
+        });
+        return own.collect();
+    }
+    let fetched = match list {
+        TrackList::Ready(tracks) => tracks,
+        _ => &[],
+    };
+    let several = fetched.iter().any(|track| track.disc.is_some());
+    // The other rated tracks get their discs with the first that has one.
+    let others = if several {
+        music::missing_discs(stored, fetched)
+    } else {
+        Vec::new()
+    };
+    let place = |disc| TrackPlace {
+        disc,
+        n: None,
+        others: others.clone(),
+    };
+    let places = music::stored_places(stored, fetched);
+    let mut listed = Vec::new();
+    let mut on_disc = (None, 0);
+    for (track, at) in fetched.iter().zip(&places) {
+        on_disc = match on_disc {
+            (disc, n) if disc == track.disc => (disc, n + 1),
+            _ => (track.disc, 1),
+        };
+        let known = at.map(|at| &stored[at]);
+        listed.push(Listed {
+            disc: track.disc,
+            number: on_disc.1.to_string(),
+            title: &track.title,
+            length: track.length.as_deref().filter(|_| several),
+            work: None,
+            rating: known.and_then(|track| track.rating),
+            // A box has a title more than once, so there the id is kept
+            // with the rating.
+            id: match known {
+                Some(track) => track.id.clone(),
+                None => None,
+            }
+            .or_else(|| several.then(|| track.id.clone())),
+            place: place(known.and_then(|track| track.disc).or(track.disc)),
+            stored: known.map_or(&track.title, |track| &track.title),
+        });
+    }
+    let last = fetched.last().and_then(|track| track.disc);
+    for (at, track) in stored.iter().enumerate() {
+        if track.rating.is_none() || places.contains(&Some(at)) {
+            continue;
+        }
+        let disc = track
+            .disc
+            .or(last)
+            .filter(|_| several || fetched.is_empty());
+        listed.push(Listed {
+            disc,
+            number: String::new(),
+            title: &track.title,
+            length: None,
+            work: None,
+            rating: track.rating,
+            id: track.id.clone(),
+            place: place(track.disc),
+            stored: &track.title,
+        });
+    }
+    listed
+}
+
+/// How many discs the album's list is on, as far as it is known.
+pub fn disc_count(app: &App, album: &Entry) -> usize {
+    match app.artwork.track_list(album) {
+        TrackList::Ready(tracks) => discs::count(tracks.iter().map(|track| track.disc)),
+        _ => discs::count(album.tracks.iter().flatten().map(|track| track.disc)),
+    }
+}
+
+/// A disc's row: a press opens and closes it. Closed it names its works,
+/// open or without any it counts its tracks.
+fn disc_row<'a>(
+    album: &str,
+    disc: u32,
+    title: String,
+    tracks: &[&Listed<'a>],
+    open: bool,
+    divided: bool,
+    tokens: &Tokens,
+) -> Element<'a, AppMessage> {
+    use ui::FocusExt;
+    let works: Vec<Option<&str>> = tracks.iter().map(|track| track.work).collect();
+    let works = discs::groups(&works)
+        .into_iter()
+        .filter_map(|(_, work)| work);
+    let works = discs::works_line(works).filter(|_| !open);
+    let total = discs::total(tracks.iter().map(|track| track.length));
+    let total = total.map(|total| format!(" · {total}")).unwrap_or_default();
+    let about = works.unwrap_or_else(|| discs::tracks_text(tracks.len()));
+    let chevron = if open {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    let (sub, fill, line) = (tokens.sub, tokens.selection, tokens.line);
+    let tokens_copy = *tokens;
+    // A long name leaves room for what is on the disc, and the works are
+    // cut before the disc's length is.
+    let words = iced::widget::responsive(move |room| {
+        let title = ui::one_line(&title, "", 14.0, font::BOLD, room.width * 0.7, false);
+        let left = room.width - ui::text_width(&title, 14.0, font::BOLD) - 10.0;
+        let about = format!("· {about}");
+        let about = ui::one_line(&about, &total, 12.0, font::REGULAR, left, false);
+        row![
+            text(title)
+                .size(14)
+                .font(font::BOLD)
+                .color(tokens_copy.text)
+                .wrapping(text::Wrapping::None),
+            ui::figure(about, 12.0, sub).wrapping(text::Wrapping::None),
+        ]
+        .spacing(10)
+        .align_y(iced::Center)
+        .height(Fill)
+        .into()
+    });
+    let press = iced::widget::button(
+        row![ui::icon(chevron, 13.0, sub), words]
+            .spacing(4)
+            .align_y(iced::Center)
+            .height(Fill),
+    )
+    .width(Fill)
+    .height(DISC_H)
+    .padding(0)
+    .on_press(msg(Message::ToggleDisc(album.to_owned(), disc)))
+    .style(move |_, status| iced::widget::button::Style {
+        background: matches!(
+            status,
+            iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed
+        )
+        .then_some(iced::Background::Color(fill)),
+        border: iced::Border::default().rounded(4),
+        ..iced::widget::button::Style::default()
+    })
+    .focusable(4.0, tokens);
+    let top = divided.then(|| {
+        container(space())
+            .width(Fill)
+            .height(1)
+            .style(move |_| container::background(line))
+    });
+    column![top, press].into()
+}
+
+/// A work heading over its tracks, with their time together.
+fn work_row<'a>(
+    work: &'a str,
+    tracks: &[&Listed<'a>],
+    indented: bool,
+    tokens: &Tokens,
+) -> Element<'a, AppMessage> {
+    let mut line = row![ui::music::cut_line(
+        work,
+        12.0,
+        font::SEMIBOLD,
+        Some(tokens.sub),
+        tokens
+    )]
+    .spacing(8)
+    .align_y(iced::Center)
+    .height(WORK_H)
+    .padding(iced::Padding::ZERO.left(if indented { DISC_INDENT } else { 0.0 }));
+    if let Some(total) = discs::total(tracks.iter().map(|track| track.length)) {
+        line = line.push(ui::figure(total, 12.0, tokens.sub));
+    }
+    line.into()
+}
+
+/// A track with its number, length and rating, indented on a disc. `at` is
+/// its place in the whole list, which names the open picker.
+fn track_row<'a>(
+    app: &App,
+    album: &'a Entry,
+    at: usize,
+    track: &Listed<'a>,
+    indented: bool,
+    tokens: &Tokens,
+) -> Element<'a, AppMessage> {
+    let (stored, id, place) = (track.stored, track.id.clone(), track.place.clone());
+    let picker = ui::track_rating(
+        track.rating,
+        app.library.track_rating_open == Some(at),
+        msg(Message::ToggleTrackRating(at)),
+        move |rating| {
+            msg(Message::RateTrack {
+                album: album.id.clone(),
+                title: stored.to_owned(),
+                track_id: id.clone(),
+                place: place.clone(),
+                rating,
+            })
+        },
+        tokens,
+    );
+    let (indent, number_w, height) = if indented {
+        (DISC_INDENT, 16.0, DISC_TRACK_H)
+    } else {
+        (0.0, 22.0, TRACK_H)
+    };
+    let mut line = row![
+        container(ui::figure(track.number.clone(), 12.0, tokens.sub)).width(number_w),
+        // Cut with an ellipsis, and whole in a tooltip when it is
+        // cut: the movements of one work start alike.
+        ui::music::cut_line(track.title, 14.0, font::REGULAR, None, tokens),
+    ]
+    .spacing(8)
+    .align_y(iced::Center)
+    .height(height)
+    .padding(iced::Padding::ZERO.left(indent));
+    if let Some(length) = track.length {
+        line = line.push(ui::figure(length, 12.0, tokens.sub));
+    }
+    line.push(picker).into()
 }
 
 fn section<'a>(

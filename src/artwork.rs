@@ -1226,25 +1226,20 @@ impl Artwork {
         if !room {
             return None;
         }
-        if let Some(stored) = self.stores.read_tracks(&source) {
-            self.tracks.insert(
-                entry.id.clone(),
-                TracksState {
-                    source,
-                    loaded: Loaded::Ready(stored),
-                    loading: false,
-                },
-            );
-            return None;
-        }
+        let stored = self.stores.read_tracks(&source);
+        // A list from before discs shows until its album is asked again.
+        let ask = stored.is_none() || !self.stores.tracks_know_discs(&source);
         self.tracks.insert(
             entry.id.clone(),
             TracksState {
                 source: source.clone(),
-                loaded: Loaded::Loading,
-                loading: true,
+                loaded: stored.map_or(Loaded::Loading, Loaded::Ready),
+                loading: ask,
             },
         );
+        if !ask {
+            return None;
+        }
         let service = service.clone();
         let stores = self.stores.clone();
         let id = entry.id.clone();
@@ -1392,11 +1387,17 @@ impl Artwork {
                     && state.source == source
                 {
                     state.loading = false;
-                    state.loaded = match outcome {
+                    let answer = match outcome {
                         Ok(tracks) if tracks.is_empty() => Loaded::None,
                         Ok(tracks) => Loaded::Ready(tracks),
                         Err(failure) => Loaded::Failed(failure.kind),
                     };
+                    // A list from before discs that was asked again stays
+                    // when there is no newer one.
+                    let newer = matches!(answer, Loaded::Ready(_));
+                    if newer || !matches!(state.loaded, Loaded::Ready(_)) {
+                        state.loaded = answer;
+                    }
                 }
             }
             Message::Platforms(result) => {
@@ -1786,6 +1787,7 @@ mod tests {
             series: None,
             kind: None,
             album: None,
+            disc_names: None,
             tracks: None,
             seasons_from: None,
             seasons: None,

@@ -530,6 +530,9 @@ pub struct TrackInfo {
     pub title: String,
     pub length: Option<String>,
     pub artist: Option<String>,
+    /// The disc it is on, from 1: on every track of an album of two or
+    /// more discs, on none of a one-disc album (`discs::told`).
+    pub disc: Option<u32>,
 }
 
 /// What the music lookup lists: albums or songs. It is the form's
