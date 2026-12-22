@@ -782,6 +782,18 @@ impl Tokens {
         }
     }
 
+    /// `surface/selected` one step darker: the toast's Undo while it is
+    /// pressed.
+    pub fn selection_pressed(&self) -> Color {
+        if self.theme.is_glass() {
+            // A fainter white veil.
+            return self.selection.scale_alpha(0.7);
+        }
+        let step = if self.light { 0.94 } else { 0.85 };
+        let Color { r, g, b, .. } = self.selection;
+        Color::from_rgb(r * step, g * step, b * step)
+    }
+
     /// An accent fill under the pointer: a little of what is behind it
     /// on the dark themes, a shade darker on Light, where a paler one
     /// would fade into the page.
@@ -933,6 +945,31 @@ pub fn lifted_card(tokens: &Tokens) -> Lifted {
             edge: white(0.08),
             shadow: shadow(Color::from_rgba8(0, 0, 0, 0.45), 6.0, Lifted::REACH),
         }
+    }
+}
+
+/// The Undo toast (FigCraft "Plans › Christmas 2026, removed"):
+/// `surface/card` with a 1 px `line/control` edge and the design's menu
+/// shadow. Solid on Glass too, the edge as well: iced draws a border in
+/// place of the fill, so a see-through one would show the page.
+pub fn toast_card(tokens: &Tokens) -> Lifted {
+    let background = if tokens.light {
+        tokens.dialog
+    } else {
+        mix_white(tokens.dialog, 0.03)
+    };
+    Lifted {
+        background,
+        edge: if tokens.theme.is_glass() {
+            mix_white(background, 0.08)
+        } else {
+            tokens.line
+        },
+        shadow: iced::Shadow {
+            color: Color::from_rgba8(0, 0, 0, 0.5),
+            offset: iced::Vector::new(0.0, 10.0),
+            blur_radius: 30.0,
+        },
     }
 }
 
@@ -1623,6 +1660,33 @@ mod tests {
             assert_eq!(t.nav_selected, t.selection);
             assert_eq!(t.segment_selected, t.selection);
             assert_eq!(t.nav_progress, hex(0xE6E6E6));
+        }
+    }
+
+    /// The toast's values are the FigCraft file's, whose dark page is flat
+    /// Charcoal, and it is solid on every theme.
+    #[test]
+    fn the_toast_is_the_designs_card() {
+        let charcoal = toast_card(&Tokens::styled(Theme::Charcoal, Accent::DEFAULT, true));
+        assert_eq!(charcoal.background, hex(0x1C1C1C));
+        assert_eq!(charcoal.edge, hex(0x2E2E2E));
+        let light = toast_card(&Tokens::new(Theme::Light, Accent::DEFAULT));
+        assert_eq!(light.background, hex(0xFFFFFF));
+        assert_eq!(light.edge, hex(0xE1E4E8));
+        let glass = toast_card(&Tokens::styled(Theme::Glass, Accent::DEFAULT, true));
+        assert_eq!(glass.background, hex(0x1C1C1C));
+        assert_eq!(glass.edge, hex(0x2E2E2E));
+        for theme in Theme::ALL {
+            for flat in [false, true] {
+                let tokens = Tokens::styled(theme, Accent::DEFAULT, flat);
+                let card = toast_card(&tokens);
+                assert_eq!((card.background.a, card.edge.a), (1.0, 1.0), "{theme:?}");
+                // Undo's three states are three fills.
+                let hovered = over(tokens.selection, card.background);
+                let pressed = over(tokens.selection_pressed(), card.background);
+                assert!(pressed.r < hovered.r, "{theme:?} pressed is darker");
+                assert_ne!(pressed, card.background, "{theme:?}");
+            }
         }
     }
 

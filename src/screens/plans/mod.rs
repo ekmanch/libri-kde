@@ -2501,4 +2501,46 @@ mod tests {
             assert_eq!(items_of(&app, CHRISTMAS), before);
         }
     }
+
+    /// The toast stands in the middle of the plan's content, 36 px above
+    /// the window's foot, beside the pinned panel and across the whole
+    /// width without it; a title too long for it is cut, never Undo.
+    #[test]
+    fn the_toast_is_centered_over_the_plans_content() {
+        let mut app = app();
+        send(&mut app, Message::ShowPlan(CHRISTMAS.into()));
+        send(&mut app, Message::DropItem(KLAUS.into()));
+        let words = app.plans.toast.as_ref().unwrap().text.clone();
+        let places = |app: &App, words: &str| {
+            let mut ui = iced_test::Simulator::with_size(
+                crate::app::settings(),
+                crate::app::WINDOW_SIZE,
+                app.view(),
+            );
+            let mut place = |words: &str| ui.find(words).expect("shown").bounds();
+            (place(words), place("Undo"))
+        };
+        for unpinned in [false, true] {
+            app.plans.unpinned = unpinned;
+            let (message, undo) = places(&app, &words);
+            // The edges: 19 px before the message, Undo's 10 and 9 after it.
+            let (left, right) = (message.x - 19.0, undo.x + undo.width + 19.0);
+            let middle = crate::screens::shell::SIDEBAR_WIDTH + list_width(&app) / 2.0;
+            assert!(((left + right) / 2.0 - middle).abs() < 1.0, "{unpinned}");
+            let foot = undo.y + undo.height + 6.0 + 9.0;
+            let window = crate::app::WINDOW_SIZE.height;
+            assert!((window - foot - 36.0).abs() < 1.0, "{foot}");
+            assert!((undo.x - 10.0 - (message.x + message.width) - 10.0).abs() < 1.0);
+        }
+        app.plans.unpinned = false;
+        app.plans.toast.as_mut().unwrap().text = "Removed a very long title ".repeat(12);
+        let mut ui = iced_test::Simulator::with_size(
+            crate::app::settings(),
+            crate::app::WINDOW_SIZE,
+            app.view(),
+        );
+        let undo = ui.find("Undo").expect("Undo").bounds();
+        let end = crate::screens::shell::SIDEBAR_WIDTH + list_width(&app);
+        assert!(undo.width > 30.0 && undo.x + undo.width < end, "{undo:?}");
+    }
 }

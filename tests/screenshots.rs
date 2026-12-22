@@ -353,8 +353,9 @@ fn search(app: &mut App, text: &str) {
 use library::menu::Target as MenuTarget;
 
 /// What the pointer is on in the captures that show a hover.
-const HOVERED: [(&str, &str); 2] = [
+const HOVERED: [(&str, &str); 3] = [
     ("plan-row-menu-hover", "Remove from this plan"),
+    ("plan-removed-toast-hover", "Undo"),
     ("sort-menu-hover", "Title, A to Z"),
 ];
 
@@ -2528,7 +2529,7 @@ fn capture_every_screen() {
                 )));
             }),
         ),
-        // The same menu under the pointer, and a dropdown's row
+        // The same menu and toast under the pointer, and a dropdown's row
         // (`HOVERED` says on what).
         (
             Screen::Plans,
@@ -2541,6 +2542,17 @@ fn capture_every_screen() {
                     entry: "movies/klaus-2019".into(),
                 };
                 menu(app, target, (520.0, 250.0), None);
+            }),
+        ),
+        (
+            Screen::Plans,
+            ("plan-removed-toast-hover", |app| {
+                let _ = app.update(Message::Plans(plans::Message::ShowPlan(
+                    "christmas-2026".into(),
+                )));
+                let _ = app.update(Message::Plans(plans::Message::DropItem(
+                    "movies/klaus-2019".into(),
+                )));
             }),
         ),
         (

@@ -4,17 +4,23 @@
 //! cover, a row, a chip), so the pointer changed shape all the way across
 //! a grid. `Arrow` wraps the whole view, its overlays included, and turns
 //! the hand back into the arrow; the other shapes (the text beam, the
-//! grabbing hand, the magnifier) pass through.
+//! grabbing hand, the magnifier) pass through. The one hand the design
+//! asks for, on the toast's Undo, comes as `HAND` (`Focusable::hand`).
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{self, Tree, Widget};
 use iced::advanced::{Clipboard, Shell, overlay, renderer};
 use iced::{Element, Event, Length, Rectangle, Size, Vector, mouse};
 
-/// The hand as the arrow, every other shape as it is.
+/// What a widget asks for to have the pointing hand after all: a shape
+/// nothing in the app uses, which `Arrow` turns into the hand.
+pub const HAND: mouse::Interaction = mouse::Interaction::Alias;
+
+/// The hand as the arrow, `HAND` as the hand, every other shape as it is.
 fn plain(interaction: mouse::Interaction) -> mouse::Interaction {
     match interaction {
         mouse::Interaction::Pointer => mouse::Interaction::None,
+        HAND => mouse::Interaction::Pointer,
         other => other,
     }
 }
@@ -257,6 +263,7 @@ mod tests {
     #[test]
     fn only_the_hand_becomes_the_arrow() {
         assert_eq!(plain(mouse::Interaction::Pointer), mouse::Interaction::None);
+        assert_eq!(plain(HAND), mouse::Interaction::Pointer, "asked for");
         for kept in [
             mouse::Interaction::None,
             mouse::Interaction::Idle,

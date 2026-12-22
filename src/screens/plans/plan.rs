@@ -22,7 +22,7 @@ use crate::screens::library::menu::{self, Target};
 use crate::screens::library::{self, Motion, Shown};
 use crate::screens::shell::{self, shell};
 use crate::theme::{self, Tokens, font};
-use crate::ui::{self, Align, ButtonKind, FocusExt, Icon, Popover, seasonal::Art};
+use crate::ui::{self, Align, ButtonKind, FocusExt, Focusable, Icon, Popover, seasonal::Art};
 
 fn msg(message: Message) -> AppMessage {
     AppMessage::Plans(message)
@@ -983,39 +983,95 @@ fn in_plan_toggle<'a>(tokens: &Tokens, on_press: AppMessage) -> Element<'a, AppM
         .focusable(7.0, &tokens)
 }
 
-/// The Undo toast at the foot of the plan screen, over the content's
-/// middle: what was removed, and Undo in the accent ink.
+/// Undo's padding and corners in the toast, the same at rest as under the
+/// pointer, so nothing moves when its fill shows.
+const UNDO_PAD: [f32; 2] = [6.0, 10.0];
+const UNDO_RADIUS: f32 = 7.0;
+/// The toast's distance from the window's foot, and the least it keeps
+/// from the sides of the plan's content.
+const TOAST_FOOT: f32 = 36.0;
+const TOAST_SIDE: f32 = 28.0;
+
+/// The Undo toast at the foot of the plan screen, in the middle of the
+/// plan's content (beside the pinned panel, not under it): what was
+/// removed, cut short where there is no room for it, and Undo in the
+/// link color, with a menu row's fill and the hand under the pointer.
 pub(super) fn toast<'a>(app: &'a App) -> Element<'a, AppMessage> {
     let Some(toast) = &app.plans.toast else {
         return space().into();
     };
     let tokens = app.tokens();
-    let ink = tokens.ink;
-    let undo = button(text("Undo").size(13.5).font(font::SEMIBOLD))
-        .padding([2, 4])
+    let undo = button(text("Undo").size(14).font(font::SEMIBOLD))
+        .padding(UNDO_PAD)
         .on_press(msg(Message::Undo))
-        .style(move |_, _| button::Style {
-            text_color: ink,
-            ..button::Style::default()
-        })
-        .focusable(4.0, &tokens);
+        .style(move |_, status| undo_style(&tokens, status));
+    let undo = Focusable::new(undo, tokens.accent, UNDO_RADIUS).hand();
+    let card = theme::toast_card(&tokens);
+    // The design's padding, inside the 1 px edge.
+    let edge = 1.0;
+    let padding = Padding::new(8.0 + edge).left(18.0 + edge);
+    let gap = 10.0;
+    let content = match app.plans.page {
+        Page::Overview => shell::content_width(app, 0.0),
+        Page::Plan(_) | Page::Collection(_) => super::list_width(app),
+    };
+    let undo_width = ui::text_width("Undo", 14.0, font::SEMIBOLD) + 2.0 * UNDO_PAD[1];
+    let around = padding.left + padding.right + gap + undo_width + 2.0 * TOAST_SIDE;
+    let (words, _) = ui::clamp(
+        &toast.text,
+        14.0,
+        1.3,
+        font::REGULAR,
+        (content - around).max(0.0),
+        1,
+    );
     let panel = container(
         row![
-            text(&toast.text).size(13.5).wrapping(text::Wrapping::None),
+            text(words)
+                .size(14)
+                .color(tokens.text)
+                .wrapping(text::Wrapping::None),
             undo
         ]
-        .spacing(14)
+        .spacing(gap)
         .align_y(Center),
     )
-    .padding(Padding::new(10.0).left(16).right(12))
-    .style(move |_| ui::panel_style(&tokens, 10.0));
+    .padding(padding)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(card.background)),
+        border: Border::default().rounded(10).width(edge).color(card.edge),
+        shadow: card.shadow,
+        ..container::Style::default()
+    });
+    let beside = shell::content_width(app, 0.0) - content;
     container(panel)
         .width(Fill)
         .height(Fill)
         .center_x(Fill)
         .align_bottom(Fill)
-        .padding(Padding::new(0.0).left(shell::SIDEBAR_WIDTH).bottom(44))
+        .padding(
+            Padding::new(0.0)
+                .left(shell::SIDEBAR_WIDTH)
+                .right(beside)
+                .bottom(TOAST_FOOT),
+        )
         .into()
+}
+
+/// The toast's Undo: no fill at rest, a menu row's under the pointer and
+/// a step darker while pressed.
+fn undo_style(tokens: &Tokens, status: button::Status) -> button::Style {
+    let fill = match status {
+        button::Status::Hovered => Some(tokens.selection),
+        button::Status::Pressed => Some(tokens.selection_pressed()),
+        _ => None,
+    };
+    button::Style {
+        background: fill.map(Background::Color),
+        text_color: tokens.ink,
+        border: Border::default().rounded(UNDO_RADIUS),
+        ..button::Style::default()
+    }
 }
 
 /// "Add to this plan": entries with the plan's tags not in it yet (wanted
