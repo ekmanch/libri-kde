@@ -6,12 +6,18 @@
 //! aligned to the anchor's left or right edge. A click outside it and its
 //! anchor sends `on_dismiss`; a click on the anchor is left to the anchor,
 //! so a toggle button closes it as usual.
+//!
+//! `Placement::Pointer` makes it the anchor's right-click menu, opened
+//! where the right button went down, and it closes as `context::Layer`
+//! does: a left press outside goes no further, a right press goes on to
+//! what is under it, and the wheel, Esc and a resized window close it.
 
 use iced::advanced::layout::{self, Layout};
-use iced::advanced::widget::{self, Tree, Widget};
+use iced::advanced::widget::{self, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay, renderer};
+use iced::keyboard::{self, key::Named};
 use iced::widget::space;
-use iced::{Element, Event, Length, Point, Rectangle, Size, Vector, mouse};
+use iced::{Element, Event, Length, Point, Rectangle, Size, Vector, mouse, touch, window};
 
 /// Where the popover opens: below the anchor (above when there is no room),
 /// to its right with the bottoms lined up, or over it.
@@ -24,6 +30,9 @@ pub enum Placement {
     /// edges and past the edge named, growing away from it. The details
     /// pane's popovers open this way, over their section.
     Over(Edge),
+    /// A right-click menu: where the right button last went down on the
+    /// anchor (below the anchor when it never did).
+    Pointer,
 }
 
 /// The edge of the anchor an `Over` popover lines up with.
@@ -95,12 +104,27 @@ where
     }
 }
 
+#[derive(Debug, Default)]
+struct State {
+    /// Where the right button last went down on the anchor, from its
+    /// top left corner.
+    pressed: Option<Vector>,
+}
+
 impl<Message, Theme, Renderer> Widget<Message, Theme, Renderer>
     for Popover<'_, Message, Theme, Renderer>
 where
     Message: Clone,
     Renderer: iced::advanced::Renderer,
 {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<State>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(State::default())
+    }
+
     fn children(&self) -> Vec<Tree> {
         vec![Tree::new(&self.anchor), Tree::new(&self.popup)]
     }
@@ -139,6 +163,12 @@ where
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) = event
+            && let Some(point) = cursor.position_in(layout.bounds())
+        {
+            let state = tree.state.downcast_mut::<State>();
+            state.pressed = Some(Vector::new(point.x, point.y));
+        }
         self.anchor.as_widget_mut().update(
             &mut tree.children[0],
             event,
@@ -209,6 +239,7 @@ where
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        let pressed = tree.state.downcast_ref::<State>().pressed;
         let [anchor_tree, popup_tree] = &mut tree.children[..] else {
             return None;
         };
@@ -222,6 +253,7 @@ where
         let popup = self.open.then(|| {
             overlay::Element::new(Box::new(Overlay {
                 anchor: layout.bounds() + translation,
+                pressed,
                 popup: &mut self.popup,
                 tree: popup_tree,
                 placement: self.placement,
@@ -253,6 +285,7 @@ where
 
 struct Overlay<'a, 'b, Message, Theme, Renderer> {
     anchor: Rectangle,
+    pressed: Option<Vector>,
     popup: &'b mut Element<'a, Message, Theme, Renderer>,
     tree: &'b mut Tree,
     placement: Placement,
@@ -274,6 +307,12 @@ where
             &layout::Limits::new(Size::ZERO, bounds),
         );
         let size = node.size();
+        if self.placement == Placement::Pointer
+            && let Some(pressed) = self.pressed
+        {
+            let at = self.anchor.position() + pressed;
+            return node.move_to(super::context::place(at, size, None, bounds).0);
+        }
         let position = place(
             self.anchor,
             size,
@@ -328,6 +367,38 @@ where
         self.popup.as_widget_mut().update(
             self.tree, event, layout, cursor, renderer, clipboard, shell, &bounds,
         );
+
+        if self.placement == Placement::Pointer {
+            let inside = cursor.is_over(bounds);
+            let (closes, passes) = match event {
+                Event::Mouse(mouse::Event::ButtonPressed(_))
+                | Event::Touch(touch::Event::FingerPressed { .. })
+                    if inside =>
+                {
+                    (false, false)
+                }
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => (true, true),
+                Event::Mouse(mouse::Event::WheelScrolled { .. }) if !inside => (true, true),
+                Event::Window(window::Event::Resized(_)) => (true, true),
+                Event::Mouse(mouse::Event::ButtonPressed(_))
+                | Event::Touch(touch::Event::FingerPressed { .. })
+                | Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(Named::Escape),
+                    ..
+                }) => (true, false),
+                _ => return,
+            };
+            if shell.is_event_captured() {
+                return;
+            }
+            if closes && let Some(message) = &self.on_dismiss {
+                shell.publish(message.clone());
+            }
+            if !passes {
+                shell.capture_event();
+            }
+            return;
+        }
 
         if let Event::Mouse(mouse::Event::ButtonPressed(_)) = event {
             if cursor.is_over(bounds) {
@@ -401,7 +472,7 @@ fn place(
             };
             return within(anchor.x - gap, y);
         }
-        Placement::Below => {}
+        Placement::Below | Placement::Pointer => {}
     }
     let x = match align {
         Align::Start => anchor.x,
@@ -487,6 +558,69 @@ mod tests {
             12.0,
         );
         assert_eq!(point.y, 700.0);
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Sent {
+        Closed,
+        Opened,
+        Pressed,
+        Beside,
+    }
+
+    /// A chip with its right-click menu open, and a button beside it.
+    fn chip_menu<'a>() -> iced_test::Simulator<'a, Sent> {
+        use iced::widget::{button, container, mouse_area, row, text};
+        let chip = mouse_area(button(text("chip")).width(200).on_press(Sent::Pressed))
+            .on_right_press(Sent::Opened);
+        let menu = container(text("menu row")).width(120).height(80);
+        let chip = Popover::new(chip, Some(menu.into()))
+            .placement(Placement::Pointer)
+            .on_dismiss(Sent::Closed);
+        let beside =
+            mouse_area(button(text("beside")).on_press(Sent::Beside)).on_right_press(Sent::Beside);
+        let view = container(row![chip, beside].spacing(200)).padding(100);
+        iced_test::Simulator::with_size(crate::app::settings(), WINDOW, view)
+    }
+
+    fn press(ui: &mut iced_test::Simulator<'_, Sent>, at: Point, button: mouse::Button) {
+        ui.point_at(at);
+        let _ = ui.simulate([
+            Event::Mouse(mouse::Event::ButtonPressed(button)),
+            Event::Mouse(mouse::Event::ButtonReleased(button)),
+        ]);
+    }
+
+    #[test]
+    fn a_pointer_menu_opens_where_the_right_button_went_down_and_moves_with_it() {
+        let mut ui = chip_menu();
+        for at in [Point::new(120.0, 110.0), Point::new(260.0, 116.0)] {
+            press(&mut ui, at, mouse::Button::Right);
+            let row = ui.find("menu row").expect("the menu").bounds();
+            assert_eq!(row.position(), at);
+        }
+        let sent: Vec<Sent> = ui.into_messages().collect();
+        // It closes before it opens again at the new spot.
+        assert_eq!(sent, [Sent::Closed, Sent::Opened].repeat(2));
+    }
+
+    #[test]
+    fn a_pointer_menu_keeps_a_left_press_to_itself_and_passes_a_right_one_on() {
+        let sent = |button| {
+            let mut ui = chip_menu();
+            let at = ui.find("beside").expect("beside").bounds().center();
+            press(&mut ui, at, button);
+            ui.into_messages().collect::<Vec<Sent>>()
+        };
+        assert_eq!(sent(mouse::Button::Left), [Sent::Closed]);
+        assert_eq!(sent(mouse::Button::Right), [Sent::Closed, Sent::Beside]);
+        let mut ui = chip_menu();
+        let status = ui.tap_key(keyboard::Key::Named(Named::Escape));
+        assert_eq!(status, iced::event::Status::Captured);
+        let size = Size::new(900.0, 700.0);
+        let _ = ui.simulate([Event::Window(window::Event::Resized(size))]);
+        let sent: Vec<Sent> = ui.into_messages().collect();
+        assert_eq!(sent, [Sent::Closed, Sent::Closed]);
     }
 
     #[test]

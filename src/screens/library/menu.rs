@@ -549,7 +549,7 @@ pub fn area<'a>(
 }
 
 /// The layer over the library that draws the open menu, and reports
-/// where the right button goes down while none is open.
+/// where the right button goes down outside it.
 pub fn layer<'a>(app: &'a App) -> Element<'a, AppMessage> {
     let tokens = app.tokens();
     let closed = || {
@@ -604,7 +604,9 @@ pub fn layer<'a>(app: &'a App) -> Element<'a, AppMessage> {
         })
         .collect();
     let panel = context::menu(Some(head), rows, context::WIDTH, &tokens);
-    let mut layer = Layer::new(Some(panel), menu.at).on_dismiss(msg(Message::CloseMenu));
+    let mut layer = Layer::new(Some(panel), menu.at)
+        .on_point(|point| msg(Message::Pointer(point)))
+        .on_dismiss(msg(Message::CloseMenu));
     if let (Some(sub), Some(row)) = (menu.sub, sub_row) {
         let rows = sub_items(app, &menu.target, sub)
             .into_iter()
@@ -1199,21 +1201,39 @@ mod tests {
     /// `at`, and the messages that came of it.
     fn press(app: &App, at: Point, button: iced::mouse::Button) -> Vec<AppMessage> {
         use iced::mouse::Event::{ButtonPressed, ButtonReleased};
+        happen(
+            app,
+            at,
+            [
+                iced::Event::Mouse(ButtonPressed(button)),
+                iced::Event::Mouse(ButtonReleased(button)),
+            ],
+        )
+    }
+
+    /// The same for any events, with the pointer at `at`.
+    fn happen<const N: usize>(app: &App, at: Point, events: [iced::Event; N]) -> Vec<AppMessage> {
         let mut ui = iced_test::Simulator::with_size(
             crate::app::settings(),
             crate::app::WINDOW_SIZE,
             app.view(),
         );
         ui.point_at(at);
-        let _ = ui.simulate([
-            iced::Event::Mouse(ButtonPressed(button)),
-            iced::Event::Mouse(ButtonReleased(button)),
-        ]);
+        let _ = ui.simulate(events);
         // The list measures itself on any event; that is not the press's.
         let measured = |message: &AppMessage| {
             matches!(message, AppMessage::Library(Message::GroupsMeasured(_)))
         };
         ui.into_messages().filter(|m| !measured(m)).collect()
+    }
+
+    /// `press`, with what came of it done.
+    fn click(app: &mut App, at: Point, button: iced::mouse::Button) -> Vec<AppMessage> {
+        let messages = press(app, at, button);
+        for message in messages.clone() {
+            let _ = app.update(message);
+        }
+        messages
     }
 
     /// The middle of the first text that reads `words`.
@@ -1255,18 +1275,16 @@ mod tests {
             let _ = middle_of(&app, words);
         }
         // A click on another row while it is open closes it and selects
-        // nothing; so does a right-click.
+        // nothing.
         let other = Point::new(at.x - 40.0, at.y + 3.0 * 43.0);
-        for button in [iced::mouse::Button::Left, iced::mouse::Button::Right] {
-            let messages = press(&app, other, button);
-            assert!(
-                matches!(
-                    messages.as_slice(),
-                    [AppMessage::Library(Message::CloseMenu)]
-                ),
-                "{messages:?}"
-            );
-        }
+        let messages = press(&app, other, iced::mouse::Button::Left);
+        assert!(
+            matches!(
+                messages.as_slice(),
+                [AppMessage::Library(Message::CloseMenu)]
+            ),
+            "{messages:?}"
+        );
         // An item sends its action.
         let delete = middle_of(&app, "Delete…");
         let messages = press(&app, delete, iced::mouse::Button::Left);
@@ -1281,6 +1299,214 @@ mod tests {
         send(&mut app, Message::MenuSub(Sub::Plan));
         let plan = middle_of(&app, "New plan…");
         assert!(plan.x > at.x + context::WIDTH - 8.0, "at the menu's right");
+    }
+
+    use iced::mouse::Button::{Left, Right};
+
+    fn target_of(app: &App) -> Option<Target> {
+        app.library.menu.as_ref().map(|menu| menu.target.clone())
+    }
+
+    /// Where each of `names` that is on screen stands in the content.
+    fn spots(app: &App, names: &[String]) -> Vec<Point> {
+        let mut ui = iced_test::Simulator::with_size(
+            crate::app::settings(),
+            crate::app::WINDOW_SIZE,
+            app.view(),
+        );
+        let window = iced::Rectangle::with_size(crate::app::WINDOW_SIZE);
+        names
+            .iter()
+            .filter_map(|name| ui.find(name.as_str()).ok()?.visible_bounds())
+            .map(|bounds| bounds.center())
+            .filter(|at| at.x > crate::screens::shell::SIDEBAR_WIDTH && window.contains(*at))
+            .collect()
+    }
+
+    /// `app` with the menu open on one of `names` on screen, where the
+    /// pointer was, and another of them that the menu does not cover.
+    fn opened_on(app: &mut App, names: &[String]) -> (Point, Point) {
+        let mut spots = spots(app, names);
+        // The lowest first, so its menu leaves those above and to the left.
+        spots.sort_by(|a, b| (b.x + b.y).total_cmp(&(a.x + a.y)));
+        let (at, other) = (spots[0], *spots.last().unwrap());
+        click(app, at, Right);
+        let menu = app.library.menu.as_ref().expect("the menu is open");
+        assert_eq!(menu.at, at);
+        assert!(
+            other.x
+                < at.x
+                    .min(crate::app::WINDOW_SIZE.width - context::WIDTH - 8.0),
+            "the menu is not over it"
+        );
+        (at, other)
+    }
+
+    /// Movies in `view` with a menu open: its spot and another title's.
+    fn on_a_movie(view: super::super::View) -> (App, Point, Point) {
+        let mut app = app();
+        send(&mut app, Message::ShowType(Some(MediaType::Movies)));
+        send(&mut app, Message::SetView(view));
+        send(&mut app, Message::TogglePanel);
+        let titles: Vec<String> = app
+            .repo
+            .library()
+            .entries_of(MediaType::Movies)
+            .map(|entry| entry.title.clone())
+            .collect();
+        let (at, other) = opened_on(&mut app, &titles);
+        (app, at, other)
+    }
+
+    #[test]
+    fn a_right_click_on_another_title_moves_the_menu_there_at_once() {
+        use super::super::View;
+        for view in [View::Grid, View::List, View::Text] {
+            let (mut app, _, other) = on_a_movie(view);
+            let first = app.library.menu.clone().unwrap().target;
+            let first = first.entry_id().unwrap().to_owned();
+            send(&mut app, Message::MenuSub(Sub::Status));
+            let messages = click(&mut app, other, Right);
+            assert!(
+                matches!(
+                    messages.as_slice(),
+                    [
+                        AppMessage::Library(Message::CloseMenu),
+                        AppMessage::Library(Message::Pointer(point)),
+                        AppMessage::Library(Message::OpenMenu(Target::Entry(id)))
+                    ] if *point == other && *id != first
+                ),
+                "{view:?}: {messages:?}"
+            );
+            let menu = app.library.menu.clone().expect("the other title's menu");
+            assert_eq!((menu.at, menu.sub), (other, None));
+            let id = menu.target.entry_id().unwrap();
+            assert!(app.library.menu_on_entry(id), "its row is marked");
+            assert!(!app.library.menu_on_entry(&first), "the first is not");
+            assert_eq!(app.library.selected, None);
+        }
+    }
+
+    #[test]
+    fn a_right_click_elsewhere_on_the_same_title_moves_its_menu() {
+        let (mut app, at, _) = on_a_movie(super::super::View::Text);
+        let was = target_of(&app);
+        let spot = Point::new(at.x - 24.0, at.y + 4.0);
+        click(&mut app, spot, Right);
+        let menu = app.library.menu.clone().expect("the menu, moved");
+        assert_eq!(Some(&menu.target), was.as_ref());
+        assert_eq!(menu.at, spot);
+        // On the menu itself it does nothing.
+        let row = middle_of(&app, "Copy title");
+        assert!(click(&mut app, row, Right).is_empty());
+        assert_eq!(app.library.menu, Some(menu));
+    }
+
+    #[test]
+    fn a_left_click_on_another_title_only_closes_the_menu() {
+        use super::super::View;
+        for view in [View::Grid, View::List, View::Text] {
+            let (mut app, _, other) = on_a_movie(view);
+            let messages = click(&mut app, other, Left);
+            assert!(
+                matches!(
+                    messages.as_slice(),
+                    [AppMessage::Library(Message::CloseMenu)]
+                ),
+                "{view:?}: {messages:?}"
+            );
+            assert_eq!(app.library.menu, None);
+            assert_eq!(app.library.selected, None, "{view:?}: nothing opened");
+            // The next click is the title's again.
+            click(&mut app, other, Left);
+            assert!(app.library.selected.is_some(), "{view:?}");
+        }
+    }
+
+    #[test]
+    fn a_right_click_where_there_is_no_menu_closes_the_open_one() {
+        let (mut app, ..) = on_a_movie(super::super::View::Text);
+        let sidebar = middle_of(&app, "Coming soon");
+        let messages = click(&mut app, sidebar, Right);
+        assert!(
+            matches!(
+                messages.as_slice(),
+                [
+                    AppMessage::Library(Message::CloseMenu),
+                    AppMessage::Library(Message::Pointer(_))
+                ]
+            ),
+            "{messages:?}"
+        );
+        assert_eq!(app.library.menu, None);
+        assert!(!app.library.soon, "and goes nowhere");
+    }
+
+    #[test]
+    fn esc_the_wheel_and_a_resized_window_close_the_menu() {
+        use iced::keyboard::{Key, key::Named};
+        let (app, at, other) = on_a_movie(super::super::View::Text);
+        let closes = |messages: &[AppMessage]| {
+            matches!(
+                messages.first(),
+                Some(AppMessage::Library(Message::CloseMenu))
+            )
+        };
+        let mut ui = iced_test::Simulator::with_size(
+            crate::app::settings(),
+            crate::app::WINDOW_SIZE,
+            app.view(),
+        );
+        // Esc goes no further, so it closes nothing else.
+        let status = ui.tap_key(Key::Named(Named::Escape));
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(closes(&ui.into_messages().collect::<Vec<_>>()));
+
+        let wheel = || {
+            iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+                delta: iced::mouse::ScrollDelta::Lines { x: 0.0, y: -3.0 },
+            })
+        };
+        assert!(closes(&happen(&app, other, [wheel()])));
+        let on_it = Point::new(at.x + 40.0, at.y + 60.0);
+        assert!(happen(&app, on_it, [wheel()]).is_empty(), "over the menu");
+
+        let size = iced::Size::new(1500.0, 850.0);
+        let resized = iced::Event::Window(iced::window::Event::Resized(size));
+        assert!(closes(&happen(&app, other, [resized])));
+
+        // As a key of the app's, Esc closes the menu alone: the details
+        // open beside it stay.
+        let mut app = app;
+        send(&mut app, Message::CloseMenu);
+        send(&mut app, Message::Select(MOVIE.into()));
+        send(&mut app, Message::OpenMenu(Target::Entry(MOVIE.into())));
+        let _ = app.update(AppMessage::Key(crate::app::KeyPress::Escape));
+        assert_eq!(app.library.menu, None);
+        assert_eq!(app.library.selected.as_deref(), Some(MOVIE));
+    }
+
+    #[test]
+    fn the_menus_of_musics_rows_move_the_same_way() {
+        let mut app = app();
+        send(&mut app, Message::ShowType(Some(MediaType::Music)));
+        let artists: Vec<String> = app
+            .repo
+            .library()
+            .entries_of(MediaType::Music)
+            .map(|entry| music::artist_of(entry).to_owned())
+            .collect();
+        let (_, other) = opened_on(&mut app, &artists);
+        let Some(Target::Artist(first)) = target_of(&app) else {
+            panic!("an artist's menu");
+        };
+        click(&mut app, other, Right);
+        let Some(Target::Artist(second)) = target_of(&app) else {
+            panic!("another artist's menu");
+        };
+        assert_ne!(first, second);
+        assert_eq!(app.library.menu.as_ref().map(|menu| menu.at), Some(other));
+        assert!(!app.library.menu_on_artist(&first));
     }
 
     #[test]

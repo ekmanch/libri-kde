@@ -8,14 +8,18 @@
 //! where the right button went down (`on_point`), in its own
 //! coordinates, and lets the press through: the widget under the pointer
 //! then says what was pressed. Open, it keeps the menus inside its
-//! bounds; a press outside them sends `on_dismiss` and goes no further,
-//! so closing the menu never selects what is under it.
+//! bounds, and closes them (`on_dismiss`) as KDE and Windows do: a left
+//! press outside goes no further, so closing the menu never selects what
+//! is under it; a right press outside goes on to what is under the
+//! pointer, which opens its own menu there in the same event; the wheel
+//! closes the menu and scrolls; Esc and a resized window close it.
 
 use iced::advanced::layout::{self, Layout};
-use iced::advanced::widget::{self, Tree, Widget};
+use iced::advanced::widget::{self, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, renderer};
+use iced::keyboard::{self, key::Named};
 use iced::widget::{Column, Space, button, container, row, space, text};
-use iced::{Center, Element, Event, Fill, Length, Point, Rectangle, Size, mouse, touch};
+use iced::{Center, Element, Event, Fill, Length, Point, Rectangle, Size, mouse, touch, window};
 
 use super::{FocusExt, Icon, MENU_ROW_RADIUS, icon, menu_item_style, panel_style};
 use crate::theme::{Tokens, font};
@@ -72,7 +76,7 @@ where
         self
     }
 
-    /// Where the right button went down while the menu is closed.
+    /// Where the right button went down, outside the menu if it is open.
     pub fn on_point(mut self, on_point: impl Fn(Point) -> Message + 'a) -> Self {
         self.on_point = Some(Box::new(on_point));
         self
@@ -84,12 +88,27 @@ where
     }
 }
 
+#[derive(Debug, Default)]
+struct State {
+    /// The event just handled closed the menu and is meant for what is
+    /// under the layer too, so the pointer is not kept from it.
+    passes: bool,
+}
+
 impl<Message, Theme, Renderer> Widget<Message, Theme, Renderer>
     for Layer<'_, Message, Theme, Renderer>
 where
     Message: Clone,
     Renderer: iced::advanced::Renderer,
 {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<State>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(State::default())
+    }
+
     fn children(&self) -> Vec<Tree> {
         vec![Tree::new(&self.menu), Tree::new(&self.sub)]
     }
@@ -144,12 +163,19 @@ where
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        let state = tree.state.downcast_mut::<State>();
+        state.passes = false;
+        // Where a right press landed, for the menu it may open there.
+        let point = match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => cursor
+                .position_in(layout.bounds())
+                .zip(self.on_point.as_ref())
+                .map(|(point, on_point)| on_point(point)),
+            _ => None,
+        };
         if !self.open {
-            if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) = event
-                && let Some(point) = cursor.position_in(layout.bounds())
-                && let Some(on_point) = &self.on_point
-            {
-                shell.publish(on_point(point));
+            if let Some(message) = point {
+                shell.publish(message);
             }
             return;
         }
@@ -173,18 +199,44 @@ where
         if shell.is_event_captured() {
             return;
         }
+        let inside = cursor.is_over(menu.bounds())
+            || (self.sub_row.is_some() && cursor.is_over(sub.bounds()));
+        let mut dismiss = || {
+            if let Some(message) = &self.on_dismiss {
+                shell.publish(message.clone());
+            }
+        };
         match event {
-            Event::Mouse(mouse::Event::ButtonPressed(_))
-            | Event::Touch(touch::Event::FingerPressed { .. }) => {
-                let inside = cursor.is_over(menu.bounds())
-                    || (self.sub_row.is_some() && cursor.is_over(sub.bounds()));
-                if !inside && let Some(message) = &self.on_dismiss {
-                    shell.publish(message.clone());
-                }
+            Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::WheelScrolled { .. })
+            | Event::Touch(touch::Event::FingerPressed { .. })
+                if inside =>
+            {
                 shell.capture_event();
             }
-            // The list under the menu stays where it is.
-            Event::Mouse(mouse::Event::WheelScrolled { .. }) => shell.capture_event(),
+            // The menu closes first, then what is under the pointer opens
+            // its own, if it has one.
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                dismiss();
+                if let Some(message) = point {
+                    shell.publish(message);
+                }
+                state.passes = true;
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { .. }) => {
+                dismiss();
+                state.passes = true;
+            }
+            // Esc is the menu's before a text field's under it.
+            Event::Mouse(mouse::Event::ButtonPressed(_))
+            | Event::Touch(touch::Event::FingerPressed { .. })
+            | Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(Named::Escape),
+                ..
+            }) => {
+                dismiss();
+                shell.capture_event();
+            }
+            Event::Window(window::Event::Resized(_)) => dismiss(),
             _ => {}
         }
     }
@@ -197,7 +249,7 @@ where
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        if !self.open {
+        if !self.open || tree.state.downcast_ref::<State>().passes {
             return mouse::Interaction::None;
         }
         let mut layouts = layout.children();
@@ -316,7 +368,12 @@ where
 /// bottom edges. A submenu (its size, and how far down the menu its row
 /// starts) opens at the menu's right with its first row level with that
 /// row, or at the menu's left when the right has no room.
-fn place(at: Point, menu: Size, sub: Option<(Size, f32)>, window: Size) -> (Point, Option<Point>) {
+pub(super) fn place(
+    at: Point,
+    menu: Size,
+    sub: Option<(Size, f32)>,
+    window: Size,
+) -> (Point, Option<Point>) {
     let within =
         |value: f32, size: f32, room: f32| value.clamp(EDGE, (room - size - EDGE).max(EDGE));
     let menu_at = Point::new(

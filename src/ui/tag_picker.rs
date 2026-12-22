@@ -24,8 +24,8 @@ use iced::widget::{Column, Row, button, column, container, mouse_area, row, spac
 use iced::{Center, Element, Fill, Padding};
 
 use super::{
-    FocusExt, Icon, MENU_ROW_RADIUS, Popover, icon, menu_item_style, panel_style, row_style,
-    section_header,
+    FocusExt, Icon, MENU_ROW_RADIUS, Placement, Popover, icon, menu_item_style, panel_style,
+    row_style, section_header,
 };
 use crate::model::text::{fold_to_ascii, tag_contains};
 use crate::model::{TagCategory, sort_tags, tag_display_name, tag_sort_key};
@@ -294,6 +294,7 @@ impl<'a, M: Clone + 'a> Picker<'a, M> {
             .is_some_and(|(t, c)| t == tag && *c == category);
         let menu = open.then(|| self.menu(tag, category, on, tokens));
         Popover::new(chip, menu)
+            .placement(Placement::Pointer)
             .on_dismiss(self.send(PickerMessage::Menu(None)))
             .into()
     }

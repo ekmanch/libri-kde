@@ -5172,6 +5172,57 @@ mod tests {
         );
     }
 
+    /// The chips' right-click menu closes and moves as the lists' does.
+    #[test]
+    fn a_tag_chips_menu_moves_to_another_chip_and_a_left_click_only_closes_it() {
+        use iced::mouse::Button::{Left, Right};
+        use iced::mouse::Event::{ButtonPressed, ButtonReleased};
+        fn press(app: &mut App, tag: &str, button: iced::mouse::Button) {
+            let mut ui = iced_test::Simulator::with_size(
+                crate::app::settings(),
+                crate::app::WINDOW_SIZE,
+                app.view(),
+            );
+            let found = ui.find(tag).unwrap_or_else(|_| panic!("no {tag}"));
+            ui.point_at(found.visible_bounds().expect("on screen").center());
+            let _ = ui.simulate([
+                iced::Event::Mouse(ButtonPressed(button)),
+                iced::Event::Mouse(ButtonReleased(button)),
+            ]);
+            let messages: Vec<AppMessage> = ui.into_messages().collect();
+            for message in messages {
+                let _ = app.update(message);
+            }
+        }
+        let mut app = app();
+        edit_baby(&mut app);
+        send(&mut app, Message::OpenPicker);
+        // Tags that are not on the entry, so each shows once.
+        send(&mut app, Message::Picker(PickerMessage::Query("co".into())));
+        let menu = |app: &App| {
+            let picker = form(app).picker.as_ref().expect("the picker");
+            picker.menu.as_ref().map(|(tag, _)| tag.clone())
+        };
+        // The lower chip first: a menu opens down from the pointer.
+        press(&mut app, "#cozy", Right);
+        assert_eq!(menu(&app).as_deref(), Some("cozy"));
+        press(&mut app, "#comedy", Right);
+        assert_eq!(menu(&app).as_deref(), Some("comedy"));
+        press(&mut app, "#comedy", Right);
+        assert_eq!(menu(&app).as_deref(), Some("comedy"), "still its own");
+        send(
+            &mut app,
+            Message::Picker(PickerMessage::Menu(Some((
+                "cozy".into(),
+                TagCategory::Mood,
+            )))),
+        );
+        let tags = form(&app).tags.clone();
+        press(&mut app, "#comedy", Left);
+        assert_eq!(menu(&app), None);
+        assert_eq!(form(&app).tags, tags, "the chip is not ticked");
+    }
+
     const AMELIE: &str = "movies/amelie-2001";
 
     /// Files #spanish under Languages from a film, then adds Music genres

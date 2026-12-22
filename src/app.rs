@@ -2606,10 +2606,14 @@ impl App {
         if let Message::Library(library::Message::Menu(action)) = message {
             return library::menu::run(self, action);
         }
-        // Under the open menu the arrow keys move nothing, and a shortcut
-        // that goes elsewhere closes it.
+        // Under the open menu the arrow keys move nothing, Esc closes the
+        // menu alone, and a shortcut that goes elsewhere closes it.
         if self.library.menu.is_some() {
             match &message {
+                Message::Key(KeyPress::Escape) => {
+                    self.library.menu = None;
+                    return Task::none();
+                }
                 Message::Key(KeyPress::Up | KeyPress::Down | KeyPress::Left | KeyPress::Right) => {
                     return Task::none();
                 }
@@ -3864,8 +3868,12 @@ impl App {
             }));
         }
         // Esc in the search field: the field takes it and lets go of the
-        // cursor, so the press never comes as a shortcut.
-        if self.screen == Screen::Library && !self.library.query.is_empty() {
+        // cursor, so the press never comes as a shortcut. Not under the
+        // open right-click menu, which takes Esc before the field does.
+        if self.screen == Screen::Library
+            && !self.library.query.is_empty()
+            && self.library.menu.is_none()
+        {
             subscriptions.push(event::listen_with(|event, status, _window| match event {
                 Event::Keyboard(keyboard::Event::KeyPressed {
                     key: Key::Named(Named::Escape),

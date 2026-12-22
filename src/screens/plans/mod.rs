@@ -2412,10 +2412,93 @@ mod tests {
                 assert!(ui.find(words).is_ok(), "{words}");
             }
         }
-        // Anything the page does but scroll closes the menu.
+        // Anything the page does closes the menu, but saying how far its
+        // list is scrolled (the wheel closes it in the layer).
         let _ = app.update(AppMessage::Plans(Message::Scrolled(10.0)));
-        assert!(app.library.menu.is_some(), "a scroll leaves it");
+        assert!(app.library.menu.is_some());
         let _ = app.update(AppMessage::Plans(Message::Select(KLAUS.into())));
         assert_eq!(app.library.menu, None);
+    }
+
+    /// `press_at` on the middle of `words`.
+    fn press_on(app: &mut App, words: &str, button: iced::mouse::Button) -> iced::Point {
+        press_at(app, words, 0.5, button)
+    }
+
+    /// A press of `button` on `words`, `along` of the way through them,
+    /// with what came of it done; where it was.
+    fn press_at(
+        app: &mut App,
+        words: &str,
+        along: f32,
+        button: iced::mouse::Button,
+    ) -> iced::Point {
+        use iced::mouse::Event::{ButtonPressed, ButtonReleased};
+        let mut ui = iced_test::Simulator::with_size(
+            crate::app::settings(),
+            crate::app::WINDOW_SIZE,
+            app.view(),
+        );
+        let found = ui.find(words).unwrap_or_else(|_| panic!("no {words}"));
+        let bounds = found.visible_bounds().expect("on screen");
+        let at = iced::Point::new(bounds.x + along * bounds.width, bounds.center_y());
+        ui.point_at(at);
+        let _ = ui.simulate([
+            iced::Event::Mouse(ButtonPressed(button)),
+            iced::Event::Mouse(ButtonReleased(button)),
+        ]);
+        let messages: Vec<AppMessage> = ui.into_messages().collect();
+        for message in messages {
+            let _ = app.update(message);
+        }
+        at
+    }
+
+    #[test]
+    fn on_a_plan_the_menu_moves_to_the_next_row_and_a_left_click_only_closes_it() {
+        use iced::mouse::Button::{Left, Right};
+        for all in [false, true] {
+            let mut app = app();
+            send(
+                &mut app,
+                if all {
+                    Message::ShowCollection(CHRISTMAS.into())
+                } else {
+                    Message::ShowPlan(CHRISTMAS.into())
+                },
+            );
+            // The menu opens to the right of the end of the first row's
+            // title, so it leaves the start of the other's.
+            let library = app.repo.library();
+            let rows: Vec<(String, String)> = [KLAUS, "movies/die-hard-1988"]
+                .map(|id| (id.to_owned(), library.entry(id).unwrap().title.clone()))
+                .into();
+            let height = |app: &App, title: &str| {
+                let mut ui = iced_test::Simulator::with_size(
+                    crate::app::settings(),
+                    crate::app::WINDOW_SIZE,
+                    app.view(),
+                );
+                let found = ui.find(title).expect("the row");
+                found.visible_bounds().expect("on screen").y
+            };
+            let mut rows = rows;
+            rows.sort_by(|a, b| height(&app, &b.1).total_cmp(&height(&app, &a.1)));
+            let [lower, upper] = [&rows[0], &rows[1]];
+
+            press_at(&mut app, &lower.1, 0.9, Right);
+            assert!(app.library.menu_on_plan_row(&lower.0));
+            let at = press_at(&mut app, &upper.1, 0.05, Right);
+            assert!(app.library.menu_on_plan_row(&upper.0), "all: {all}");
+            assert!(!app.library.menu_on_plan_row(&lower.0));
+            assert_eq!(app.library.menu.as_ref().map(|menu| menu.at), Some(at));
+
+            let before = items_of(&app, CHRISTMAS);
+            press_on(&mut app, "All plans", Left);
+            assert_eq!(app.library.menu, None);
+            assert!(app.plans.plan_id().is_some(), "still on the plan");
+            assert_eq!(app.plans.selected, None);
+            assert_eq!(items_of(&app, CHRISTMAS), before);
+        }
     }
 }
