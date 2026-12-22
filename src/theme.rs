@@ -771,6 +771,17 @@ impl Tokens {
         }
     }
 
+    /// The tokens for what stands in a dropdown menu's panel (the chips
+    /// and segments of Filter and View): the hover is `surface/selected`,
+    /// as a menu's rows have it (`ui::menu_item_style`), since the page's
+    /// hover is all but the panel's own gray.
+    pub fn in_menu(&self) -> Tokens {
+        Tokens {
+            hover: self.selection,
+            ..*self
+        }
+    }
+
     /// An accent fill under the pointer: a little of what is behind it
     /// on the dark themes, a shade darker on Light, where a paler one
     /// would fade into the page.

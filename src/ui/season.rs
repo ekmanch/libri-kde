@@ -6,7 +6,7 @@
 use iced::widget::{Column, button, column, container, row, text};
 use iced::{Background, Border, Center, Element, Fill};
 
-use super::{Align, FocusExt, Icon, Popover, icon, panel_style, row_style};
+use super::{Align, FocusExt, Icon, MENU_ROW_RADIUS, Popover, icon, menu_item_style, panel_style};
 use crate::browse;
 use crate::model::{EntryStatus, MediaType};
 use crate::theme::{Tokens, font};
@@ -106,12 +106,12 @@ fn menu<'a, Message: Clone + 'a>(
         .height(36)
         .padding([0, 10])
         .on_press(on_pick(choice))
-        .style(row_style(tokens, false, 8.0))
-        .focusable(8.0, tokens)
+        .style(menu_item_style(tokens, false))
+        .focusable(MENU_ROW_RADIUS, tokens)
     });
     let mut panel = Column::with_children(rows);
     if let Some((label, message)) = catch_up {
-        let tokens_copy = *tokens;
+        let tokens_copy = tokens.in_menu();
         let button = button(
             column![
                 text(label).size(13.5).font(font::SEMIBOLD),
@@ -206,8 +206,8 @@ pub fn status_pill<'a, Message: Clone + 'a>(
             .height(34)
             .padding([0, 10])
             .on_press(on_pick(choice))
-            .style(row_style(tokens, false, 8.0))
-            .focusable(8.0, tokens)
+            .style(menu_item_style(tokens, false))
+            .focusable(MENU_ROW_RADIUS, tokens)
         });
         container(Column::with_children(rows).width(200))
             .padding(6)

@@ -1336,8 +1336,8 @@ fn platform_picker<'a>(app: &'a App, form: &'a Form, tokens: &Tokens) -> Element
             .width(Fill)
             .padding([7, 10])
             .on_press(msg(Message::PickPlatform(pick)))
-            .style(ui::row_style(tokens, false, 8.0))
-            .focusable(8.0, tokens)
+            .style(ui::menu_item_style(tokens, false))
+            .focusable(ui::MENU_ROW_RADIUS, tokens)
     };
     let mut list = Column::new().spacing(2);
     let mut any = false;

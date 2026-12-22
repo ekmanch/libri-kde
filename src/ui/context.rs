@@ -15,12 +15,9 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{self, Tree, Widget};
 use iced::advanced::{Clipboard, Shell, renderer};
 use iced::widget::{Column, Space, button, container, row, space, text};
-use iced::{
-    Background, Border, Center, Color, Element, Event, Fill, Length, Point, Rectangle, Size, mouse,
-    touch,
-};
+use iced::{Center, Element, Event, Fill, Length, Point, Rectangle, Size, mouse, touch};
 
-use super::{FocusExt, Icon, icon, panel_style};
+use super::{FocusExt, Icon, MENU_ROW_RADIUS, icon, menu_item_style, panel_style};
 use crate::theme::{Tokens, font};
 
 /// The menu keeps this far from the layer's edges.
@@ -423,14 +420,17 @@ pub fn menu_row<'a, Message: Clone + 'a>(
     if look.arrow {
         content = content.push(icon(Icon::ChevronRight, 13.0, color));
     }
-    let active = look.active;
+    let style = menu_item_style(&tokens, look.active);
     button(content)
         .width(Fill)
         .height(ROW)
         .padding([0, 10])
         .on_press(on_press)
-        .style(move |_, status| item_style(&tokens, color, active, status))
-        .focusable(7.0, &tokens)
+        .style(move |theme, status| button::Style {
+            text_color: color,
+            ..style(theme, status)
+        })
+        .focusable(MENU_ROW_RADIUS, &tokens)
 }
 
 /// A row of a submenu: a check while `on`, then the label.
@@ -460,27 +460,8 @@ pub fn check_row<'a, Message: Clone + 'a>(
         .height(ROW)
         .padding([0, 10])
         .on_press(on_press)
-        .style(move |_, status| item_style(&tokens, tokens.text, false, status))
-        .focusable(7.0, &tokens)
-}
-
-fn item_style(
-    tokens: &Tokens,
-    color: Color,
-    active: bool,
-    status: button::Status,
-) -> button::Style {
-    let background = match status {
-        _ if active => Some(tokens.selection),
-        button::Status::Hovered | button::Status::Pressed => Some(tokens.hover),
-        _ => None,
-    };
-    button::Style {
-        background: background.map(Background::Color),
-        text_color: color,
-        border: Border::default().rounded(7),
-        ..button::Style::default()
-    }
+        .style(menu_item_style(&tokens, false))
+        .focusable(MENU_ROW_RADIUS, &tokens)
 }
 
 /// A line between two groups of rows.

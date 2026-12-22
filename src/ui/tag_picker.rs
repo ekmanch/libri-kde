@@ -23,7 +23,10 @@ use std::rc::Rc;
 use iced::widget::{Column, Row, button, column, container, mouse_area, row, space, text};
 use iced::{Center, Element, Fill, Padding};
 
-use super::{FocusExt, Icon, Popover, icon, panel_style, row_style, section_header};
+use super::{
+    FocusExt, Icon, MENU_ROW_RADIUS, Popover, icon, menu_item_style, panel_style, row_style,
+    section_header,
+};
 use crate::model::text::{fold_to_ascii, tag_contains};
 use crate::model::{TagCategory, sort_tags, tag_display_name, tag_sort_key};
 use crate::tags::{DRILL_ID, PickerMessage, PickerState};
@@ -328,8 +331,8 @@ impl<'a, M: Clone + 'a> Picker<'a, M> {
             .height(36)
             .padding([0, 10])
             .on_press(self.send(message))
-            .style(row_style(tokens, false, 8.0))
-            .focusable(8.0, tokens)
+            .style(menu_item_style(tokens, false))
+            .focusable(MENU_ROW_RADIUS, tokens)
         });
         let title = container(section_header(&format!("#{tag}"), tokens)).padding([8, 10]);
         let tokens = *tokens;

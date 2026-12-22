@@ -191,7 +191,7 @@ fn search_hint(media: MediaType) -> &'static str {
 /// The Filter popover: types, decades, tags, a rating range, the
 /// seasonal-only switch, then Reset and the live count.
 fn filter_panel<'a>(app: &'a App, listing: &Listing<'a>) -> Element<'a, AppMessage> {
-    let tokens = app.tokens();
+    let tokens = app.tokens().in_menu();
     let state = &app.library;
     let library = app.repo.library();
     let filter = &state.filter;

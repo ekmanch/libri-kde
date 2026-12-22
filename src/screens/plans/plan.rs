@@ -347,11 +347,12 @@ fn year_menu<'a>(
                 } else {
                     Message::ShowPlan(other.id.clone())
                 }))
-                .style(ui::row_style(tokens, other.id == plan.id, 8.0))
-                .focusable(8.0, tokens),
+                .style(ui::menu_item_style(tokens, other.id == plan.id))
+                .focusable(ui::MENU_ROW_RADIUS, tokens),
             );
         }
         let ink = tokens.ink;
+        let style = ui::menu_item_style(tokens, false);
         items = items.push(ui::rule(tokens.line)).push(
             button(
                 text("New year…")
@@ -364,11 +365,11 @@ fn year_menu<'a>(
             .height(36)
             .padding([0, 10])
             .on_press(msg(Message::NewYear))
-            .style(move |_, _| button::Style {
+            .style(move |theme, status| button::Style {
                 text_color: ink,
-                ..button::Style::default()
+                ..style(theme, status)
             })
-            .focusable(8.0, tokens),
+            .focusable(ui::MENU_ROW_RADIUS, tokens),
         );
         let tokens = *tokens;
         container(items.spacing(2))
@@ -390,6 +391,7 @@ fn view_options<'a>(
     on_collection: bool,
     tokens: &Tokens,
 ) -> Element<'a, AppMessage> {
+    let tokens = &tokens.in_menu();
     let style = app.plans.style(&plan.id, tokens.light);
     let group =
         |label: &str, options: [(&'a str, bool, AppMessage); 2]| -> Element<'a, AppMessage> {

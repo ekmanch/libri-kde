@@ -219,10 +219,10 @@ fn tag_row<'a>(
     .height(34)
     .padding([0, 8])
     .on_press(msg(Message::PickFromAllTags(tag.to_owned(), key)))
-    .style(ui::row_style(tokens, false, 7.0))
-    .focusable(7.0, tokens);
+    .style(ui::menu_item_style(tokens, false))
+    .focusable(ui::MENU_ROW_RADIUS, tokens);
 
-    let tokens = *tokens;
+    let tokens = tokens.in_menu();
     // Eight pinned: the other pins fade and do nothing.
     let disabled = full && !pinned;
     let color = match (pinned, disabled) {

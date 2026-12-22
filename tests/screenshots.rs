@@ -352,6 +352,12 @@ fn search(app: &mut App, text: &str) {
 
 use library::menu::Target as MenuTarget;
 
+/// What the pointer is on in the captures that show a hover.
+const HOVERED: [(&str, &str); 2] = [
+    ("plan-row-menu-hover", "Remove from this plan"),
+    ("sort-menu-hover", "Title, A to Z"),
+];
+
 /// The right-click menu for `target`, as if the pointer were at `at`,
 /// with a submenu open.
 fn menu(app: &mut App, target: MenuTarget, at: (f32, f32), sub: Option<library::menu::Sub>) {
@@ -2522,6 +2528,30 @@ fn capture_every_screen() {
                 )));
             }),
         ),
+        // The same menu under the pointer, and a dropdown's row
+        // (`HOVERED` says on what).
+        (
+            Screen::Plans,
+            ("plan-row-menu-hover", |app| {
+                let _ = app.update(Message::Plans(plans::Message::ShowPlan(
+                    "christmas-2026".into(),
+                )));
+                let target = MenuTarget::PlanRow {
+                    plan: "christmas-2026".into(),
+                    entry: "movies/klaus-2019".into(),
+                };
+                menu(app, target, (520.0, 250.0), None);
+            }),
+        ),
+        (
+            Screen::Library,
+            ("sort-menu-hover", |app| {
+                movies(app);
+                let _ = app.update(Message::Library(library::Message::Toggle(
+                    library::Popup::Sort,
+                )));
+            }),
+        ),
         // Library source › Your covers: the group, the check's hits and
         // the unused files.
         (
@@ -2756,6 +2786,13 @@ fn capture_every_screen() {
                 let _ = ui.simulate(moved());
                 std::thread::sleep(std::time::Duration::from_millis(600));
                 let _ = ui.simulate(moved());
+            }
+            if let Some((_, words)) = HOVERED.iter().find(|(shot, _)| *shot == name) {
+                let at = ui.find(*words).expect("what is hovered").bounds().center();
+                ui.point_at(at);
+                let _ = ui.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+                    position: at,
+                })]);
             }
             let snapshot = ui.snapshot(&iced_theme).unwrap();
 

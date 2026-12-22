@@ -1,7 +1,7 @@
 use iced::widget::{Column, button, container, row, text};
 use iced::{Background, Border, Center, Element};
 
-use super::{FocusExt, panel_style, row_style, section_header};
+use super::{FocusExt, MENU_ROW_RADIUS, menu_item_style, panel_style, section_header};
 use crate::theme::Tokens;
 
 /// A menu of mutually exclusive choices with radio rings, as the Sort menu:
@@ -22,17 +22,8 @@ pub fn radio_menu<'a, Message: Clone + 'a>(
         .height(36)
         .padding([0, 10])
         .on_press(message)
-        .style({
-            let tokens = *tokens;
-            move |theme, status| {
-                let mut style = row_style(&tokens, false, 8.0)(theme, status);
-                if on {
-                    style.background = Some(Background::Color(tokens.hover));
-                }
-                style
-            }
-        })
-        .focusable(8.0, tokens)
+        .style(menu_item_style(tokens, false))
+        .focusable(MENU_ROW_RADIUS, tokens)
     });
     let header = container(section_header(title, tokens)).padding([8, 10]);
     container(Column::new().push(header).extend(rows))

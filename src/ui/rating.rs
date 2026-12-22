@@ -4,7 +4,10 @@
 use iced::widget::{Column, button, container, row, text};
 use iced::{Background, Border, Center, Element, Fill};
 
-use super::{Align, FocusExt, Icon, Popover, icon, panel_style, row_style, tooltip_above};
+use super::{
+    Align, FocusExt, Icon, MENU_ROW_RADIUS, Popover, icon, menu_item_style, panel_style,
+    tooltip_above,
+};
 use crate::public_rating::PublicRating;
 use crate::theme::{Tokens, font, size};
 
@@ -116,7 +119,7 @@ fn picker<'a, Message: Clone + 'a>(
     on_pick: impl Fn(Option<u8>) -> Message + 'a,
     tokens: &Tokens,
 ) -> Element<'a, Message> {
-    let tokens = *tokens;
+    let tokens = tokens.in_menu();
     let cell = |n: u8| {
         let on = value == Some(n);
         button(container(text(n.to_string()).size(14).font(font::SEMIBOLD)).center(Fill))
@@ -155,8 +158,8 @@ fn picker<'a, Message: Clone + 'a>(
         .width(Fill)
         .height(30)
         .on_press(on_pick(None))
-        .style(row_style(&tokens, false, 7.0))
-        .focusable(7.0, &tokens);
+        .style(menu_item_style(&tokens, false))
+        .focusable(MENU_ROW_RADIUS, &tokens);
     container(Column::new().push(grid).push(clear).spacing(8).width(224))
         .padding(10)
         .style(move |_| panel_style(&tokens, 10.0))

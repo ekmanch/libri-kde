@@ -264,6 +264,25 @@ pub fn row_style(
     )
 }
 
+/// The corners of a menu's row, and of the focus ring around it.
+pub const MENU_ROW_RADIUS: f32 = 6.0;
+
+/// A row of a menu: every context menu, submenu and dropdown takes this,
+/// never `row_style`, whose hover is the page's and all but invisible on
+/// a menu's surface. Under the pointer, and while `selected` (its submenu
+/// is open, the year shown), it is `surface/selected`.
+pub fn menu_item_style(
+    tokens: &Tokens,
+    selected: bool,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style + use<> {
+    row_fills(
+        tokens,
+        selected.then_some(tokens.selection),
+        tokens.selection,
+        MENU_ROW_RADIUS,
+    )
+}
+
 /// A row of the sidebar: `Tokens::nav_selected` when `selected` (on
 /// Light the pick at most at Pastel, where the row's content is drawn in
 /// `Tokens::on_selected`; on the dark themes a dark tint of it). Light's
@@ -568,6 +587,31 @@ pub fn button_style(kind: ButtonKind, tokens: &Tokens, status: button::Status) -
 mod tests {
     use super::*;
     use crate::theme::{Accent, Theme, Tokens};
+
+    /// The row under the pointer shows on every theme's menu surface,
+    /// where the page's hover does not.
+    #[test]
+    fn a_menus_hovered_row_is_the_selection_gray_and_shows() {
+        for theme in Theme::ALL {
+            for flat in [false, true] {
+                let tokens = Tokens::styled(theme, Accent::DEFAULT, flat);
+                let style = menu_item_style(&tokens, false);
+                let look = |status| style(&tokens.iced_theme(), status);
+                assert_eq!(look(button::Status::Active).background, None);
+                let hovered = look(button::Status::Hovered);
+                assert_eq!(
+                    hovered.background,
+                    Some(Background::Color(tokens.selection))
+                );
+                assert_eq!(hovered.border.radius, MENU_ROW_RADIUS.into());
+                let fill = tokens.selection;
+                let shown = fill.r * fill.a + tokens.popover.r * (1.0 - fill.a);
+                let step = (shown - tokens.popover.r).abs() * 255.0;
+                assert!(step >= 12.0, "{} (flat: {flat}): {step}", theme.label());
+                assert_eq!(tokens.in_menu().hover, tokens.selection);
+            }
+        }
+    }
 
     /// Dialogs and popovers have no outline (decided 2026-11-04). iced's
     /// quad shader puts the border color in place of the fill inside the
