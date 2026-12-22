@@ -54,7 +54,7 @@ Desktop front end (KDE Plasma on CachyOS) for my personal media library: movies,
 ## Git rules
 
 - **Never commit, amend, push, tag or create a branch unless I explicitly ask for it in that message.** Finishing a task is not a request to commit.
-- When a task is done, end your reply with the suggested commits so I can run them myself, in the style `type(scope): Subject (phase N)` (types: feat, fix, doc, test, asset, git, chore, and `perf`: a change made to speed something up, with no change in behavior; `refactor`: restructuring code with no change in behavior or speed; `build`: the build system or dependencies (`Cargo.toml`, `Cargo.lock`, `build.rs`, `.cargo/`); `ci`: CI configuration and workflows; `style`: formatting only (whitespace, `cargo fmt`), no code change; `revert`: reverting an earlier commit, the message naming the reverted commit; `chore` is only for maintenance that fits none of the other types; the phase is the TODO.md phase with its letter, e.g. `phase 0d`; an item under Polish has no suffix at all).
+- When a task is done, end your reply with the **suggested commits**, in the format and the commit message style that `~/.claude/CLAUDE.md` sets under "Git rules" for every project. The phase in the style is the TODO.md phase with its letter, e.g. `phase 0d`; an item under Polish has no suffix at all.
 
 ## Working rules
 
