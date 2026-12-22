@@ -948,31 +948,6 @@ pub fn lifted_card(tokens: &Tokens) -> Lifted {
     }
 }
 
-/// The Undo toast (FigCraft "Plans › Christmas 2026, removed"):
-/// `surface/card` with a 1 px `line/control` edge and the design's menu
-/// shadow. Solid on Glass too, the edge as well: iced draws a border in
-/// place of the fill, so a see-through one would show the page.
-pub fn toast_card(tokens: &Tokens) -> Lifted {
-    let background = if tokens.light {
-        tokens.dialog
-    } else {
-        mix_white(tokens.dialog, 0.03)
-    };
-    Lifted {
-        background,
-        edge: if tokens.theme.is_glass() {
-            mix_white(background, 0.08)
-        } else {
-            tokens.line
-        },
-        shadow: iced::Shadow {
-            color: Color::from_rgba8(0, 0, 0, 0.5),
-            offset: iced::Vector::new(0.0, 10.0),
-            blur_radius: 30.0,
-        },
-    }
-}
-
 /// Figtree for everything, numbers included. Headings are ExtraBold, body
 /// Regular, labels and buttons SemiBold. DejaVu Sans Mono only for text
 /// that is code or an identifier.
@@ -1663,29 +1638,23 @@ mod tests {
         }
     }
 
-    /// The toast's values are the FigCraft file's, whose dark page is flat
-    /// Charcoal, and it is solid on every theme.
+    /// The menus and the toast share one surface, the design's
+    /// `surface/popover` (its dark page is flat Charcoal), solid on every
+    /// theme; on it the toast's Undo has three fills.
     #[test]
-    fn the_toast_is_the_designs_card() {
-        let charcoal = toast_card(&Tokens::styled(Theme::Charcoal, Accent::DEFAULT, true));
-        assert_eq!(charcoal.background, hex(0x1C1C1C));
-        assert_eq!(charcoal.edge, hex(0x2E2E2E));
-        let light = toast_card(&Tokens::new(Theme::Light, Accent::DEFAULT));
-        assert_eq!(light.background, hex(0xFFFFFF));
-        assert_eq!(light.edge, hex(0xE1E4E8));
-        let glass = toast_card(&Tokens::styled(Theme::Glass, Accent::DEFAULT, true));
-        assert_eq!(glass.background, hex(0x1C1C1C));
-        assert_eq!(glass.edge, hex(0x2E2E2E));
+    fn the_popover_surface_is_the_designs_and_undo_shows_on_it() {
+        let charcoal = Tokens::styled(Theme::Charcoal, Accent::DEFAULT, true);
+        assert_eq!(charcoal.popover, hex(0x242424));
+        let light = Tokens::new(Theme::Light, Accent::DEFAULT);
+        assert_eq!(light.popover, hex(0xFFFFFF));
         for theme in Theme::ALL {
             for flat in [false, true] {
                 let tokens = Tokens::styled(theme, Accent::DEFAULT, flat);
-                let card = toast_card(&tokens);
-                assert_eq!((card.background.a, card.edge.a), (1.0, 1.0), "{theme:?}");
-                // Undo's three states are three fills.
-                let hovered = over(tokens.selection, card.background);
-                let pressed = over(tokens.selection_pressed(), card.background);
+                assert_eq!(tokens.popover.a, 1.0, "{theme:?}");
+                let hovered = over(tokens.selection, tokens.popover);
+                let pressed = over(tokens.selection_pressed(), tokens.popover);
                 assert!(pressed.r < hovered.r, "{theme:?} pressed is darker");
-                assert_ne!(pressed, card.background, "{theme:?}");
+                assert_ne!(pressed, tokens.popover, "{theme:?}");
             }
         }
     }

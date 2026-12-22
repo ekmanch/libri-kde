@@ -2523,11 +2523,11 @@ mod tests {
         for unpinned in [false, true] {
             app.plans.unpinned = unpinned;
             let (message, undo) = places(&app, &words);
-            // The edges: 19 px before the message, Undo's 10 and 9 after it.
-            let (left, right) = (message.x - 19.0, undo.x + undo.width + 19.0);
+            // The edges: 18 px before the message, Undo's 10 and 8 after it.
+            let (left, right) = (message.x - 18.0, undo.x + undo.width + 18.0);
             let middle = crate::screens::shell::SIDEBAR_WIDTH + list_width(&app) / 2.0;
             assert!(((left + right) / 2.0 - middle).abs() < 1.0, "{unpinned}");
-            let foot = undo.y + undo.height + 6.0 + 9.0;
+            let foot = undo.y + undo.height + 6.0 + 8.0;
             let window = crate::app::WINDOW_SIZE.height;
             assert!((window - foot - 36.0).abs() < 1.0, "{foot}");
             assert!((undo.x - 10.0 - (message.x + message.width) - 10.0).abs() < 1.0);

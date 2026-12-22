@@ -26,8 +26,6 @@ pub struct Focusable<'a, Message, Theme = iced::Theme, Renderer = iced::Renderer
     /// A fill behind the child that reaches `BACKING` px past its bounds:
     /// how a card is marked, where a row would turn the selection gray.
     backing: Option<Color>,
-    /// The pointing hand over the child, which `Arrow` lets through.
-    hand: bool,
 }
 
 /// How far past a card its backing reaches.
@@ -47,20 +45,12 @@ impl<'a, Message, Theme, Renderer> Focusable<'a, Message, Theme, Renderer> {
             radius,
             inside: false,
             backing: None,
-            hand: false,
         }
     }
 
     /// Marks the child with a fill of `color` behind and around it.
     pub fn backed(mut self, color: Option<Color>) -> Self {
         self.backing = color;
-        self
-    }
-
-    /// Shows the pointing hand where the child asks for it, against the
-    /// app's rule that the pointer stays an arrow (`ui::arrow`).
-    pub fn hand(mut self) -> Self {
-        self.hand = true;
         self
     }
 
@@ -222,17 +212,13 @@ where
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        let shape = self.child.as_widget().mouse_interaction(
+        self.child.as_widget().mouse_interaction(
             &tree.children[0],
             layout.children().next().expect("the child's layout"),
             cursor,
             viewport,
             renderer,
-        );
-        if self.hand && shape == mouse::Interaction::Pointer {
-            return super::arrow::HAND;
-        }
-        shape
+        )
     }
 
     fn draw(

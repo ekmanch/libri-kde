@@ -22,7 +22,7 @@ use crate::screens::library::menu::{self, Target};
 use crate::screens::library::{self, Motion, Shown};
 use crate::screens::shell::{self, shell};
 use crate::theme::{self, Tokens, font};
-use crate::ui::{self, Align, ButtonKind, FocusExt, Focusable, Icon, Popover, seasonal::Art};
+use crate::ui::{self, Align, ButtonKind, FocusExt, Icon, Popover, seasonal::Art};
 
 fn msg(message: Message) -> AppMessage {
     AppMessage::Plans(message)
@@ -995,7 +995,8 @@ const TOAST_SIDE: f32 = 28.0;
 /// The Undo toast at the foot of the plan screen, in the middle of the
 /// plan's content (beside the pinned panel, not under it): what was
 /// removed, cut short where there is no room for it, and Undo in the
-/// link color, with a menu row's fill and the hand under the pointer.
+/// link color, with a menu row's fill under the pointer. Its surface is
+/// the menus' (`ui::panel_style`).
 pub(super) fn toast<'a>(app: &'a App) -> Element<'a, AppMessage> {
     let Some(toast) = &app.plans.toast else {
         return space().into();
@@ -1004,12 +1005,9 @@ pub(super) fn toast<'a>(app: &'a App) -> Element<'a, AppMessage> {
     let undo = button(text("Undo").size(14).font(font::SEMIBOLD))
         .padding(UNDO_PAD)
         .on_press(msg(Message::Undo))
-        .style(move |_, status| undo_style(&tokens, status));
-    let undo = Focusable::new(undo, tokens.accent, UNDO_RADIUS).hand();
-    let card = theme::toast_card(&tokens);
-    // The design's padding, inside the 1 px edge.
-    let edge = 1.0;
-    let padding = Padding::new(8.0 + edge).left(18.0 + edge);
+        .style(move |_, status| undo_style(&tokens, status))
+        .focusable(UNDO_RADIUS, &tokens);
+    let padding = Padding::new(8.0).left(18);
     let gap = 10.0;
     let content = match app.plans.page {
         Page::Overview => shell::content_width(app, 0.0),
@@ -1037,12 +1035,7 @@ pub(super) fn toast<'a>(app: &'a App) -> Element<'a, AppMessage> {
         .align_y(Center),
     )
     .padding(padding)
-    .style(move |_| container::Style {
-        background: Some(Background::Color(card.background)),
-        border: Border::default().rounded(10).width(edge).color(card.edge),
-        shadow: card.shadow,
-        ..container::Style::default()
-    });
+    .style(move |_| ui::panel_style(&tokens, 10.0));
     let beside = shell::content_width(app, 0.0) - content;
     container(panel)
         .width(Fill)
