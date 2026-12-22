@@ -1715,12 +1715,7 @@ fn fit_view<'a>(
     }
     let footer = row![
         iced::widget::space::horizontal(),
-        ui::labeled_button(
-            "‹ Back",
-            ButtonKind::Outline,
-            *tokens,
-            Some(msg(Message::FitBack))
-        ),
+        ui::back_button(*tokens, msg(Message::FitBack)),
         ui::labeled_button(
             if fit.working {
                 "Saving…"

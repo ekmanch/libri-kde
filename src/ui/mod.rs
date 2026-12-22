@@ -40,7 +40,9 @@ use iced::{Background, Border, Color, Element, Fill, Padding, Shadow, Vector};
 
 use crate::theme::{Tokens, font, size};
 
-pub use chip::{add_chip, filter_chip, removable_chip, status_chip, suggested_chip, tag_chip};
+pub use chip::{
+    add_chip, filter_chip, open_chip, removable_chip, status_chip, suggested_chip, tag_chip,
+};
 pub use cover::{cover, flat_cover, plain_cover, titled_cover};
 pub use dialog::{dialog, modal, panel, pick_option};
 pub use empty::empty_state;
@@ -80,6 +82,38 @@ pub fn section_header<'a, Message>(label: &str, tokens: &Tokens) -> Element<'a, 
         .into()
 }
 
+/// The side of a label its chevron is on: after it where the press opens
+/// something, before it where it goes back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Before,
+    After,
+}
+
+/// A chevron's size beside a label of 12 to 14 px.
+pub const CHEVRON: f32 = 12.0;
+
+/// A label with a chevron beside it: the icon, 4 px from the text and
+/// centered on it, in the label's `color`. Never type a "›" or "‹" in a
+/// label instead: a typed one stands on the text's baseline and looks low.
+pub fn label_with_chevron<'a, Message: 'a>(
+    label: Text<'a>,
+    side: Side,
+    chevron: f32,
+    color: Color,
+) -> widget::Row<'a, Message> {
+    let label = label.color(color);
+    let content = widget::Row::new().spacing(4).align_y(Vertical::Center);
+    match side {
+        Side::Before => content
+            .push(icon(Icon::ChevronLeft, chevron, color))
+            .push(label),
+        Side::After => content
+            .push(label)
+            .push(icon(Icon::ChevronRight, chevron, color)),
+    }
+}
+
 /// A link at the right end of a section header, in the ink with a
 /// small chevron: "See all 12 ›", "All 29 ›", "Open ›", "More".
 pub fn header_link<'a, Message: Clone + 'a>(
@@ -89,15 +123,13 @@ pub fn header_link<'a, Message: Clone + 'a>(
     on_press: Message,
 ) -> Element<'a, Message> {
     let ink = tokens.ink;
-    let mut content = widget::Row::new()
-        .spacing(4)
-        .align_y(Vertical::Center)
-        .height(Fill)
-        .push(text(label).size(13).font(font::SEMIBOLD));
-    if chevron {
-        content = content.push(icon(Icon::ChevronRight, 12.0, ink));
-    }
-    button(content)
+    let label = text(label).size(13).font(font::SEMIBOLD);
+    let content = if chevron {
+        label_with_chevron(label, Side::After, CHEVRON, ink)
+    } else {
+        widget::Row::new().align_y(Vertical::Center).push(label)
+    };
+    button(content.height(Fill))
         .height(24)
         .padding([0, 2])
         .on_press(on_press)
@@ -505,6 +537,21 @@ pub fn sized_button<'a, Message: Clone + 'a>(
     .on_press_maybe(on_press)
     .style(move |_, status| button_style(kind, &tokens, status))
     .focusable(8.0, &tokens)
+}
+
+/// A dialog's way back to the one before it: a 36 px outlined button,
+/// "Back" with a chevron before it.
+pub fn back_button<'a, Message: Clone + 'a>(
+    tokens: Tokens,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let label = text("Back").size(size::BODY).font(font::SEMIBOLD);
+    button(label_with_chevron(label, Side::Before, CHEVRON, tokens.text).height(Fill))
+        .height(36)
+        .padding(Padding::from([0, 16]))
+        .on_press(on_press)
+        .style(move |_, status| button_style(ButtonKind::Outline, &tokens, status))
+        .focusable(8.0, &tokens)
 }
 
 /// A button of a card in the details: 30 px, its label 13 px.

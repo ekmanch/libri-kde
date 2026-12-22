@@ -553,16 +553,15 @@ pub fn scrolling_pane<'a>(
 fn back_link<'a>(name: &str, tokens: &Tokens) -> Element<'a, AppMessage> {
     let tokens = *tokens;
     button(
-        row![
-            ui::icon(Icon::ChevronLeft, 16.0, tokens.sub),
+        ui::label_with_chevron(
             text(Series::display_name(name))
                 .size(13.5)
-                .color(tokens.sub)
                 .wrapping(text::Wrapping::None),
-        ]
-        .spacing(4)
-        .height(Fill)
-        .align_y(iced::Center),
+            ui::Side::Before,
+            16.0,
+            tokens.sub,
+        )
+        .height(Fill),
     )
     .height(30)
     .padding(Padding::new(0.0).left(2).right(10))

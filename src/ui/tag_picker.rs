@@ -631,12 +631,12 @@ fn back_button<'a, M: Clone + 'a>(on_press: M, tokens: &Tokens) -> Element<'a, M
 /// The long group's way back: "‹ Tags", the arrow with the dialog's title.
 fn back_row<'a, M: Clone + 'a>(title: &str, on_press: M, tokens: &Tokens) -> Element<'a, M> {
     button(
-        row![
-            icon(Icon::ChevronLeft, 16.0, tokens.text),
+        super::label_with_chevron(
             text(title.to_owned()).size(14).font(font::SEMIBOLD),
-        ]
-        .spacing(4)
-        .align_y(Center)
+            super::Side::Before,
+            16.0,
+            tokens.text,
+        )
         .height(Fill),
     )
     .height(32)

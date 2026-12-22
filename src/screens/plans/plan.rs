@@ -173,10 +173,11 @@ fn header<'a>(
                 ..button::Style::default()
             })
             .focusable(4.0, tokens),
-        text("›").size(13).color(tokens.sub),
+        ui::icon(Icon::ChevronRight, 10.0, tokens.sub),
         text(plan.title()).size(13).color(tokens.sub),
     ]
-    .spacing(6);
+    .spacing(7)
+    .align_y(Center);
 
     // What the title row needs, to know when the actions get their own
     // row: the same on both tabs, since nothing in it differs.

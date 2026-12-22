@@ -498,14 +498,14 @@ const HEADER_HEIGHT: f32 = 24.0;
 /// A list's header: the title in gray caps and "See all N" on the right.
 fn section_header<'a>(section: Section, count: usize, tokens: &Tokens) -> Element<'a, AppMessage> {
     let see_all = button(
-        row![
+        ui::label_with_chevron(
             text(format!("See all {count}"))
                 .size(13)
                 .font(font::SEMIBOLD),
-            ui::icon(Icon::ChevronRight, 12.0, tokens.ink),
-        ]
-        .spacing(4)
-        .align_y(Center)
+            ui::Side::After,
+            ui::CHEVRON,
+            tokens.ink,
+        )
         .height(Fill),
     )
     .height(24)
@@ -613,14 +613,12 @@ pub(super) fn overview_row<'a>(
 /// lifted card (`theme::lifted_card`): whatever holds it leaves its
 /// shadow room at the sides and below.
 pub(super) fn plan_card<'a>(active: &ActivePlan<'a>, tokens: &Tokens) -> Element<'a, AppMessage> {
-    let open = button(
-        row![
-            text("Open").size(13).font(font::SEMIBOLD),
-            ui::icon(Icon::ChevronRight, 12.0, tokens.ink)
-        ]
-        .spacing(4)
-        .align_y(Center),
-    )
+    let open = button(ui::label_with_chevron(
+        text("Open").size(13).font(font::SEMIBOLD),
+        ui::Side::After,
+        ui::CHEVRON,
+        tokens.ink,
+    ))
     .padding(0)
     .on_press(AppMessage::Show(Screen::Plans))
     .style(text_button(tokens.ink))

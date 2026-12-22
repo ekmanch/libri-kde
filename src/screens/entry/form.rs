@@ -848,14 +848,12 @@ fn match_row<'a>(
 /// ("2 versions ›"): a press of it is its own, not the row's.
 fn row_link<'a>(label: String, on_press: AppMessage, tokens: &Tokens) -> Element<'a, AppMessage> {
     let hover = tokens.hover;
-    button(
-        row![
-            text(label).size(13).font(font::SEMIBOLD).color(tokens.ink),
-            ui::icon(Icon::ChevronRight, 12.0, tokens.ink),
-        ]
-        .spacing(4)
-        .align_y(Center),
-    )
+    button(ui::label_with_chevron(
+        text(label).size(13).font(font::SEMIBOLD),
+        ui::Side::After,
+        ui::CHEVRON,
+        tokens.ink,
+    ))
     .padding([2, 4])
     .on_press(on_press)
     .style(move |_, status| button::Style {
@@ -1096,15 +1094,14 @@ fn artist_row<'a>(
         Some(n) => format!("Artist · {n} {}", MusicScope::Albums.noun(n as usize)),
         None => "Artist".to_owned(),
     };
-    let all = row![
+    let all = ui::label_with_chevron(
         text(format!("All {}", scope.noun(2)))
             .size(13)
-            .font(font::SEMIBOLD)
-            .color(tokens.ink),
-        ui::icon(Icon::ChevronRight, 12.0, tokens.ink),
-    ]
-    .spacing(4)
-    .align_y(Center);
+            .font(font::SEMIBOLD),
+        ui::Side::After,
+        ui::CHEVRON,
+        tokens.ink,
+    );
     let content = row![
         ui::music::artist_disc(photo, &hit.name, 44.0),
         column![
@@ -1129,13 +1126,9 @@ fn artist_row<'a>(
 /// of a song's releases; "‹ Back to all songs" at the top of the
 /// releases of a song of an artist's list.
 fn back_to_results<'a>(label: String, tokens: &Tokens) -> Element<'a, AppMessage> {
-    let content = row![
-        ui::icon(Icon::ChevronLeft, 16.0, tokens.sub),
-        text(label).size(13.5).color(tokens.sub),
-    ]
-    .spacing(4)
-    .align_y(Center)
-    .height(Fill);
+    let content =
+        ui::label_with_chevron(text(label).size(13.5), ui::Side::Before, 16.0, tokens.sub)
+            .height(Fill);
     container(
         button(content)
             .height(30)
@@ -2149,11 +2142,11 @@ fn tags<'a>(
         }
     }
     let more = if form.tags.is_empty() {
-        "Add tags ›"
+        "Add tags"
     } else {
-        "Add more tags ›"
+        "Add more tags"
     };
-    chosen = chosen.push(ui::add_chip(more, tokens, msg(Message::OpenPicker)));
+    chosen = chosen.push(ui::open_chip(more, tokens, msg(Message::OpenPicker)));
     let mut column = Column::new()
         .spacing(8)
         .push(chosen.wrap().vertical_spacing(6));

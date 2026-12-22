@@ -85,11 +85,11 @@ pub fn view<'a>(app: &'a App, form: &'a PlanForm) -> Element<'a, AppMessage> {
         ));
     }
     let open = if form.tags.is_empty() {
-        "Choose from your tags ›"
+        "Choose from your tags"
     } else {
-        "Edit tags ›"
+        "Edit tags"
     };
-    chips = chips.push(ui::add_chip(open, &tokens, msg(Message::OpenTags)));
+    chips = chips.push(ui::open_chip(open, &tokens, msg(Message::OpenTags)));
     body = body.push(
         column![
             label("Linked hashtags", true, &tokens),

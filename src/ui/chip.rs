@@ -4,7 +4,7 @@
 use iced::widget::{Row, button, row, text};
 use iced::{Background, Border, Center, Color, Element, Padding};
 
-use super::{FocusExt, Icon, figure, icon};
+use super::{CHEVRON, FocusExt, Icon, Side, figure, icon, label_with_chevron};
 use crate::theme::{Tokens, font};
 
 /// An option in the Filter popover and the tag picker: 30 px, the
@@ -154,8 +154,35 @@ pub fn add_chip<'a, Message: Clone + 'a>(
     tokens: &Tokens,
     on_press: Message,
 ) -> Element<'a, Message> {
+    outlined_chip(
+        text(label).size(13).height(iced::Fill).align_y(Center),
+        tokens,
+        on_press,
+    )
+}
+
+/// "Add tags" with a chevron after it: the same chip where it opens a
+/// picker.
+pub fn open_chip<'a, Message: Clone + 'a>(
+    label: impl text::IntoFragment<'a>,
+    tokens: &Tokens,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let label = text(label).size(13);
+    outlined_chip(
+        label_with_chevron(label, Side::After, CHEVRON, tokens.sub).height(iced::Fill),
+        tokens,
+        on_press,
+    )
+}
+
+fn outlined_chip<'a, Message: Clone + 'a>(
+    content: impl Into<Element<'a, Message>>,
+    tokens: &Tokens,
+    on_press: Message,
+) -> Element<'a, Message> {
     let tokens = *tokens;
-    button(text(label).size(13).height(iced::Fill).align_y(Center))
+    button(content)
         .height(26)
         .padding([0, 10])
         .on_press(on_press)

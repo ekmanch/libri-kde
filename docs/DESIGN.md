@@ -230,6 +230,8 @@ The pick is saved in `preferences.json` as `accent`: "pastel:mauve", "vivid:peac
 
 **Seasonal accents:** Halloween orange and Christmas green, only inside a themed plan.
 
+**Chevrons next to labels** (2026-12-22, Figcraft `libri-desktop.figcraft`, both Screens pages): never a typed `›` or `‹`, which stands on the text's baseline and looks low, but the chevron icon, centered on the text, 4 px from it, 12 × 12 and in the label's own color (`ui::label_with_chevron`). After the text where the press opens something ("Add tags", "Add more tags", "Choose from your tags", "Edit tags", "See all 12"), before it where it goes back ("Back" in Fit your cover). The way back over a list ("Tags", a series' name, "Back to results") keeps its 16 px chevron. The crumb over a plan ("All plans › Halloween 2026") has the icon at 10 px with 7 px on each side, as the design draws it. A `›` inside a sentence ("Coming soon › Discover") stays text.
+
 **Sizes from the mockup:** body text 13 to 14 px, secondary text 12 to 12.5 px, section headers 12.5 px caps, type title 26 px, plan title 30 px. Common radii: 8 px (buttons, fields, chips), 12 px (dialogs, window), 14 to 15 px (pills).
 
 ## 9. Tried and rejected
