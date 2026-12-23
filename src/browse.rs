@@ -10,6 +10,7 @@ use crate::model::{
     tag_label,
 };
 use crate::movie_dates::Picked;
+use crate::upcoming::{self, Coming, Upcoming};
 
 /// A release decade in the filter: "Older" for everything before 1960,
 /// then one per decade.
@@ -940,12 +941,32 @@ impl Section {
     }
 }
 
+/// A title in one of the overview's lists; under Coming soon with what of
+/// it is on its way (a season, a part, its own release).
+#[derive(Debug, Clone, Copy)]
+pub struct Listed<'a> {
+    pub entry: &'a Entry,
+    pub coming: Option<Upcoming<'a>>,
+}
+
+impl Listed<'_> {
+    /// The title, with its season or part under Coming soon: "Severance ·
+    /// Season 3".
+    pub fn title(&self) -> String {
+        match &self.coming {
+            Some(coming) => coming.full_title(),
+            None => self.entry.title.clone(),
+        }
+    }
+}
+
 /// What All shows with nothing narrowing it: "now and next".
 pub struct Overview<'a> {
     /// Newest added first.
     pub in_progress: Vec<&'a Entry>,
-    /// Soonest release first.
-    pub coming: Vec<&'a Entry>,
+    /// The one list of what is on its way (`upcoming`), as the Coming
+    /// soon page and the sidebar's count have it.
+    pub coming: Vec<Upcoming<'a>>,
     /// Added in the past month, newest first.
     pub recent: Vec<&'a Entry>,
     /// Rated 9 or 10, newest added first.
@@ -954,18 +975,12 @@ pub struct Overview<'a> {
 }
 
 impl<'a> Overview<'a> {
-    pub fn of(library: &'a Library, today: Date, picked: &Picked) -> Overview<'a> {
+    pub fn of(library: &'a Library, today: Date, picked: &Picked, coming: &Coming) -> Overview<'a> {
         let main = || library.entries.iter().filter(|e| !e.seasonal_only);
         let newest = |mut list: Vec<&'a Entry>| {
             Sort::NewestAdded.apply(&mut list);
             list
         };
-        let mut coming: Vec<&Entry> = library
-            .entries
-            .iter()
-            .filter(|e| is_coming(e, today, picked))
-            .collect();
-        coming.sort_by_key(|e| picked.released(e).map(|r| r.available_from()));
         let since = today.month_before();
         Overview {
             in_progress: newest(
@@ -973,7 +988,7 @@ impl<'a> Overview<'a> {
                     .filter(|e| e.status == EntryStatus::InProgress)
                     .collect(),
             ),
-            coming,
+            coming: upcoming::library_upcoming(library, today, picked, coming),
             recent: newest(main().filter(|e| e.added >= since).collect()),
             top: newest(
                 main()
@@ -984,13 +999,26 @@ impl<'a> Overview<'a> {
         }
     }
 
-    pub fn list(&self, section: Section) -> &[&'a Entry] {
-        match section {
+    pub fn list(&self, section: Section) -> Vec<Listed<'a>> {
+        let entries = match section {
             Section::InProgress => &self.in_progress,
-            Section::ComingSoon => &self.coming,
             Section::RecentlyAdded => &self.recent,
             Section::TopRated => &self.top,
-        }
+            Section::ComingSoon => {
+                return (self.coming.iter())
+                    .map(|&row| Listed {
+                        entry: row.entry,
+                        coming: Some(row),
+                    })
+                    .collect();
+            }
+        };
+        (entries.iter())
+            .map(|&entry| Listed {
+                entry,
+                coming: None,
+            })
+            .collect()
     }
 }
 
@@ -1791,7 +1819,7 @@ mod tests {
     #[test]
     fn the_overview_lists_now_and_next() {
         let library = library();
-        let overview = Overview::of(&library, today(), &Picked::default());
+        let overview = Overview::of(&library, today(), &Picked::default(), &Coming::default());
         assert!(
             overview
                 .in_progress
@@ -1799,7 +1827,7 @@ mod tests {
                 .all(|e| e.status == EntryStatus::InProgress)
         );
         assert_eq!(
-            overview.coming.first().map(|e| e.title.as_str()),
+            overview.coming.first().map(|row| row.entry.title.as_str()),
             Some("Grand Theft Auto VI")
         );
         assert!(overview.recent.windows(2).all(|w| w[0].added >= w[1].added));

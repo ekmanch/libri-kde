@@ -20,8 +20,8 @@ use iced::{Background, Border, Center, Color, Element, Fill, Padding};
 
 use super::{Message, View};
 use crate::app::{App, Message as AppMessage};
-use crate::browse::{self, ActivePlan, Overview, Section};
-use crate::model::{Date, Entry, Released};
+use crate::browse::{self, ActivePlan, Listed, Overview, Section};
+use crate::model::{Date, Released};
 use crate::screens::{Screen, entry, shell};
 use crate::theme::{self, Tokens, font};
 use crate::ui::{self, FocusExt, Icon};
@@ -49,6 +49,12 @@ const LIST_COLUMN_GAP: f32 = 36.0;
 const _: () =
     assert!(LIST_COLUMN_GAP / 2.0 >= theme::Lifted::REACH && PADDING >= theme::Lifted::REACH);
 
+/// Home's lists as `app` has them now.
+pub(super) fn overview_of(app: &App) -> Overview<'_> {
+    let state = &app.library;
+    Overview::of(app.repo.library(), app.today, &state.picked, &state.coming)
+}
+
 /// How many covers a shelf shows: the seven of the mockup, fewer when the
 /// side column would be narrower than the details it shows on a
 /// selection. The same with or without one, so selecting moves nothing.
@@ -63,7 +69,7 @@ fn shelf_covers(app: &App) -> usize {
 /// so its covers are asked for up to the rows a window this tall could
 /// hold: a few more than are shown, never fewer.
 pub fn wanted(app: &App, view: View, wants: &mut crate::artwork::Wants) {
-    let overview = Overview::of(app.repo.library(), app.today, &app.library.picked);
+    let overview = overview_of(app);
     if view != View::Text {
         super::released::wanted(app, wants);
     }
@@ -73,14 +79,16 @@ pub fn wanted(app: &App, view: View, wants: &mut crate::artwork::Wants) {
             for section in SHELVES {
                 let list = overview.list(section);
                 let shown = &list[..covers.min(list.len())];
-                wants.covers.extend(shown.iter().map(|e| e.id.clone()));
+                wants
+                    .covers
+                    .extend(shown.iter().map(|e| e.entry.id.clone()));
                 // The albums of a shelf mixing types sit in poster frames.
-                if !shown.iter().all(|e| ui::cover::is_square(e.media)) {
+                if !shown.iter().all(|e| ui::cover::is_square(e.entry.media)) {
                     wants.backdrops.extend(
                         shown
                             .iter()
-                            .filter(|e| ui::cover::is_square(e.media))
-                            .filter_map(|e| app.artwork.cover_url(e).map(str::to_owned)),
+                            .filter(|e| ui::cover::is_square(e.entry.media))
+                            .filter_map(|e| app.artwork.cover_url(e.entry).map(str::to_owned)),
                     );
                 }
             }
@@ -89,7 +97,7 @@ pub fn wanted(app: &App, view: View, wants: &mut crate::artwork::Wants) {
                     .list(Section::RecentlyAdded)
                     .iter()
                     .take(RowStyle::Cover.whole_rows(app.window.height))
-                    .map(|e| e.id.clone()),
+                    .map(|e| e.entry.id.clone()),
             );
         }
         View::List => {
@@ -109,7 +117,7 @@ pub fn wanted(app: &App, view: View, wants: &mut crate::artwork::Wants) {
                         .list(section)
                         .iter()
                         .take(cap)
-                        .map(|e| e.id.clone()),
+                        .map(|e| e.entry.id.clone()),
                 );
             }
         }
@@ -119,7 +127,7 @@ pub fn wanted(app: &App, view: View, wants: &mut crate::artwork::Wants) {
 
 pub fn body<'a>(app: &'a App) -> Element<'a, AppMessage> {
     let tokens = app.tokens();
-    let overview = Overview::of(app.repo.library(), app.today, &app.library.picked);
+    let overview = overview_of(app);
     // The details are part of Home's body here: a click on their empty
     // space stays in them, rather than closing them as the list's does.
     let details = super::panel::details(app).map(opaque);
@@ -254,7 +262,7 @@ fn side<'a>(app: &'a App, overview: &Overview<'a>, tokens: &Tokens) -> Element<'
     } else if released.is_none()
         && let Some(first) = overview.list(Section::RecentlyAdded).first()
     {
-        gap = level_gap(ui::cover::is_square(first.media));
+        gap = level_gap(ui::cover::is_square(first.entry.media));
     }
     side.extend(released)
         .extend(filling_section(
@@ -321,11 +329,11 @@ fn shelf<'a>(
     // A shelf of albums only is as tall as its squares; one mixing types
     // keeps the 2:3 slot, its albums in poster frames, so the details
     // stay on one line.
-    let all_square = shown.iter().all(|e| ui::cover::is_square(e.media));
-    let row = Row::with_children(shown.iter().map(|entry| {
-        let dimmed = selected.is_some_and(|id| id != entry.id);
-        let meta = meta(entry, section, app);
-        shelf_cover(app, entry, meta, all_square, dimmed, tokens)
+    let all_square = shown.iter().all(|e| ui::cover::is_square(e.entry.media));
+    let row = Row::with_children(shown.iter().map(|&listed| {
+        let dimmed = selected.is_some_and(|id| id != listed.entry.id);
+        let meta = meta(listed, section, app);
+        shelf_cover(app, listed, meta, all_square, dimmed, tokens)
     }))
     .spacing(COVER_GAP);
     Some(column![header, row].spacing(SHELF_GAP).into())
@@ -338,12 +346,13 @@ fn shelf<'a>(
 /// slot is the square itself.
 fn shelf_cover<'a>(
     app: &'a App,
-    entry: &'a Entry,
+    listed: Listed<'a>,
     meta: String,
     all_square: bool,
     dimmed: bool,
     tokens: &Tokens,
 ) -> Element<'a, AppMessage> {
+    let entry = listed.entry;
     let tint = theme::cover_color(&entry.id);
     let square = ui::cover::is_square(entry.media);
     let image = app.artwork.cover(entry);
@@ -403,11 +412,29 @@ fn shelf_cover<'a>(
         .padding(0)
         .on_press(msg(Message::Select(entry.id.clone())))
         .style(text_button(tokens.text));
-    let marked = app.library.menu_on_entry(&entry.id);
+    let (target, marked) = menu_of(app, listed);
     super::menu::area(
-        super::menu::Target::Entry(entry.id.clone()),
+        target,
         ui::Focusable::new(cover, tokens.accent, 8.0).backed(marked.then_some(tokens.selection)),
     )
+}
+
+/// The right-click menu of a listed title, and whether it is open: the
+/// title's own, for a later part of a season with Not interested, as on
+/// the Coming soon page.
+fn menu_of(app: &App, listed: Listed<'_>) -> (super::menu::Target, bool) {
+    match listed.coming {
+        Some(coming) if coming.part.is_some() => {
+            let key = coming.key();
+            let open = app.library.menu_on_part(&key);
+            (super::menu::Target::Part(key), open)
+        }
+        _ => {
+            let id = &listed.entry.id;
+            let open = app.library.menu_on_entry(id);
+            (super::menu::Target::Entry(id.clone()), open)
+        }
+    }
 }
 
 /// How an overview row starts: a type dot (text view) or a small cover
@@ -479,7 +506,7 @@ fn filling_section<'a>(
     gap: f32,
     tokens: &Tokens,
 ) -> Option<Element<'a, AppMessage>> {
-    let list = overview.list(section).to_vec();
+    let list = overview.list(section);
     if list.is_empty() {
         return None;
     }
@@ -526,18 +553,18 @@ fn section_header<'a>(section: Section, count: usize, tokens: &Tokens) -> Elemen
 /// The rows of a list, one under the other.
 fn section_rows<'a>(
     app: &'a App,
-    entries: &[&'a Entry],
+    entries: &[Listed<'a>],
     section: Section,
     style: RowStyle,
     tokens: &Tokens,
 ) -> Element<'a, AppMessage> {
     let selected = app.library.selected.as_deref();
-    Column::with_children(entries.iter().map(|&entry| {
-        let is_selected = selected == Some(entry.id.as_str());
+    Column::with_children(entries.iter().map(|&listed| {
+        let is_selected = selected == Some(listed.entry.id.as_str());
         overview_row(
             app,
-            entry,
-            meta(entry, section, app),
+            listed,
+            meta(listed, section, app),
             style,
             is_selected,
             tokens,
@@ -548,14 +575,16 @@ fn section_rows<'a>(
 
 pub(super) fn overview_row<'a>(
     app: &'a App,
-    entry: &'a Entry,
+    listed: Listed<'a>,
     meta: String,
     style: RowStyle,
     selected: bool,
     tokens: &Tokens,
 ) -> Element<'a, AppMessage> {
+    let entry = listed.entry;
+    let (target, marked) = menu_of(app, listed);
     let color = tokens.type_color(entry.media);
-    let title = text(&entry.title).size(14).wrapping(text::Wrapping::None);
+    let title = text(listed.title()).size(14).wrapping(text::Wrapping::None);
     let mut content = Row::new().spacing(12).align_y(Center);
     content = match style {
         RowStyle::Dot => content
@@ -591,13 +620,9 @@ pub(super) fn overview_row<'a>(
         .height(style.height())
         .padding([4, 8])
         .on_press(msg(Message::Select(entry.id.clone())))
-        .style(ui::row_style(
-            tokens,
-            selected || app.library.menu_on_entry(&entry.id),
-            0.0,
-        ))
+        .style(ui::row_style(tokens, selected || marked, 0.0))
         .focusable(0.0, tokens);
-    let row_button = super::menu::area(super::menu::Target::Entry(entry.id.clone()), row_button);
+    let row_button = super::menu::area(target, row_button);
     column![
         row_button,
         container(space())
@@ -690,13 +715,13 @@ fn text_button(color: Color) -> impl Fn(&iced::Theme, button::Status) -> button:
 
 /// The detail on the right of a row or under a cover: the year, the
 /// release day, the day it was added, or the rating.
-fn meta(entry: &Entry, section: Section, app: &App) -> String {
+fn meta(listed: Listed<'_>, section: Section, app: &App) -> String {
     let today = app.today;
+    let entry = listed.entry;
     match section {
         Section::InProgress => entry.year().map(|y| y.to_string()).unwrap_or_default(),
-        Section::ComingSoon => (app.library.picked)
-            .released(entry)
-            .map(|r| short_release(r, today))
+        Section::ComingSoon => (listed.coming)
+            .map(|row| crate::upcoming::date_label(row.released, today))
             .unwrap_or_default(),
         Section::RecentlyAdded => short_day(entry.added, today),
         Section::TopRated => entry.rating.map(|r| format!("{r}/10")).unwrap_or_default(),
@@ -929,13 +954,61 @@ mod shelf_tests {
     fn the_grid_asks_for_recently_added_covers() {
         let mut app = App::new(Screen::Library);
         app.today = Date::parse("2026-10-19").unwrap();
-        let overview = Overview::of(app.repo.library(), app.today, &app.library.picked);
+        let overview = overview_of(&app);
         let recent = overview.list(Section::RecentlyAdded);
         assert!(!recent.is_empty());
         let mut wants = crate::artwork::Wants::default();
         wanted(&app, View::Grid, &mut wants);
         for entry in recent.iter().take(8) {
-            assert!(wants.covers.contains(&entry.id), "{}", entry.id);
+            assert!(wants.covers.contains(&entry.entry.id));
+        }
+    }
+
+    /// Home lists what the Coming soon page and the sidebar count list:
+    /// a show the owner added comes in by its season's date, though the
+    /// entry has none of its own, and an entry with no date is last.
+    #[test]
+    fn homes_coming_soon_is_the_pages_list_with_the_seasons_in_it() {
+        let mut app = App::new(Screen::Library);
+        app.today = Date::parse("2026-10-19").unwrap();
+        app.window = crate::app::WINDOW_SIZE;
+        app.apply(crate::repo::Operation::SetSeasons {
+            id: "shows/stranger-things-2016".into(),
+            seasons: vec![crate::model::Season {
+                season: 1,
+                released: Released::parse("2026-10-25"),
+                status: Some(crate::model::EntryStatus::Want),
+                fresh: None,
+                manual: None,
+            }],
+            today: app.today,
+        });
+        let state = &app.library;
+        let page = crate::upcoming::library_upcoming(
+            app.repo.library(),
+            app.today,
+            &state.picked,
+            &state.coming,
+        );
+        let home = overview_of(&app).list(Section::ComingSoon);
+        let keys: Vec<String> = home
+            .iter()
+            .filter_map(|e| e.coming.map(|row| row.key()))
+            .collect();
+        assert_eq!(keys, page.iter().map(|row| row.key()).collect::<Vec<_>>());
+        assert_eq!(home[0].title(), "Stranger Things · Season 1");
+        for (view, label) in [
+            (View::Grid, "Oct 25"),
+            (View::List, "Stranger Things · Season 1"),
+            (View::Text, "Stranger Things · Season 1"),
+        ] {
+            let _ = app.update(msg(Message::SetView(view)));
+            let mut ui = iced_test::Simulator::with_size(
+                crate::app::settings(),
+                crate::app::WINDOW_SIZE,
+                app.view(),
+            );
+            assert!(ui.find(label).is_ok(), "{view:?}");
         }
     }
 }

@@ -964,7 +964,7 @@ mod tests {
 
     use super::*;
     use crate::app::KeyPress;
-    use crate::browse::{Overview, Section};
+    use crate::browse::Section;
     use crate::history::Direction;
     use crate::model::{Date, MediaType};
     use crate::screens::Screen;
@@ -1099,8 +1099,8 @@ mod tests {
         assert!(app.library.is_overview(), "then goes back");
 
         // Home: Esc brings the plan back.
-        let id = Overview::of(app.repo.library(), app.today, &app.library.picked)
-            .list(Section::RecentlyAdded)[0]
+        let id = overview::overview_of(&app).list(Section::RecentlyAdded)[0]
+            .entry
             .id
             .clone();
         let _ = app.update(msg(Message::Select(id)));
