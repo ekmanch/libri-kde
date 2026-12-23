@@ -297,16 +297,19 @@ pub fn library_upcoming<'a>(
             continue;
         }
         if entry.uses_seasons() {
-            // The nearest coming season, wanted when the show or that
-            // season is Want.
+            // The nearest coming season that is wanted: the show or the
+            // season is Want. One before it that nobody added is
+            // Discover's, and does not hide the one that was.
+            let wanted = |s: &&Season| {
+                entry.status == EntryStatus::Want || s.status == Some(EntryStatus::Want)
+            };
             let next = entry
                 .season_list()
                 .iter()
                 .filter(|s| s.released.is_some_and(|r| !r.is_released_on(today)))
+                .filter(wanted)
                 .min_by_key(|s| s.released.map(Released::available_from));
-            if let Some(season) = next
-                && (entry.status == EntryStatus::Want || season.status == Some(EntryStatus::Want))
-            {
+            if let Some(season) = next {
                 rows.push(Upcoming {
                     entry,
                     season: Some(season.season),
@@ -332,6 +335,20 @@ pub fn library_upcoming<'a>(
     }
     sort(&mut rows);
     rows
+}
+
+/// Whether there is something of `entry` to start today, for Pick
+/// something: a title that is out by the date it goes by, a show or an
+/// anime series with a season out that is not finished or dropped. No
+/// date is not out: such a title is a "Date not set" row above.
+pub fn can_start(entry: &Entry, today: Date, picked: &Picked) -> bool {
+    let out = |released: Option<Released>| released.is_some_and(|r| r.is_released_on(today));
+    if entry.uses_seasons() && !entry.season_list().is_empty() {
+        return entry.season_list().iter().any(|s| {
+            out(s.released) && !matches!(s.status, Some(EntryStatus::Done | EntryStatus::Dnf))
+        });
+    }
+    out(picked.released(entry))
 }
 
 /// The rows of `media` alone.

@@ -34,6 +34,10 @@
 //! Items already in the library (the same lookup id, a season the show
 //! now has, or the same title) are left out when the page is drawn, so
 //! an entry added on the phone drops its item on the next sync.
+//! A season the library has with a date ahead and no status is listed
+//! whether or not the check recorded it (`State::list_seasons`, as the
+//! phone does): typed in by hand, added by the phone, or lost with the
+//! cache, it is in sight here until it is added.
 //!
 //! The seasons stage also records the later parts of an anime's seasons
 //! that are still to come (`season_parts`, 2026-12-05; the phone's season
@@ -57,7 +61,9 @@ use crate::clock::Timestamp;
 use crate::follows::{self, Creator, Kind as Follow};
 use crate::lookup::store::Stores;
 use crate::lookup::{self, FailureKind, FollowKind, Match, Reply, SeriesParts, Service, Source};
-use crate::model::{Date, Entry, Library, MediaType, Released, Season, Series, tag_display_name};
+use crate::model::{
+    Date, Entry, EntryStatus, Library, MediaType, Released, Season, Series, tag_display_name,
+};
 use crate::movie_dates::{self, MovieDates};
 use crate::repo::Operation;
 use crate::season_parts::{self, ComingPart};
@@ -185,9 +191,9 @@ impl Found {
             // while its show is Want (Coming soon's Library lists it).
             Kind::Season { show, number } => owned.library.entry(show).is_none_or(|e| {
                 let mut seasons = e.season_list().iter();
-                seasons.find(|s| s.season == *number).is_some_and(|s| {
-                    s.status.is_some() || e.status == crate::model::EntryStatus::Want
-                })
+                seasons
+                    .find(|s| s.season == *number)
+                    .is_some_and(|s| s.status.is_some() || e.status == EntryStatus::Want)
             }),
             Kind::Part { .. } | Kind::Creator | Kind::Franchise { .. } => {
                 owned.held.sources.contains(self.source.as_str())
@@ -758,6 +764,12 @@ impl Record {
 pub struct State {
     record: Record,
     rows: Vec<Found>,
+    /// The announced seasons the library has that nobody has added
+    /// (`list_seasons`); a row of the record with the same key gives way.
+    seasons: Vec<Found>,
+    /// The library's revision and the day `seasons` are of; `None` once
+    /// the record they are filled in from has changed.
+    seasons_of: Option<(u64, Date)>,
     file: Option<PathBuf>,
     pub running: bool,
     /// The run under way, or the last one.
@@ -900,8 +912,10 @@ impl State {
 
     fn lists_in(&self, owned: &Owned<'_>, settings: &Settings) -> (Vec<&Found>, Vec<&Found>) {
         let library = owned.library;
-        self.rows
-            .iter()
+        let recorded = self.rows.iter();
+        let recorded = recorded.filter(|row| !self.seasons.iter().any(|own| own.key == row.key));
+        (self.seasons.iter())
+            .chain(recorded)
             .filter(|item| !item.in_owned(owned))
             .filter(|item| !item.is_stale(library, &self.record.splits))
             .filter(|item| {
@@ -923,7 +937,77 @@ impl State {
     }
 
     pub fn item(&self, key: &str) -> Option<&Found> {
-        self.rows.iter().find(|item| item.key == key)
+        (self.seasons.iter().chain(&self.rows)).find(|item| item.key == key)
+    }
+
+    /// Gathers the announced seasons of `library` (at `revision`) that
+    /// have no status: Discover lists them from the library itself, so
+    /// none is missed because the check did not record it. A show that is
+    /// Want has its seasons in the library's own list, a dropped one is
+    /// not followed, and an unfollowed one's go with its rows (`lists`).
+    pub fn list_seasons(&mut self, library: &Library, revision: u64, today: Date) {
+        if self.seasons_of == Some((revision, today)) {
+            return;
+        }
+        self.seasons_of = Some((revision, today));
+        let mut items = Vec::new();
+        for show in &library.entries {
+            if !show.uses_seasons()
+                || show.seasonal_only
+                || matches!(show.status, EntryStatus::Want | EntryStatus::Dnf)
+            {
+                continue;
+            }
+            for season in show.season_list() {
+                if let Some(released) = season.released
+                    && season.status.is_none()
+                    && !released.is_released_on(today)
+                {
+                    items.push(self.library_season(show, season.season, released));
+                }
+            }
+        }
+        self.seasons = rows_of(&items);
+    }
+
+    /// The item of a season the library has: what the check recorded of
+    /// it, else what the show says, with the library's date and numbered
+    /// in the show's own split.
+    fn library_season(&self, show: &Entry, number: u32, released: Released) -> Found {
+        let key = crate::upcoming::key_of(&show.id, Some(number));
+        let known = self.rows.iter().find(|row| row.key == key).cloned();
+        let split =
+            (show.seasons_from.clone()).or_else(|| self.record.splits.get(&show.id).cloned());
+        Found {
+            released: Some(released),
+            split,
+            ..known.unwrap_or_else(|| Found {
+                media: show.media,
+                title: show.title.clone(),
+                sub: Some(format!("Season {number}")),
+                creator: show.creator.clone(),
+                released: None,
+                dates: None,
+                listed: None,
+                why: format!("Next season of {}", show.title),
+                description: show.description.clone(),
+                key,
+                source: show.source.clone().unwrap_or_default(),
+                provider: "your library".into(),
+                cover_url: None,
+                // Not news: the check dates what it finds itself.
+                found: show.added,
+                owner: follows::key_of(Follow::Shows, &show.id),
+                owner_name: show.title.clone(),
+                split: None,
+                kind: Kind::Season {
+                    show: show.id.clone(),
+                    number,
+                },
+                reasons: Vec::new(),
+                also: Vec::new(),
+            })
+        }
     }
 
     /// The check came back: the record as it left it, stamped when the run
@@ -937,6 +1021,7 @@ impl State {
             record.checked = Some(now);
         }
         self.rows = rows_of(&record.items);
+        self.seasons_of = None;
         self.record = record;
         write_record(&self.record, self.file.as_deref());
     }

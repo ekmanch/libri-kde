@@ -3421,6 +3421,8 @@ impl App {
             self.shared.settings.release_dates,
         );
         self.discover.list_by(self.shared.settings.release_dates);
+        self.discover
+            .list_seasons(self.repo.library(), self.repo.revision(), self.today);
         let coming = &mut self.library.coming;
         if coming.parts != self.season_parts {
             coming.parts = self.season_parts.clone();

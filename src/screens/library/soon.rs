@@ -2457,6 +2457,70 @@ mod tests {
         assert_eq!(from(&app, frieren), None);
     }
 
+    /// Every announced season of a show in the library is in one place:
+    /// Discover until it is added, though the check never recorded it (a
+    /// season typed in by hand, or added by the phone), then the
+    /// library's own list. Dropped, unfollowed and hidden ones stay out.
+    #[test]
+    fn an_announced_season_is_in_discover_until_it_is_added() {
+        use crate::repo::Operation;
+        let mut app = on_page();
+        let id = "shows/stranger-things-2016";
+        let (third, fourth) = (format!("{id}#3"), format!("{id}#4"));
+        let season = |n, released: &str, status| crate::model::Season {
+            season: n,
+            released: Released::parse(released),
+            status,
+            fresh: None,
+            manual: Some(true),
+        };
+        let done = Some(EntryStatus::Done);
+        app.apply(Operation::SetSeasons {
+            id: id.into(),
+            seasons: vec![
+                season(1, "2016-07-15", done),
+                season(3, "2027-03", None),
+                season(4, "2028", None),
+            ],
+            today: app.today,
+        });
+        let nothing = || lib(Message::SoonAllTypes);
+        let _ = app.update(nothing());
+        let places = |app: &App, key: &str| {
+            let lists = Lists::of(app);
+            (
+                lists.discover.iter().filter(|f| f.key == key).count(),
+                lists.library.iter().filter(|r| r.key() == key).count(),
+            )
+        };
+        assert_eq!(places(&app, &third), (1, 0));
+        assert_eq!(places(&app, &fourth), (1, 0));
+        // The later one added is listed though the one before it is not.
+        let _ = app.update(lib(Message::AddFound(fourth.clone())));
+        assert_eq!(places(&app, &third), (1, 0));
+        assert_eq!(places(&app, &fourth), (0, 1));
+
+        // Not interested, unfollowed and dropped: not shown.
+        let _ = app.update(lib(Message::HideFound(third.clone())));
+        assert_eq!(places(&app, &third), (0, 0));
+        let _ = app.update(lib(Message::RestoreFound(third.clone())));
+        assert_eq!(places(&app, &third), (1, 0));
+        let followed = app.shared.settings.clone();
+        let _ = app.update(lib(Message::OpenMenu(menu::Target::Found(third.clone()))));
+        let unfollow = menu::Action::Unfollow(crate::follows::Kind::Shows, id.into());
+        let _ = menu::run(&mut app, unfollow);
+        assert_eq!(places(&app, &third), (0, 0));
+        app.shared.settings = followed;
+        app.apply(Operation::SetSeasonStatus {
+            id: id.into(),
+            season: 3,
+            status: Some(EntryStatus::Dnf),
+            today: app.today,
+        });
+        let _ = app.update(nothing());
+        assert_eq!(places(&app, &third), (0, 0));
+    }
+
     /// A season found before its show's split changed has another
     /// split's number: it is not listed, and Add puts no season on the
     /// show; what it dated is "New episodes" until the next check (One
@@ -2540,8 +2604,14 @@ mod tests {
                 .visible(app.repo.library(), &app.shared.settings);
             rows.iter().any(|f| f.key == "shows/severance-2022#3")
         };
-        assert!(offered(&app));
+        // Home lists it only once it is added.
+        let on_home = |app: &App| {
+            (super::super::overview::overview_of(app).coming.iter())
+                .any(|row| row.key() == "shows/severance-2022#3")
+        };
+        assert!(offered(&app) && !on_home(&app));
         let _ = app.update(lib(Message::AddFound("shows/severance-2022#3".into())));
+        assert!(on_home(&app));
         let show = app.repo.library().entry("shows/severance-2022").unwrap();
         assert_eq!(show.season_list().len(), 3, "not added twice");
         assert_eq!(show.season_list()[2].status, Some(EntryStatus::Want));
