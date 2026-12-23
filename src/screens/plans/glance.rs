@@ -99,7 +99,7 @@ pub fn pick<'a>(app: &'a App, plan: &Plan) -> Option<&'a Entry> {
         .filter(|e| {
             plan.item_for(&e.id).is_none()
                 && e.status == EntryStatus::Want
-                && e.is_released_on(app.today)
+                && crate::upcoming::can_start(e, app.today, &app.library.picked)
         })
         .collect();
     if wants.is_empty() {

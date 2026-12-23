@@ -16,12 +16,13 @@ use std::time::{Duration, Instant};
 use iced::widget::{Column, Row, button, column, container, opaque, responsive, row, space, text};
 use iced::{Background, Border, Center, Color, Element, Fill, Padding, Shadow, Vector};
 
-use super::{Listing, Message, OpenSeries, View, overview, soon};
+use super::{Listing, Message, OpenSeries, View, soon};
 use crate::animation::{Easing, Slide};
 use crate::app::{App, KeyPress, Message as AppMessage};
 use crate::browse::{self, ActivePlan, Section};
 use crate::history::Direction;
 use crate::model::{Date, Entry, EntryStatus, MediaType};
+use crate::movie_dates::Picked;
 use crate::screens::{entry, shell};
 use crate::theme::{self, Tokens, font};
 use crate::ui::{self, FocusExt, Icon};
@@ -465,7 +466,6 @@ pub fn rows(
 struct Soon<'a> {
     entry: &'a Entry,
     sub: String,
-    when: Date,
     meta: String,
 }
 
@@ -549,39 +549,19 @@ fn gather<'a>(app: &'a App, listing: &Listing<'a>) -> Glance<'a> {
     let state = &app.library;
     let today = app.today;
     let shown = &listing.shown;
-    let mut soon = Vec::new();
-    for &entry in shown {
-        if browse::is_coming(entry, today, &state.picked)
-            && let Some(released) = match entry.media {
-                MediaType::Movies => state.picked.released(entry),
-                _ => entry.first_released(),
-            }
-        {
-            let sub = match &entry.creator {
-                Some(creator) => format!("{} · {creator}", browse::kind_label(entry)),
-                None => browse::kind_label(entry).to_owned(),
-            };
-            soon.push(Soon {
-                entry,
-                sub,
-                when: released.available_from(),
-                meta: overview::short_release(released, today),
-            });
-        }
-        for season in entry.season_list() {
-            if let Some(released) = season.released
-                && !released.is_released_on(today)
-            {
-                soon.push(Soon {
-                    entry,
-                    sub: season.name(),
-                    when: released.available_from(),
-                    meta: overview::short_release(released, today),
-                });
-            }
-        }
-    }
-    soon.sort_by_key(|s| s.when);
+    // The one upcoming list, kept to the titles on show: what the owner
+    // added. A season the check found and nobody added is Discover's.
+    let listed: std::collections::HashSet<&str> = shown.iter().map(|e| e.id.as_str()).collect();
+    let soon =
+        crate::upcoming::library_upcoming(app.repo.library(), today, &state.picked, &state.coming)
+            .into_iter()
+            .filter(|row| listed.contains(row.entry.id.as_str()))
+            .map(|row| Soon {
+                entry: row.entry,
+                sub: row.sub().unwrap_or_else(|| row.line()),
+                meta: crate::upcoming::date_label(row.released, today),
+            })
+            .collect();
     let now: Vec<&Entry> = shown
         .iter()
         .copied()
@@ -613,19 +593,24 @@ fn gather<'a>(app: &'a App, listing: &Listing<'a>) -> Glance<'a> {
         now_title: now_title(&state.types),
         plan: plan.filter(|(_, left)| !left.is_empty()),
         tags,
-        pick: pick(listing, state.pick, today),
+        pick: pick(listing, state.pick, today, &state.picked),
     }
 }
 
 /// The pick from Want for `pick` (moved on by "Another"), among the
 /// titles that are out, from the list's own order so it is the same on
 /// every frame.
-pub fn pick<'a>(listing: &Listing<'a>, pick: u64, today: Date) -> Option<&'a crate::model::Entry> {
+pub fn pick<'a>(
+    listing: &Listing<'a>,
+    pick: u64,
+    today: Date,
+    picked: &Picked,
+) -> Option<&'a crate::model::Entry> {
     let wants: Vec<_> = listing
         .shown
         .iter()
         .copied()
-        .filter(|e| e.status == EntryStatus::Want && e.is_released_on(today))
+        .filter(|e| e.status == EntryStatus::Want && crate::upcoming::can_start(e, today, picked))
         .collect();
     if wants.is_empty() {
         return None;
@@ -1099,7 +1084,7 @@ mod tests {
         assert!(app.library.is_overview(), "then goes back");
 
         // Home: Esc brings the plan back.
-        let id = overview::overview_of(&app).list(Section::RecentlyAdded)[0]
+        let id = super::super::overview::overview_of(&app).list(Section::RecentlyAdded)[0]
             .entry
             .id
             .clone();
@@ -1113,7 +1098,8 @@ mod tests {
         let mut app = app();
         movies(&mut app);
         let listing = app.library.listing(app.repo.library(), app.today);
-        let first = pick(&listing, 0, app.today).expect("the fixture has movies to want");
+        let first = pick(&listing, 0, app.today, &app.library.picked)
+            .expect("the fixture has movies to want");
         assert_eq!(first.status, EntryStatus::Want);
         assert!(first.is_released_on(app.today));
         let wants = listing
@@ -1123,10 +1109,57 @@ mod tests {
             .count();
         if wants > 1 {
             assert!(
-                (1..8).any(|n| pick(&listing, n, app.today).map(|e| &e.id) != Some(&first.id)),
+                (1..8).any(
+                    |n| pick(&listing, n, app.today, &app.library.picked).map(|e| &e.id)
+                        != Some(&first.id)
+                ),
                 "Another finds a different one"
             );
         }
+    }
+
+    /// A show's dates are on its seasons: one whose first season is still
+    /// to come is not suggested, nor is a title with no date.
+    #[test]
+    fn what_is_not_out_is_never_picked() {
+        use crate::upcoming::can_start;
+        let app = app();
+        let picked = Picked::default();
+        let mut show = (app.repo.library())
+            .entry("shows/stranger-things-2016")
+            .unwrap()
+            .clone();
+        let season = |n, released: Option<&str>, status| crate::model::Season {
+            season: n,
+            released: released.and_then(crate::model::Released::parse),
+            status,
+            fresh: None,
+            manual: None,
+        };
+        let done = Some(EntryStatus::Done);
+        show.released = None;
+        let mut starts = |seasons: Vec<crate::model::Season>| {
+            show.seasons = Some(seasons);
+            can_start(&show, app.today, &picked)
+        };
+        assert!(!starts(vec![season(1, Some("2030-12-25"), None)]));
+        assert!(!starts(vec![season(1, None, None)]));
+        assert!(starts(vec![season(1, Some("2016-07-15"), None)]));
+        assert!(starts(vec![
+            season(1, Some("2016-07-15"), done),
+            season(2, Some("2017-10-27"), None),
+        ]));
+        assert!(!starts(vec![
+            season(1, Some("2016-07-15"), done),
+            season(2, Some("2030"), None),
+        ]));
+        let mut movie = (app.repo.library())
+            .entry("movies/the-thing-1982")
+            .unwrap()
+            .clone();
+        assert!(can_start(&movie, app.today, &picked));
+        movie.released = None;
+        assert!(!can_start(&movie, app.today, &picked));
     }
 
     /// The glance's rows for a height: one row each, then Coming soon to
@@ -1230,13 +1263,22 @@ mod tests {
             ],
             today: app.today,
         });
+        let announced = |app: &App| {
+            let listing = app.library.listing(app.repo.library(), app.today);
+            let glance = gather(app, &listing);
+            (glance.soon.iter())
+                .any(|s| s.entry.id == "shows/stranger-things-2016" && s.sub == "Season 2")
+        };
+        assert!(!announced(&app), "not added: Discover's alone");
+        app.apply(crate::repo::Operation::SetSeasonStatus {
+            id: "shows/stranger-things-2016".into(),
+            season: 2,
+            status: Some(EntryStatus::Want),
+            today: app.today,
+        });
+        assert!(announced(&app), "added, it is coming");
         let listing = app.library.listing(app.repo.library(), app.today);
         let glance = gather(&app, &listing);
-        assert!(
-            glance.soon.iter().any(|s| s.sub.starts_with("Season ")),
-            "an announced season counts as coming"
-        );
-        assert!(glance.soon.windows(2).all(|w| w[0].when <= w[1].when));
         assert!(
             glance
                 .now
