@@ -19,7 +19,6 @@ use std::collections::{BTreeSet, HashMap};
 use iced::widget::{column, container, mouse_area, row};
 use iced::{Element, Fill, Point};
 
-pub use overview::short_release;
 pub use soon::{Slice, SliceSlide};
 pub use tags::{all_tags_popover, long_group};
 

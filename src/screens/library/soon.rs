@@ -1240,6 +1240,12 @@ const TILE_WIDTH: f32 = 160.0;
 const TILE_HEIGHT: f32 = TILE_WIDTH * 1.5 + 8.0 + CAPTION_HEIGHT;
 /// The row under a tile: the mark and the date.
 const CAPTION_HEIGHT: f32 = 24.0;
+/// Between the mark and the date at the least, and the mark's own padding
+/// under a tile: tight enough for "+ Add" beside "May 20, 2027".
+const CAPTION_SPACING: f32 = 4.0;
+const TILE_MARK_PAD: f32 = 8.0;
+/// The date column of the text and cover rows, for "May 20, 2027".
+const DATE_WIDTH: f32 = 80.0;
 const TILE_SPACING: f32 = 16.0;
 
 /// What marks a row at its right: a library row's Want in All, a
@@ -1308,7 +1314,11 @@ impl Look {
 fn mark<'a>(look: &Look, height: f32, plain: bool, tokens: &Tokens) -> Element<'a, AppMessage> {
     let t = *tokens;
     let small = plain || height <= 24.0;
-    let (size, pad) = if small { (12.5, 10) } else { (13.0, 12) };
+    let (size, pad) = match (plain, small) {
+        (true, _) => (12.5, 10.0),
+        (false, true) => (12.5, TILE_MARK_PAD),
+        (false, false) => (13.0, 12.0),
+    };
     match look.mark {
         Mark::None => space().width(0).into(),
         Mark::Want if plain => text("Want").size(12.5).color(t.sub).into(),
@@ -1339,7 +1349,7 @@ fn mark<'a>(look: &Look, height: f32, plain: bool, tokens: &Tokens) -> Element<'
                 .align_y(Center),
         )
         .height(if plain { 24.0 } else { height })
-        .padding([0, pad])
+        .padding([0.0, pad])
         .on_press(msg(Message::AddFound(look.key.clone())))
         .style(move |_, status| button::Style {
             background: matches!(status, button::Status::Hovered)
@@ -1361,7 +1371,7 @@ fn mark<'a>(look: &Look, height: f32, plain: bool, tokens: &Tokens) -> Element<'
                 .align_y(Center),
         )
         .height(if plain { 24.0 } else { height })
-        .padding([0, if plain { 0 } else { pad }])
+        .padding([0.0, if plain { 0.0 } else { pad }])
         .on_press(msg(Message::RestoreFound(look.key.clone())))
         .style(move |_, _| button::Style {
             text_color: t.ink,
@@ -1445,8 +1455,8 @@ fn text_row<'a>(row: &SoonRow<'a>, look: Look, tokens: &Tokens) -> Element<'a, A
             .width(70)
             .align_right(70),
         container(ui::figure(look.date.clone(), 12.5, tokens.sub).wrapping(text::Wrapping::None))
-            .width(76)
-            .align_right(76),
+            .width(DATE_WIDTH)
+            .align_right(DATE_WIDTH),
     ]
     .spacing(12)
     .align_y(Center)
@@ -1503,8 +1513,8 @@ fn cover_row<'a>(
         words,
         mark(&look, 28.0, false, tokens),
         container(ui::figure(look.date.clone(), 12.5, tokens.sub).wrapping(text::Wrapping::None))
-            .width(76)
-            .align_right(76),
+            .width(DATE_WIDTH)
+            .align_right(DATE_WIDTH),
     ]
     .spacing(14)
     .align_y(Center);
@@ -1608,7 +1618,7 @@ fn tile<'a>(
         space::horizontal(),
         ui::figure(tile_date, 12.5, tokens.sub).wrapping(text::Wrapping::None),
     ]
-    .spacing(8)
+    .spacing(CAPTION_SPACING)
     .align_y(Center)
     .height(CAPTION_HEIGHT);
     let card = column![cover, caption].spacing(8);
@@ -2843,6 +2853,33 @@ mod tests {
     }
 
     #[test]
+    fn next_years_dates_fit_the_rows_and_the_tiles() {
+        let today = Date::parse("2026-12-23").unwrap();
+        let width = |date: &str| ui::measure::text_width(date, 12.5, font::REGULAR);
+        let widest = (1..=12)
+            .flat_map(|month| (1..=28).map(move |day| format!("2027-{month:02}-{day:02}")))
+            .map(|date| width(&upcoming::date_label(Released::parse(&date), today)))
+            .fold(0.0, f32::max);
+        assert!(widest <= DATE_WIDTH, "a row's date column: {widest}");
+        // Beside its mark a tile's date fits the narrowest tile of a grid
+        // of six columns; past a narrower one, or beside Restore, it stays
+        // inside the gap to the next tile.
+        let six = (5.0 * (TILE_WIDTH + TILE_SPACING)) / 6.0 - TILE_SPACING;
+        let caption = |mark: &str| {
+            ui::measure::text_width(mark, 12.5, font::SEMIBOLD)
+                + 2.0 * TILE_MARK_PAD
+                + CAPTION_SPACING
+                + widest
+        };
+        assert!(caption("+ Add") <= six, "{} in {six}", caption("+ Add"));
+        assert!(
+            caption("Restore") < six + TILE_SPACING,
+            "{}",
+            caption("Restore")
+        );
+    }
+
+    #[test]
     fn a_tile_shows_no_type() {
         let mut app = on_page();
         let _ = app.update(lib(Message::SetView(View::Grid)));
@@ -3211,7 +3248,7 @@ mod tests {
             let title = "Frieren: Beyond Journey's End · Season 2, Part 2";
             assert!(ui.find(title).is_ok(), "{slice:?}");
             assert!(ui.find("Anime · Madhouse").is_ok(), "{slice:?}");
-            assert!(ui.find("Jan 2027").is_ok(), "{slice:?}");
+            assert!(ui.find("Jan 15, 2027").is_ok(), "{slice:?}");
         }
         let _ = app.update(lib(Message::SoonSlice(Slice::Discover)));
         let lists = Lists::of(&app);

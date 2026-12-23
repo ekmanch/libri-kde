@@ -198,11 +198,12 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
-/// A release as the rows show it: "Nov 19" this year, "Dec 2027" for a
-/// month, "2027" for a year, "Date not set" for none.
+/// A release as the rows show it: "Nov 19" this year, "Jan 7, 2027"
+/// another, "Dec 2027" for a month, "2027" for a year, "Date not set" for
+/// none (the phone's `comingSoonLabel`).
 pub fn date_label(released: Option<Released>, today: Date) -> String {
     match released {
-        Some(released) => crate::screens::library::short_release(released, today),
+        Some(released) => released.short(today.year),
         None => "Date not set".into(),
     }
 }
@@ -437,6 +438,16 @@ mod tests {
         // alone from the next year's: the same day for December and its
         // year, as on the phone.
         assert_eq!(key(Some("2026-12")), key(Some("2026")));
+    }
+
+    #[test]
+    fn dates_read_as_on_the_phone() {
+        let label = |text: &str| date_label(Released::parse(text), today());
+        assert_eq!(label("2026-11-19"), "Nov 19");
+        assert_eq!(label("2027-01-07"), "Jan 7, 2027");
+        assert_eq!(label("2027-01"), "Jan 2027");
+        assert_eq!(label("2027"), "2027");
+        assert_eq!(date_label(None, today()), "Date not set");
     }
 
     #[test]

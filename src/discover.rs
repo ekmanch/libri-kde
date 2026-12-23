@@ -4425,8 +4425,8 @@ mod tests {
             )]
         );
 
-        // The page's own date column is short for another year's day.
-        assert_eq!(upcoming::date_label(Some(part_date), today), "Jan 2027");
+        // The page's own date column has the day too.
+        assert_eq!(upcoming::date_label(Some(part_date), today), "Jan 9, 2027");
 
         // "Split into" moves the entry to the Sagas group: two arcs, the
         // statuses carried over by episode range.

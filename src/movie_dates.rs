@@ -139,7 +139,7 @@ impl Picked {
 /// are both known, for the details under Both; else `None`.
 pub fn both_label(dates: Option<MovieDates>, today: Date) -> Option<String> {
     let dates = dates?;
-    let label = |released| crate::screens::library::short_release(released, today);
+    let label = |released: Released| released.short(today.year);
     Some(format!(
         "In cinemas {} · Digital {}",
         label(dates.cinema?),

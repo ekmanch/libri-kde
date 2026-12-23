@@ -21,7 +21,7 @@ use iced::{Background, Border, Center, Color, Element, Fill, Padding};
 use super::{Message, View};
 use crate::app::{App, Message as AppMessage};
 use crate::browse::{self, ActivePlan, Listed, Overview, Section};
-use crate::model::{Date, Released};
+use crate::model::Date;
 use crate::screens::{Screen, entry, shell};
 use crate::theme::{self, Tokens, font};
 use crate::ui::{self, FocusExt, Icon};
@@ -742,22 +742,6 @@ pub(super) fn short_day(date: Date, today: Date) -> String {
     }
 }
 
-/// A release at its own precision: "Nov 19", "Oct 2027" or "2027".
-pub fn short_release(released: Released, today: Date) -> String {
-    match (released.month, released.day) {
-        (Some(month), Some(day)) => short_day(
-            Date {
-                year: released.year,
-                month,
-                day,
-            },
-            today,
-        ),
-        (Some(month), None) => format!("{} {}", MONTHS[usize::from(month) - 1], released.year),
-        _ => released.year.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -773,24 +757,13 @@ mod tests {
             short_day(Date::parse("2025-12-24").unwrap(), today),
             "Dec 2025"
         );
-        assert_eq!(
-            short_release(Released::parse("2026-11-19").unwrap(), today),
-            "Nov 19"
-        );
-        assert_eq!(
-            short_release(Released::parse("2027-10").unwrap(), today),
-            "Oct 2027"
-        );
-        assert_eq!(
-            short_release(Released::parse("2027").unwrap(), today),
-            "2027"
-        );
     }
 }
 
 #[cfg(test)]
 mod shelf_tests {
     use super::*;
+    use crate::model::Released;
 
     #[test]
     fn shelves_leave_the_side_column_room_for_details() {
