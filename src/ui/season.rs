@@ -1,5 +1,5 @@
-//! A season's status pill, which opens the season status menu: Not set,
-//! Want, In progress, Done, DNF as radio rows, then "Mark seasons 1–28
+//! A season's status pill, which opens the season status menu: Not set
+//! (not for a show's only season, which has the show's status), Want, In progress, Done, DNF as radio rows, then "Mark seasons 1–28
 //! Done" for catching up. Used by the inspector's Seasons section, the
 //! all-seasons and episodes pages, and the form's season editor.
 
@@ -28,11 +28,14 @@ pub fn status_text(media: MediaType, status: Option<EntryStatus>) -> &'static st
     }
 }
 
-/// The pill with its menu. `catch_up` is the catch-up button's label and
-/// message, when there are earlier seasons to mark Done.
+/// The pill with its menu, which has "Not set" with `can_clear`.
+/// `catch_up` is the catch-up button's label and message, when there are
+/// earlier seasons to mark Done.
+#[allow(clippy::too_many_arguments)]
 pub fn season_pill<'a, Message: Clone + 'a>(
     media: MediaType,
     status: Option<EntryStatus>,
+    can_clear: bool,
     open: bool,
     on_toggle: Message,
     on_pick: impl Fn(Option<EntryStatus>) -> Message + 'a,
@@ -76,7 +79,7 @@ pub fn season_pill<'a, Message: Clone + 'a>(
             }
         })
         .focusable(13.0, tokens);
-    let menu = open.then(|| menu(media, status, on_pick, catch_up, tokens));
+    let menu = open.then(|| menu(media, status, can_clear, on_pick, catch_up, tokens));
     Popover::new(anchor, menu)
         .align(Align::End)
         .on_dismiss(on_toggle)
@@ -87,11 +90,15 @@ pub fn season_pill<'a, Message: Clone + 'a>(
 fn menu<'a, Message: Clone + 'a>(
     media: MediaType,
     status: Option<EntryStatus>,
+    can_clear: bool,
     on_pick: impl Fn(Option<EntryStatus>) -> Message + 'a,
     catch_up: Option<(String, Message)>,
     tokens: &Tokens,
 ) -> Element<'a, Message> {
-    let rows = CHOICES.into_iter().map(|choice| {
+    let choices = CHOICES
+        .into_iter()
+        .filter(move |c| can_clear || c.is_some());
+    let rows = choices.map(|choice| {
         let on = choice == status;
         button(
             row![

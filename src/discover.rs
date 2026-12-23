@@ -1787,12 +1787,9 @@ impl<'a> Check<'a> {
             // A show whose status its seasons no longer give: a season
             // came out. The operations above write it for their shows.
             for show in &self.library.entries {
-                let seasons = show.season_list();
-                if show.uses_seasons()
-                    && !seasons.is_empty()
-                    && !self.touched.contains(&show.id)
-                    && Season::show_status(seasons, self.today) != show.status
-                {
+                let mut now = show.clone();
+                now.refresh_status(self.today);
+                if now.status != show.status && !self.touched.contains(&show.id) {
                     self.operations.push(Operation::RefreshShowStatus {
                         id: show.id.clone(),
                         today: self.today,

@@ -191,8 +191,9 @@ pub enum Operation {
         tracks: Vec<Track>,
         disc_names: DiscNames,
     },
-    /// Sets one season's status (`None` clears it); the show's status
-    /// follows. A season given a status is no longer "new".
+    /// Sets one season's status (`None` clears it; a show's only season is
+    /// then Want); the show's status follows. A season given a status is no
+    /// longer "new".
     SetSeasonStatus {
         id: String,
         season: u32,
@@ -476,13 +477,15 @@ impl Operation {
 
     pub fn apply_to(self, library: &mut Library) -> Result<(), RepoError> {
         match self {
-            Operation::AddEntry(entry) => {
+            Operation::AddEntry(mut entry) => {
                 if library.entry(&entry.id).is_some() {
                     return Err(RepoError::DuplicateEntry(entry.id));
                 }
+                entry.settle_only_season();
                 library.entries.push(entry);
             }
-            Operation::UpdateEntry(entry) => {
+            Operation::UpdateEntry(mut entry) => {
+                entry.settle_only_season();
                 let id = entry.id.clone();
                 *entry_mut(library, &id)? = entry;
                 library.remove_unused_tags();
@@ -495,7 +498,7 @@ impl Operation {
                 }
                 library.remove_unused_tags();
             }
-            Operation::SetStatus { id, status } => entry_mut(library, &id)?.status = status,
+            Operation::SetStatus { id, status } => entry_mut(library, &id)?.set_status(status),
             Operation::ConnectAlbum {
                 id,
                 source,
@@ -697,6 +700,9 @@ impl Operation {
                 today,
             } => {
                 let show = entry_mut(library, &id)?;
+                // The only season is never not set: cleared, it is Want.
+                let only = show.uses_seasons() && show.season_list().len() == 1;
+                let status = status.or(only.then_some(EntryStatus::Want));
                 let found = show
                     .seasons
                     .as_mut()
@@ -751,6 +757,9 @@ impl Operation {
                     show.released = None;
                     show.seasons = Some(carry_over_status(added, show.status, today));
                 } else {
+                    // An only season keeps the show's status, also when
+                    // it was saved without one.
+                    show.settle_only_season();
                     show.seasons.get_or_insert_with(Vec::new).extend(added);
                 }
                 show.refresh_status(today);
@@ -1097,6 +1106,88 @@ impl fmt::Display for RepoError {
 }
 
 impl std::error::Error for RepoError {}
+
+/// The status of a show and its seasons after each change, by the cases
+/// both apps run.
+#[cfg(test)]
+mod season_status_tests {
+    use serde_json::Value;
+
+    use super::*;
+    use crate::fixtures;
+    use crate::model::{EntryKind, codec};
+
+    const CASES: &str = include_str!("../../assets/fixtures/season_status.json");
+
+    fn read<T: serde::de::DeserializeOwned>(value: &Value) -> T {
+        serde_json::from_value(value.clone()).unwrap_or_else(|e| panic!("{e}: {value}"))
+    }
+
+    /// The case's show, made of the fixture's The Bear.
+    fn show(library: &Library, id: &str, media: MediaType, state: &Value) -> Entry {
+        Entry {
+            id: id.into(),
+            media,
+            kind: (media == MediaType::Anime).then_some(EntryKind::Series),
+            status: read(&state["status"]),
+            seasons: Some(read(&state["seasons"])),
+            ..library.entry("shows/the-bear-2022").unwrap().clone()
+        }
+    }
+
+    #[test]
+    fn a_show_and_its_only_season_have_one_status() {
+        let json: Value = serde_json::from_str(CASES).expect("the fixture is JSON");
+        let today = Date::parse(json["today"].as_str().unwrap()).unwrap();
+        let fixture: Library = codec::decode(fixtures::LIBRARY_JSON).unwrap();
+        for media in [MediaType::Shows, MediaType::Anime] {
+            for case in json["cases"].as_array().unwrap() {
+                let name = &case["name"];
+                let id = || "case".to_owned();
+                let mut library = fixture.clone();
+                if !case["before"].is_null() {
+                    let before = show(&library, "case", media, &case["before"]);
+                    library.entries.push(before);
+                }
+                for step in case["steps"].as_array().unwrap() {
+                    let (key, value) = step["do"].as_object().unwrap().iter().next().unwrap();
+                    let operation = match key.as_str() {
+                        "add" => Operation::AddEntry(show(&library, "case", media, value)),
+                        "set_status" => Operation::SetStatus {
+                            id: id(),
+                            status: read(value),
+                        },
+                        "set_season_status" => Operation::SetSeasonStatus {
+                            id: id(),
+                            season: read(&value["season"]),
+                            status: read(&value["status"]),
+                            today,
+                        },
+                        "announce" => Operation::AddSeasons {
+                            id: id(),
+                            seasons: read(value),
+                            from: None,
+                            today,
+                        },
+                        "remove_season" => Operation::RemoveSeason {
+                            id: id(),
+                            season: read(value),
+                            today,
+                        },
+                        "refresh" => Operation::RefreshShowStatus { id: id(), today },
+                        other => panic!("no step {other}"),
+                    };
+                    operation.apply_to(&mut library).unwrap();
+                    let now = library.entry("case").unwrap();
+                    let status: EntryStatus = read(&step["status"]);
+                    let seasons: Vec<Season> = read(&step["seasons"]);
+                    assert_eq!(now.status, status, "{media:?}, {name}: {step}");
+                    assert_eq!(now.season_list(), seasons, "{media:?}, {name}: {step}");
+                }
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod summary_tests {

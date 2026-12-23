@@ -145,7 +145,7 @@ pub fn dialog<'a>(
             tokens,
         ));
 
-    let (seasons, target) = form.seasons_in_row(selected, today);
+    let (seasons, target) = form.preview_of_row(selected, today);
     let ranges = target
         .map(|t| split::ranges(&t.seasons))
         .unwrap_or_default();

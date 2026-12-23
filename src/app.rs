@@ -4986,6 +4986,8 @@ impl App {
                         .update(library::Message::HideFound(key.to_owned()));
                     return Task::none();
                 }
+                let mut entry = entry.clone();
+                entry.settle_only_season();
                 let mut seasons = entry.season_list().to_vec();
                 // A season the check added already: it is set Want.
                 if seasons.iter().any(|s| s.season == *number) {

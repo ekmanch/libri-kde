@@ -1069,13 +1069,14 @@ fn update_selected_item(app: &mut App, change: impl FnOnce(&mut PlanItem)) {
 }
 
 /// Ticks or unticks an entry in a plan, as the phone does: a tick marks
-/// the entry Done (a show: every season that is out), remembering what it
+/// the entry Done (a show: every season that is out, or its only season), remembering what it
 /// was; an untick puts that back while the entry is still Done.
 fn toggle_done(app: &mut App, plan: String, entry: String, done: bool) {
     let today = app.today;
-    let Some(found) = app.repo.library().entry(&entry).cloned() else {
+    let Some(mut found) = app.repo.library().entry(&entry).cloned() else {
         return;
     };
+    found.settle_only_season();
     app.apply(Operation::SetPlanItemDone {
         plan: plan.clone(),
         entry: entry.clone(),
@@ -1094,10 +1095,12 @@ fn toggle_done(app: &mut App, plan: String, entry: String, done: bool) {
             .insert(key, (found.status, seasons.clone()));
         match seasons {
             Some(seasons) => {
+                // An only season is the show, out or not.
+                let only = seasons.len() == 1;
                 let seasons = seasons
                     .into_iter()
                     .map(|mut season| {
-                        if season.is_released_on(today) {
+                        if only || season.is_released_on(today) {
                             season.status = Some(EntryStatus::Done);
                             season.fresh = None;
                         }
@@ -1913,6 +1916,38 @@ mod tests {
         let show = app.repo.library().entry(id).unwrap();
         assert_eq!(show.season_list(), before.as_slice());
         assert_eq!(show.status, EntryStatus::InProgress);
+    }
+
+    /// A show with one season is the same thing as its season: a tick marks
+    /// both Done, out or not, and an untick puts both back, also when the
+    /// season was saved without a status.
+    #[test]
+    fn ticking_a_one_season_show_marks_both_done_before_it_is_out() {
+        let mut app = app();
+        let id = "shows/the-bear-2022";
+        let mut library = app.repo.library().clone();
+        let show = library.entries.iter_mut().find(|e| e.id == id).unwrap();
+        let only = &mut show.seasons.as_mut().unwrap()[0];
+        only.status = None;
+        only.released = crate::model::Released::parse("2027-01-07");
+        app.repo.replace(library);
+        app.apply(Operation::SetPlanItem {
+            plan: "halloween-2026".into(),
+            item: PlanItem {
+                entry: id.into(),
+                done: false,
+                repeat: false,
+                note: String::new(),
+                when: None,
+            },
+        });
+        send(&mut app, Message::ShowPlan("halloween-2026".into()));
+        for status in [EntryStatus::Done, EntryStatus::Want] {
+            send(&mut app, Message::ToggleDone(id.into()));
+            let show = app.repo.library().entry(id).unwrap();
+            assert_eq!(show.status, status);
+            assert_eq!(show.season_list()[0].status, Some(status));
+        }
     }
 
     const CHRISTMAS: &str = "christmas-2026";

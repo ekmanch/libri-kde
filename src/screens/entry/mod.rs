@@ -1909,10 +1909,17 @@ impl Form {
         };
         let (seasons, split) = self.seasons_in_row(row, today);
         let from = split.map(|s| s.id().to_owned());
+        self.keep_status(today);
         self.seasons = seasons.iter().map(SeasonDraft::from_season).collect();
         self.seasons_from = from;
         self.seasons_seeded = false;
         self.season_menu = None;
+        // The statuses joined into one season are the show's.
+        if let [only] = self.seasons.as_slice()
+            && let Some(status) = only.status
+        {
+            self.status = status;
+        }
     }
 
     /// The details of the picked match: what the search left out.
@@ -2244,6 +2251,37 @@ impl Form {
     /// The status the seasons give the show, for the read-only row.
     pub fn status_from_seasons(&self, today: Date) -> EntryStatus {
         Season::show_status(&self.season_list(), today)
+    }
+
+    /// One status for the show and its only season ([`Season::settle`]).
+    fn settle_only_season(&mut self) {
+        if self.uses_seasons()
+            && let [only] = self.seasons.as_mut_slice()
+        {
+            Season::settle(&mut only.status, &mut only.fresh, &mut self.status);
+        }
+    }
+
+    /// Keeps the status several seasons give as the show's own, before a
+    /// change that can leave one season without a status.
+    fn keep_status(&mut self, today: Date) {
+        if self.uses_seasons() && self.seasons.len() > 1 {
+            self.status = self.status_from_seasons(today);
+        }
+    }
+
+    /// The seasons of the picker's row `row` as its preview shows them: as
+    /// Save would write them, so one season has the show's status.
+    pub fn preview_of_row(&self, row: usize, today: Date) -> (Vec<Season>, Option<&SeasonSplit>) {
+        let (mut seasons, split) = self.seasons_in_row(row, today);
+        if let [only] = seasons.as_mut_slice() {
+            let mut show = match self.seasons.len() {
+                0 | 1 => self.status,
+                _ => self.status_from_seasons(today),
+            };
+            Season::settle(&mut only.status, &mut only.fresh, &mut show);
+        }
+        (seasons, split)
     }
 
     /// Season 1 added when the type turns into one with seasons.
@@ -3845,10 +3883,14 @@ fn update_form(form: &mut Form, message: Message, ctx: &Context) -> Option<Vec<O
         }
         Message::FormSeasonMenu(menu) => form.season_menu = menu,
         Message::RemoveSeasonDraft(number) => {
+            form.keep_status(today);
             form.seasons.retain(|s| s.number != number);
+            form.settle_only_season();
             form.season_menu = None;
         }
         Message::AddSeason => {
+            // The season that was the only one keeps the show's status.
+            form.settle_only_season();
             let next = form.seasons.iter().map(|s| s.number).max().unwrap_or(0) + 1;
             form.seasons.push(SeasonDraft::new(next));
         }
@@ -7152,6 +7194,74 @@ mod tests {
         assert!(!shows(&app, "Covers 9 of 19 episodes"), "not on the form");
         send(&mut app, Message::OpenSplit);
         assert!(shows(&app, "Covers 9 of 19 episodes"));
+    }
+
+    /// A one-season show and its season have one status: from a pick in
+    /// the lookup (Discover's "Add to library" opens the same form), by
+    /// hand, and when a second season is added or taken away in the form.
+    #[test]
+    fn a_one_season_show_and_its_season_are_saved_with_one_status() {
+        let saved = |app: &App, title: &str| {
+            let library = app.repo.library();
+            let found = library.entries.iter().find(|e| e.title == title);
+            let show = found.expect("saved");
+            let seasons: Vec<_> = show.season_list().iter().map(|s| s.status).collect();
+            (show.status, seasons)
+        };
+        let hit = || {
+            let mut hit = Match::new(MediaType::Shows, "Revival", "tmdb:tv:1");
+            hit.released = Released::parse("2027-01-07");
+            Box::new(hit)
+        };
+        // Added as Want, and as Done picked before the match.
+        for status in [EntryStatus::Want, EntryStatus::Done] {
+            let mut app = app();
+            send(&mut app, Message::AddFromMatch(hit()));
+            send(&mut app, Message::Status(status));
+            send(&mut app, Message::PickMatch(hit()));
+            send(&mut app, Message::Save);
+            assert_eq!(saved(&app, "Revival"), (status, vec![Some(status)]));
+        }
+        // By hand, the status left alone.
+        let mut app = app();
+        send(&mut app, Message::Add);
+        send(&mut app, Message::Type(MediaType::Shows));
+        send(&mut app, Message::Title("By Hand".into()));
+        send(&mut app, Message::Save);
+        let want = Some(EntryStatus::Want);
+        assert_eq!(saved(&app, "By Hand"), (EntryStatus::Want, vec![want]));
+
+        // A second season added in the form is not set, the first keeps
+        // the show's status; the second gone, it is one status again.
+        send(&mut app, Message::AddFromMatch(hit()));
+        send(&mut app, Message::AddSeason);
+        let of = |app: &App| -> Vec<_> { form(app).seasons.iter().map(|s| s.status).collect() };
+        assert_eq!(of(&app), [want, None]);
+        send(&mut app, Message::SeasonStatus(2, Some(EntryStatus::Dnf)));
+        send(&mut app, Message::SeasonStatus(1, None));
+        send(&mut app, Message::RemoveSeasonDraft(2));
+        assert_eq!(of(&app), [Some(form(&app).status)]);
+    }
+
+    /// A season saved without a status by an older build shows its
+    /// show's, and the only season's menu has no "Not set".
+    #[test]
+    fn the_only_season_is_never_shown_as_not_set() {
+        const BEAR: &str = "shows/the-bear-2022";
+        let mut app = app();
+        let mut library = app.repo.library().clone();
+        let show = library.entries.iter_mut().find(|e| e.id == BEAR).unwrap();
+        show.seasons.as_mut().unwrap()[0].status = None;
+        app.repo.replace(library);
+        app.library.selected = Some(BEAR.into());
+        assert!(!shows(&app, "Not set"));
+        app.library.season_menu = Some(crate::screens::library::SeasonMenu {
+            id: BEAR.into(),
+            season: 1,
+            in_page: false,
+        });
+        assert!(shows(&app, "DNF"), "the menu is open");
+        assert!(!shows(&app, "Not set"));
     }
 
     #[test]

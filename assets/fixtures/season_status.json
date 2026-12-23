@@ -1,0 +1,146 @@
+{
+  "about": "Test cases for the status of a show and its seasons, shared by Libri desktop (src/model/entry.rs, Season::settle) and the phone (lib/data/models/season.dart, Season.settle). A show with one season has one status: the show's and the season's are always the same. Each case starts from 'before' (null: not in the library yet) and gives the status and the seasons after every step. The rules are in the phone's docs/DESIGN.md, section 8. Keep both copies byte-identical.",
+  "today": "2026-12-23",
+  "cases": [
+    {
+      "name": "a one-season show added as Want without a status on its season",
+      "before": null,
+      "steps": [
+        {"do":{"add":{"status":"want","seasons":[{"season":1,"released":"2027-01-07","status":null}]}},"status":"want","seasons":[{"season":1,"released":"2027-01-07","status":"want"}]}
+      ]
+    },
+    {
+      "name": "a one-season show added as Done without a status on its season",
+      "before": null,
+      "steps": [
+        {"do":{"add":{"status":"done","seasons":[{"season":1,"released":"2025-03-13","status":null}]}},"status":"done","seasons":[{"season":1,"released":"2025-03-13","status":"done"}]}
+      ]
+    },
+    {
+      "name": "a status on the only season when it is added is the show's",
+      "before": null,
+      "steps": [
+        {"do":{"add":{"status":"want","seasons":[{"season":1,"released":"2025-03-13","status":"in_progress"}]}},"status":"in_progress","seasons":[{"season":1,"released":"2025-03-13","status":"in_progress"}]}
+      ]
+    },
+    {
+      "name": "a show added with two seasons not set stays that way",
+      "before": null,
+      "steps": [
+        {"do":{"add":{"status":"want","seasons":[{"season":1,"released":"2025-03-13","status":null},{"season":2,"released":"2027","status":null}]}},"status":"want","seasons":[{"season":1,"released":"2025-03-13","status":null},{"season":2,"released":"2027","status":null}]}
+      ]
+    },
+    {
+      "name": "the status changed from the show",
+      "before": {"status":"want","seasons":[{"season":1,"released":"2025-03-13","status":"want"}]},
+      "steps": [
+        {"do":{"set_status":"in_progress"},"status":"in_progress","seasons":[{"season":1,"released":"2025-03-13","status":"in_progress"}]},
+        {"do":{"set_status":"done"},"status":"done","seasons":[{"season":1,"released":"2025-03-13","status":"done"}]},
+        {"do":{"set_status":"dnf"},"status":"dnf","seasons":[{"season":1,"released":"2025-03-13","status":"dnf"}]},
+        {"do":{"set_status":"want"},"status":"want","seasons":[{"season":1,"released":"2025-03-13","status":"want"}]}
+      ]
+    },
+    {
+      "name": "the status changed from the show, whose season was saved without one",
+      "before": {"status":"want","seasons":[{"season":1,"released":"2025-03-13","status":null}]},
+      "steps": [
+        {"do":{"set_status":"in_progress"},"status":"in_progress","seasons":[{"season":1,"released":"2025-03-13","status":"in_progress"}]},
+        {"do":{"set_status":"done"},"status":"done","seasons":[{"season":1,"released":"2025-03-13","status":"done"}]},
+        {"do":{"set_status":"dnf"},"status":"dnf","seasons":[{"season":1,"released":"2025-03-13","status":"dnf"}]},
+        {"do":{"set_status":"want"},"status":"want","seasons":[{"season":1,"released":"2025-03-13","status":"want"}]}
+      ]
+    },
+    {
+      "name": "the status changed from the show before the season is out",
+      "before": {"status":"want","seasons":[{"season":1,"released":"2027-01-07","status":"want"}]},
+      "steps": [
+        {"do":{"set_status":"done"},"status":"done","seasons":[{"season":1,"released":"2027-01-07","status":"done"}]}
+      ]
+    },
+    {
+      "name": "the status changed from the season",
+      "before": {"status":"want","seasons":[{"season":1,"released":"2025-03-13","status":"want"}]},
+      "steps": [
+        {"do":{"set_season_status":{"season":1,"status":"in_progress"}},"status":"in_progress","seasons":[{"season":1,"released":"2025-03-13","status":"in_progress"}]},
+        {"do":{"set_season_status":{"season":1,"status":"done"}},"status":"done","seasons":[{"season":1,"released":"2025-03-13","status":"done"}]},
+        {"do":{"set_season_status":{"season":1,"status":"dnf"}},"status":"dnf","seasons":[{"season":1,"released":"2025-03-13","status":"dnf"}]},
+        {"do":{"set_season_status":{"season":1,"status":"want"}},"status":"want","seasons":[{"season":1,"released":"2025-03-13","status":"want"}]}
+      ]
+    },
+    {
+      "name": "the only season cleared is Want, never not set",
+      "before": {"status":"done","seasons":[{"season":1,"released":"2025-03-13","status":"done"}]},
+      "steps": [
+        {"do":{"set_season_status":{"season":1,"status":null}},"status":"want","seasons":[{"season":1,"released":"2025-03-13","status":"want"}]}
+      ]
+    },
+    {
+      "name": "a second season announced for a show that is want",
+      "before": {"status":"want","seasons":[{"season":1,"released":"2025-03-13","status":"want"}]},
+      "steps": [
+        {"do":{"announce":[{"season":2,"released":"2028","status":null,"new":true}]},"status":"want","seasons":[{"season":1,"released":"2025-03-13","status":"want"},{"season":2,"released":"2028","status":null,"new":true}]}
+      ]
+    },
+    {
+      "name": "a second season announced for a show that is in_progress",
+      "before": {"status":"in_progress","seasons":[{"season":1,"released":"2025-03-13","status":"in_progress"}]},
+      "steps": [
+        {"do":{"announce":[{"season":2,"released":"2028","status":null,"new":true}]},"status":"in_progress","seasons":[{"season":1,"released":"2025-03-13","status":"in_progress"},{"season":2,"released":"2028","status":null,"new":true}]}
+      ]
+    },
+    {
+      "name": "a second season announced for a show that is done",
+      "before": {"status":"done","seasons":[{"season":1,"released":"2025-03-13","status":"done"}]},
+      "steps": [
+        {"do":{"announce":[{"season":2,"released":"2028","status":null,"new":true}]},"status":"done","seasons":[{"season":1,"released":"2025-03-13","status":"done"},{"season":2,"released":"2028","status":null,"new":true}]}
+      ]
+    },
+    {
+      "name": "a second season announced for a show that is dnf",
+      "before": {"status":"dnf","seasons":[{"season":1,"released":"2025-03-13","status":"dnf"}]},
+      "steps": [
+        {"do":{"announce":[{"season":2,"released":"2028","status":null,"new":true}]},"status":"dnf","seasons":[{"season":1,"released":"2025-03-13","status":"dnf"},{"season":2,"released":"2028","status":null,"new":true}]}
+      ]
+    },
+    {
+      "name": "a second season announced for a show whose season was saved without a status",
+      "before": {"status":"done","seasons":[{"season":1,"released":"2025-03-13","status":null}]},
+      "steps": [
+        {"do":{"announce":[{"season":2,"released":"2028","status":null,"new":true}]},"status":"done","seasons":[{"season":1,"released":"2025-03-13","status":"done"},{"season":2,"released":"2028","status":null,"new":true}]}
+      ]
+    },
+    {
+      "name": "added as Want, changed from the show and the season, then a second season announced and given a status",
+      "before": null,
+      "steps": [
+        {"do":{"add":{"status":"want","seasons":[{"season":1,"released":"2025-03-13","status":null}]}},"status":"want","seasons":[{"season":1,"released":"2025-03-13","status":"want"}]},
+        {"do":{"set_status":"in_progress"},"status":"in_progress","seasons":[{"season":1,"released":"2025-03-13","status":"in_progress"}]},
+        {"do":{"set_season_status":{"season":1,"status":"done"}},"status":"done","seasons":[{"season":1,"released":"2025-03-13","status":"done"}]},
+        {"do":{"announce":[{"season":2,"released":"2028","status":null,"new":true}]},"status":"done","seasons":[{"season":1,"released":"2025-03-13","status":"done"},{"season":2,"released":"2028","status":null,"new":true}]},
+        {"do":{"set_season_status":{"season":2,"status":"want"}},"status":"done","seasons":[{"season":1,"released":"2025-03-13","status":"done"},{"season":2,"released":"2028","status":"want"}]},
+        {"do":{"set_season_status":{"season":2,"status":null}},"status":"done","seasons":[{"season":1,"released":"2025-03-13","status":"done"},{"season":2,"released":"2028","status":null}]}
+      ]
+    },
+    {
+      "name": "back to one season, which keeps its status",
+      "before": {"status":"done","seasons":[{"season":1,"released":"2025-03-13","status":"done"},{"season":2,"released":"2028","status":null,"new":true}]},
+      "steps": [
+        {"do":{"remove_season":2},"status":"done","seasons":[{"season":1,"released":"2025-03-13","status":"done"}]}
+      ]
+    },
+    {
+      "name": "back to one season without a status, which takes the show's",
+      "before": {"status":"done","seasons":[{"season":1,"released":"2025-03-13","status":null},{"season":2,"released":"2026-01-16","status":"done"}]},
+      "steps": [
+        {"do":{"remove_season":2},"status":"done","seasons":[{"season":1,"released":"2025-03-13","status":"done"}]}
+      ]
+    },
+    {
+      "name": "the status read again from the seasons never changes what the show was set to",
+      "before": {"status":"done","seasons":[{"season":1,"released":"2025-03-13","status":null}]},
+      "steps": [
+        {"do":{"refresh":true},"status":"done","seasons":[{"season":1,"released":"2025-03-13","status":"done"}]}
+      ]
+    }
+  ]
+}

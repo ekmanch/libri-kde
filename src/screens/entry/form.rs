@@ -1977,6 +1977,7 @@ fn season_line<'a>(
         line = line.push(ui::season_pill(
             form.media,
             season.status,
+            true,
             open,
             msg(Message::FormSeasonMenu((!open).then_some(number))),
             move |status| msg(Message::SeasonStatus(number, status)),

@@ -61,7 +61,8 @@ pub fn pill<'a>(
     let number = season.season;
     ui::season_pill(
         entry.media,
-        season.status,
+        entry.status_of(season),
+        entry.season_list().len() > 1,
         open,
         toggle,
         move |status| {

@@ -347,11 +347,43 @@ impl Entry {
         format!("{n} {}", if n == 1 { "season" } else { "seasons" })
     }
 
-    /// The entry with its status set by its seasons, when it has any.
+    /// Makes the show and its seasons agree after a change: an only season
+    /// and the show have one status ([`Season::settle`]), and several
+    /// seasons give the show its own.
     pub fn refresh_status(&mut self, today: Date) {
-        if self.uses_seasons() && !self.season_list().is_empty() {
+        self.settle_only_season();
+        if self.uses_seasons() && self.season_list().len() > 1 {
             self.status = Season::show_status(self.season_list(), today);
         }
+    }
+
+    /// One status for a show with one season ([`Season::settle`]); any
+    /// other entry stays as it is.
+    pub fn settle_only_season(&mut self) {
+        if self.uses_seasons()
+            && let Some([only]) = self.seasons.as_deref_mut()
+        {
+            Season::settle(&mut only.status, &mut only.fresh, &mut self.status);
+        }
+    }
+
+    /// Sets the entry's status, and with it a show's only season's.
+    pub fn set_status(&mut self, status: EntryStatus) {
+        self.status = status;
+        if self.uses_seasons()
+            && let Some([only]) = self.seasons.as_deref_mut()
+        {
+            only.status = None;
+        }
+        self.settle_only_season();
+    }
+
+    /// The status `season` shows: an only season saved without one (by an
+    /// older build) has the show's.
+    pub fn status_of(&self, season: &Season) -> Option<EntryStatus> {
+        season
+            .status
+            .or((self.season_list().len() == 1).then_some(self.status))
     }
 
     /// The categories `tag` is picked in here, for a tag in more than one
@@ -445,10 +477,10 @@ impl Track {
     }
 }
 
-/// One season of a show. `status` is null when not set and never changes
-/// the show's own status. `fresh` (`"new"` in the file) marks a season the
-/// daily check added; `manual` one whose date the owner set. Both are
-/// written only when present.
+/// One season of a show. `status` is null when not set, which a show's
+/// only season never is ([`Season::settle`]). `fresh` (`"new"` in the
+/// file) marks a season the daily check added; `manual` one whose date the
+/// owner set. Both are written only when present.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Season {
     pub season: u32,
@@ -485,6 +517,26 @@ impl Season {
             Some(released) if released.is_released_on(today) => released.long(),
             Some(released) => format!("Coming {}", released.long()),
             None => "Release date not set".into(),
+        }
+    }
+
+    /// One status for a show with exactly one season, which is the same
+    /// thing as its season: the season's, or the show's while the season
+    /// has none, which the season then takes. The one place that says so,
+    /// for the entries ([`Entry::settle_only_season`]) and the form's
+    /// drafts. The phone has the same rule (`Season.settle`); both run
+    /// `season_status.json`.
+    pub fn settle(
+        season: &mut Option<EntryStatus>,
+        fresh: &mut Option<bool>,
+        show: &mut EntryStatus,
+    ) {
+        match *season {
+            Some(own) => *show = own,
+            None => {
+                *season = Some(*show);
+                *fresh = None;
+            }
         }
     }
 
