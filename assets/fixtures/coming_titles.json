@@ -1,0 +1,129 @@
+{
+  "about": "Test cases for what counts as coming, shared by Libri desktop (src/upcoming.rs, src/discover.rs, src/lookup/announced.rs, src/model/entry.rs) and the phone (lib/features/library/upcoming.dart, lib/data/lookup/announced.dart, lib/data/models/season.dart). 'library' with its 'parts' of seasons, the titles 'found' by the daily check and the 'not_interested' keys give 'coming_soon' (the page, Home and the type pages) and 'discover', in order and each key once; 'pick' is what Pick something may suggest, which only the desktop has. 'standing', 'show_status', 'tmdb_seasons', 'stages' and 'series_parts' are the rules behind them. The rules are in both apps' docs/DESIGN.md, 'Coming and unreleased titles'. Keep both copies byte-identical.",
+  "today": "2026-12-23",
+  "library": [
+    {"id":"movies/out","title":"Out","status":"want","released":"2026-12-18"},
+    {"id":"movies/dated","title":"Dated","status":"want","released":"2027-05"},
+    {"id":"movies/undated","title":"Undated movie","status":"want","released":null,"source":"tmdb:movie:5"},
+    {"id":"movies/undated-done","title":"Undated, done","status":"done","released":null},
+    {"id":"games/early-access","title":"Early access","status":"in_progress","released":"2027-02-10"},
+    {"id":"movies/seen-early","title":"Seen early","status":"done","released":"2027-03-05"},
+    {"id":"movies/dropped-early","title":"Dropped early","status":"dnf","released":"2027-03-06"},
+    {"id":"books/dismissed","title":"Dismissed","status":"in_progress","released":"2027-04-10"},
+    {"id":"books/dismissed-then-wanted","title":"Dismissed, then wanted","status":"want","released":"2027-04-20"},
+    {"id":"movies/seasonal","title":"Seasonal","status":"want","released":"2027-10-01","seasonal_only":true},
+    {"id":"games/series-one","title":"Series one","status":"done","released":"2020-01-01","series":"Series"},
+    {"id":"shows/wanted","title":"Wanted show","status":"want","seasons":[{"season":1,"released":"2025-01-10","status":null},{"season":2,"released":"2027-01-07","status":null},{"season":3,"released":null,"status":null}]},
+    {"id":"shows/watched","title":"Watched show","status":"done","seasons":[{"season":1,"released":"2022-02-18","status":"done"},{"season":2,"released":"2025-01-17","status":"done"},{"season":3,"released":null,"status":null,"new":true}]},
+    {"id":"shows/two-announced","title":"Two announced","status":"done","seasons":[{"season":1,"released":"2024-01-01","status":"done"},{"season":2,"released":"2027-06-01","status":"want"},{"season":3,"released":null,"status":"want"},{"season":4,"released":"2028","status":null}]},
+    {"id":"shows/dropped","title":"Dropped show","status":"dnf","seasons":[{"season":1,"released":"2024-01-01","status":"dnf"},{"season":2,"released":"2027","status":null},{"season":3,"released":null,"status":null}]},
+    {"id":"shows/dropped-then-wanted","title":"Dropped, then wanted","status":"dnf","seasons":[{"season":1,"released":"2024-01-01","status":"dnf"},{"season":2,"released":null,"status":"want"}]},
+    {"id":"shows/season-dismissed","title":"Season dismissed","status":"done","seasons":[{"season":1,"released":"2024-01-01","status":"done"},{"season":2,"released":null,"status":null}]},
+    {"id":"shows/no-seasons","title":"No seasons yet","status":"want","seasons":[]},
+    {"id":"shows/typed-in","title":"Typed in","status":"want","seasons":[{"season":1,"released":null,"status":null,"manual":true},{"season":2,"released":null,"status":null,"manual":true}]},
+    {"id":"shows/date-missing","title":"Date missing","status":"want","seasons":[{"season":1,"released":null,"status":null},{"season":2,"released":"2019-03-01","status":null}]},
+    {"id":"shows/started","title":"Started","status":"in_progress","seasons":[{"season":1,"released":null,"status":"in_progress"}]},
+    {"id":"anime/part","title":"Part of a watched season","status":"in_progress","seasons":[{"season":1,"released":"2023-09-29","status":"done"},{"season":2,"released":"2026-10-01","status":"in_progress"}]},
+    {"id":"anime/part-of-want","title":"Part of a wanted show","status":"want","seasons":[{"season":1,"released":"2023-09-29","status":null},{"season":2,"released":"2026-10-01","status":null}]},
+    {"id":"anime/part-dropped","title":"Part of a dropped show","status":"dnf","seasons":[{"season":1,"released":"2023-09-29","status":"done"},{"season":2,"released":"2026-10-01","status":"dnf"}]},
+    {"id":"anime/part-dismissed","title":"Part dismissed","status":"done","seasons":[{"season":1,"released":"2023-09-29","status":"done"},{"season":2,"released":"2026-10-01","status":"done"}]}
+  ],
+  "parts": [
+    {"entry":"anime/part","season":2,"part":2,"released":"2027-01-10"},
+    {"entry":"anime/part-of-want","season":2,"part":2,"released":"2027-01-11"},
+    {"entry":"anime/part-dropped","season":2,"part":2,"released":"2027-01-12"},
+    {"entry":"anime/part-dismissed","season":2,"part":2,"released":"2027-01-13"}
+  ],
+  "found": [
+    {"via":"person","type":"movies","title":"In production","source":"tmdb:movie:1","released":null},
+    {"via":"person","type":"movies","title":"Dated by a director","source":"tmdb:movie:6","released":"2027-07-01"},
+    {"via":"person","type":"movies","title":"Out already","source":"tmdb:movie:7","released":"2026-12-01"},
+    {"via":"person","type":"movies","title":"Not interested","source":"tmdb:movie:4","released":null},
+    {"via":"person","type":"movies","title":"Undated movie","source":"tmdb:movie:5","released":null},
+    {"via":"series","type":"games","series":"Series","title":"Series two","source":"igdb:2","released":null},
+    {"via":"series","type":"games","series":"Series","title":"Series three","source":"igdb:3","released":null}
+  ],
+  "not_interested": [
+    "books/dismissed",
+    "books/dismissed-then-wanted",
+    "shows/season-dismissed#2",
+    "anime/part-dismissed#2.2",
+    "tmdb:movie:4",
+    "igdb:3"
+  ],
+  "coming_soon": [
+    "shows/wanted#2",
+    "anime/part#2.2",
+    "anime/part-of-want#2.2",
+    "books/dismissed-then-wanted",
+    "movies/dated",
+    "shows/two-announced#2",
+    "shows/dropped-then-wanted#2",
+    "shows/no-seasons",
+    "shows/two-announced#3",
+    "shows/typed-in",
+    "movies/undated",
+    "shows/wanted#3"
+  ],
+  "discover": [
+    "games/early-access",
+    "movies/seen-early",
+    "tmdb:movie:6",
+    "shows/two-announced#4",
+    "tmdb:movie:1",
+    "igdb:2",
+    "shows/watched#3"
+  ],
+  "pick": [
+    "movies/out",
+    "shows/wanted",
+    "shows/date-missing",
+    "anime/part-of-want"
+  ],
+  "standing": [
+    {"name":"by the date","seasons":[{"season":1,"released":"2026-12-23","status":null},{"season":2,"released":"2026-12-24","status":null},{"season":3,"released":"2026","status":null},{"season":4,"released":"2026-11","status":null}],"standing":["out","ahead","ahead","out"]},
+    {"name":"an announced season without a date","seasons":[{"season":1,"released":"2025","status":"done"},{"season":2,"released":null,"status":null},{"season":3,"released":null,"status":"want"}],"standing":["out","ahead","ahead"]},
+    {"name":"without a date but with a later season out","seasons":[{"season":1,"released":null,"status":null},{"season":2,"released":"2020","status":null}],"standing":["out","out"]},
+    {"name":"without a date but started","seasons":[{"season":1,"released":null,"status":"done"},{"season":2,"released":null,"status":"in_progress"},{"season":3,"released":null,"status":"dnf"}],"standing":["out","out","out"]},
+    {"name":"typed in without a date","seasons":[{"season":1,"released":null,"status":null,"manual":true},{"season":2,"released":null,"status":"want","manual":true}],"standing":["unknown","unknown"]}
+  ],
+  "show_status": [
+    {"name":"an announced season set Want leaves a watched show Done","seasons":[{"season":1,"released":"2025","status":"done"},{"season":2,"released":null,"status":"want"}],"status":"done"},
+    {"name":"a season typed in without a date counts","seasons":[{"season":1,"released":"2025","status":"done"},{"season":2,"released":null,"status":"want","manual":true}],"status":"want"}
+  ],
+  "tmdb_seasons": [
+    {"name":"an announced season without a date is listed","json":{"status":"Returning Series","seasons":[{"season_number":0,"air_date":"2022-01-01"},{"season_number":1,"air_date":"2022-02-18"},{"season_number":2,"air_date":"2025-01-17"},{"season_number":3,"air_date":null}]},"seasons":[[1,"2022-02-18"],[2,"2025-01-17"],[3,null]]},
+    {"name":"a show that ended announces nothing","json":{"status":"Ended","seasons":[{"season_number":1,"air_date":"2010-01-01"},{"season_number":2,"air_date":null}]},"seasons":[[1,"2010-01-01"]]},
+    {"name":"nor does a canceled one","json":{"status":"Canceled","seasons":[{"season_number":1,"air_date":"2010-01-01"},{"season_number":2,"air_date":null}]},"seasons":[[1,"2010-01-01"]]},
+    {"name":"an old season without a date is listed whatever became of the show","json":{"status":"Ended","seasons":[{"season_number":1,"air_date":null},{"season_number":2,"air_date":"2012-01-01"}]},"seasons":[[1,null],[2,"2012-01-01"]]},
+    {"name":"a season on the air without a date is dated by its last episode","json":{"status":"Returning Series","last_episode_to_air":{"season_number":2,"air_date":"2026-11-30"},"seasons":[{"season_number":1,"air_date":"2025-01-01"},{"season_number":2,"air_date":null}]},"seasons":[[1,"2025-01-01"],[2,"2026"]]},
+    {"name":"an episode group announces nothing","json":{"status":"Returning Series","seasons":[{"season_number":1,"air_date":"2025-01-01"},{"season_number":2,"air_date":null}]},"from":"tmdb:group:5f","seasons":[[1,"2025-01-01"]]}
+  ],
+  "stages": [
+    {"name":"a movie in production","provider":"tmdb","platform":"PC","json":{"id":1,"name":"Title","title":"Title","status":"In Production","release_date":""},"stage":"production","released":null,"listed":true,"person":true,"by_name":false},
+    {"name":"a movie post production","provider":"tmdb","platform":"PC","json":{"id":1,"name":"Title","title":"Title","status":"Post Production","release_date":""},"stage":"production","released":null,"listed":true,"person":true,"by_name":false},
+    {"name":"a movie planned","provider":"tmdb","platform":"PC","json":{"id":1,"name":"Title","title":"Title","status":"Planned","release_date":""},"stage":"planned","released":null,"listed":true,"person":false,"by_name":false},
+    {"name":"a movie rumored","provider":"tmdb","platform":"PC","json":{"id":1,"name":"Title","title":"Title","status":"Rumored","release_date":""},"stage":"planned","released":null,"listed":true,"person":false,"by_name":false},
+    {"name":"a movie released","provider":"tmdb","platform":"PC","json":{"id":1,"name":"Title","title":"Title","status":"Released","release_date":""},"stage":"released","released":null,"listed":true,"person":false,"by_name":false},
+    {"name":"a movie canceled","provider":"tmdb","platform":"PC","json":{"id":1,"name":"Title","title":"Title","status":"Canceled","release_date":""},"stage":"canceled","released":null,"listed":true,"person":false,"by_name":false},
+    {"name":"a game to be decided for the platform","provider":"igdb","platform":"PC","json":{"id":1,"name":"Title","title":"Title","platforms":[{"id":167,"name":"PlayStation 5"},{"id":6,"name":"PC (Microsoft Windows)"}],"release_dates":[{"platform":167,"date_format":7},{"platform":6,"date_format":7}]},"stage":"production","released":null,"listed":true,"person":true,"by_name":true},
+    {"name":"a game to be decided for other platforms only","provider":"igdb","platform":"PC","json":{"id":1,"name":"Title","title":"Title","platforms":[{"id":39,"name":"iOS"}],"release_dates":[{"platform":39,"date_format":7}]},"stage":"production","released":null,"listed":false,"person":false,"by_name":false},
+    {"name":"the same with no default platform","provider":"igdb","platform":null,"json":{"id":1,"name":"Title","title":"Title","platforms":[{"id":39,"name":"iOS"}],"release_dates":[{"platform":39,"date_format":7}]},"stage":"production","released":null,"listed":true,"person":true,"by_name":true},
+    {"name":"a game dated elsewhere and not for the platform","provider":"igdb","platform":"PC","json":{"id":1,"name":"Title","title":"Title","first_release_date":1798675200,"platforms":[{"id":167,"name":"PlayStation 5"},{"id":6,"name":"PC (Microsoft Windows)"}],"release_dates":[{"platform":167,"date":1798675200,"date_format":0},{"platform":6,"date_format":7}]},"stage":"production","released":null,"listed":true,"person":true,"by_name":true},
+    {"name":"a game dated for the platform","provider":"igdb","platform":"PC","json":{"id":1,"name":"Title","title":"Title","first_release_date":1798675200,"platforms":[{"id":6,"name":"PC (Microsoft Windows)"}],"release_dates":[{"platform":6,"date":1798675200,"date_format":0}]},"stage":"production","released":"2026-12-31","listed":true,"person":true,"by_name":true},
+    {"name":"a game that is only a record","provider":"igdb","platform":"PC","json":{"id":1,"name":"Title","title":"Title"},"stage":"planned","released":null,"listed":true,"person":false,"by_name":false},
+    {"name":"a rumored game","provider":"igdb","platform":"PC","json":{"id":1,"name":"Title","title":"Title","game_status":7},"stage":"planned","released":null,"listed":true,"person":false,"by_name":false},
+    {"name":"a canceled game","provider":"igdb","platform":"PC","json":{"id":1,"name":"Title","title":"Title","game_status":6,"platforms":[{"id":6,"name":"PC (Microsoft Windows)"}],"release_dates":[{"platform":6,"date_format":7}]},"stage":"canceled","released":null,"listed":true,"person":false,"by_name":false},
+    {"name":"a canceled game with a date elsewhere","provider":"igdb","platform":"PC","json":{"id":1,"name":"Title","title":"Title","game_status":6,"first_release_date":1798675200,"platforms":[{"id":167,"name":"PlayStation 5"},{"id":6,"name":"PC (Microsoft Windows)"}],"release_dates":[{"platform":167,"date":1798675200,"date_format":0}]},"stage":"canceled","released":null,"listed":true,"person":false,"by_name":false},
+    {"name":"a game in beta without a date","provider":"igdb","platform":"PC","json":{"id":1,"name":"Title","title":"Title","game_status":3,"platforms":[{"id":6,"name":"PC (Microsoft Windows)"}]},"stage":"production","released":null,"listed":true,"person":true,"by_name":true},
+    {"name":"a game whose release was canceled","provider":"igdb","platform":"PC","json":{"id":1,"name":"Title","title":"Title","platforms":[{"id":6,"name":"PC (Microsoft Windows)"}],"release_dates":[{"platform":6,"date_format":7,"status":5}]},"stage":"planned","released":null,"listed":true,"person":false,"by_name":false}
+  ],
+  "series_parts": [
+    {"name":"the next part, though only rumored","coming":false,"parts":[{"stage":"planned","listed":true},{"stage":"planned","listed":true}],"listed":[true,false]},
+    {"name":"not while another part is coming","coming":true,"parts":[{"stage":"planned","listed":true}],"listed":[false]},
+    {"name":"nor while another is in production","coming":false,"parts":[{"stage":"planned","listed":true},{"stage":"production","listed":true}],"listed":[false,true]},
+    {"name":"every part in production, also beside a dated one","coming":true,"parts":[{"stage":"production","listed":true},{"stage":"production","listed":true}],"listed":[true,true]},
+    {"name":"a canceled part is passed over for the one after it","coming":false,"parts":[{"stage":"canceled","listed":true},{"stage":"released","listed":true},null,{"stage":"planned","listed":true}],"listed":[false,false,false,true]},
+    {"name":"a game for other platforms is not the next part","coming":false,"parts":[{"stage":"production","listed":false},{"stage":"planned","listed":true}],"listed":[false,true]}
+  ]
+}

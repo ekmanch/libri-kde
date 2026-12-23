@@ -20,8 +20,11 @@ fn msg(message: Message) -> AppMessage {
 /// The catch-up button for `season`: "Mark seasons 1–28 Done" when an
 /// earlier season is out and not Done.
 pub fn catch_up(entry: &Entry, season: &Season, today: Date) -> Option<(String, AppMessage)> {
-    let earlier = entry.season_list().iter().any(|s| {
-        s.season < season.season && s.is_released_on(today) && s.status != Some(EntryStatus::Done)
+    let seasons = entry.season_list();
+    let earlier = seasons.iter().any(|s| {
+        s.season < season.season
+            && !s.is_ahead(seasons, today)
+            && s.status != Some(EntryStatus::Done)
     });
     if !earlier {
         return None;
@@ -91,7 +94,7 @@ pub fn season_row<'a>(
     let mut name = row![text(season.name()).size(14).font(font::SEMIBOLD)]
         .spacing(8)
         .align_y(Center);
-    if season.is_new() && season.is_released_on(today) {
+    if season.is_new() && season.is_out(entry.season_list(), today) {
         name = name.push(small_badge("New", tokens));
     }
     let words = column![

@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use super::announced::{Announced, Stage, Via};
 use super::http::{self, Http, int_at, objects_at, str_at};
 use super::split::{self, SeasonSpan, SeasonSplit};
 use super::text::{collection_name, pick_by_title_and_year};
@@ -257,35 +258,67 @@ impl Tmdb {
     }
 
     /// A show's seasons with their air dates; season 0 (specials) is left
-    /// out, and a season not dated yet has none.
+    /// out. A season without a date is an announced one, so it is left out
+    /// when the show has ended with nothing dated after it; one with an
+    /// episode on the air already is dated by that episode's year.
     pub fn seasons_of(json: &Value) -> Vec<Season> {
-        objects_at(json, "seasons")
+        let aired = &json["last_episode_to_air"];
+        let on_air = int_at(aired, "season_number").zip(
+            str_at(aired, "air_date")
+                .and_then(Released::parse)
+                .map(|date| Released {
+                    month: None,
+                    day: None,
+                    ..date
+                }),
+        );
+        let mut seasons: Vec<Season> = objects_at(json, "seasons")
             .filter_map(|s| {
                 let number = int_at(s, "season_number").filter(|n| *n > 0)?;
                 Some(Season {
                     season: u32::try_from(number).ok()?,
-                    released: str_at(s, "air_date").and_then(Released::parse),
+                    released: str_at(s, "air_date").and_then(Released::parse).or_else(|| {
+                        on_air
+                            .filter(|(season, _)| *season == number)
+                            .map(|(_, year)| year)
+                    }),
                     status: None,
                     fresh: None,
                     manual: None,
                 })
             })
-            .collect()
+            .collect();
+        if matches!(str_at(json, "status"), Some("Ended" | "Canceled")) {
+            let dated = seasons.iter().filter(|s| s.released.is_some());
+            let last = dated.map(|s| s.season).max().unwrap_or(0);
+            seasons.retain(|s| s.released.is_some() || s.season < last);
+        }
+        seasons
+    }
+
+    /// How far along a movie or a show is, by its own record.
+    pub fn stage_of(json: &Value) -> Stage {
+        match str_at(json, "status") {
+            Some("Released" | "Returning Series" | "Ended") => Stage::Released,
+            Some("In Production" | "Post Production") => Stage::Production,
+            Some("Canceled") => Stage::Canceled,
+            _ => Stage::Planned,
+        }
     }
 
     /// A show's own seasons with their episode counts, specials left out:
     /// the "tmdb:seasons" split, marked long for one season of more than
     /// a hundred episodes (the phone's `seasonSpans`).
     pub fn own_split(json: &Value) -> SeasonSplit {
-        let spans: Vec<SeasonSpan> = objects_at(json, "seasons")
-            .filter_map(|s| {
-                let number = int_at(s, "season_number").filter(|n| *n > 0)?;
-                Some(SeasonSpan::new(
-                    u32::try_from(number).ok()?,
-                    int_at(s, "episode_count").and_then(|n| u32::try_from(n).ok()),
-                    str_at(s, "air_date").and_then(Released::parse),
-                ))
-            })
+        let episodes = |season: u32| {
+            objects_at(json, "seasons")
+                .find(|s| int_at(s, "season_number") == Some(i64::from(season)))
+                .and_then(|s| int_at(s, "episode_count"))
+                .and_then(|n| u32::try_from(n).ok())
+        };
+        let spans: Vec<SeasonSpan> = Tmdb::seasons_of(json)
+            .into_iter()
+            .map(|s| SeasonSpan::new(s.season, episodes(s.season), s.released))
             .collect();
         let long = matches!(spans.as_slice(), [only] if only.episodes.unwrap_or(0) > LONG_RUN);
         SeasonSplit {
@@ -1030,7 +1063,9 @@ impl Source for Tmdb {
 
     /// A person's credits: the movies and shows they acted in, or directed,
     /// created, produced or wrote (`crew_credits`); a company's movies from
-    /// thirty days ago on.
+    /// thirty days ago on. A credit without a date is asked how far along
+    /// it is, and kept only while it is in production; a company's list
+    /// has no titles without a date.
     fn creator_releases(
         &self,
         provider_id: &str,
@@ -1088,11 +1123,43 @@ impl Source for Tmdb {
                 } else {
                     30
                 };
-                is_recent_or_ahead(m.released, today, days)
+                m.released.is_none() || is_recent_or_ahead(m.released, today, days)
             })
             .collect();
-        found.sort_by_key(|m| m.released.map(Released::available_from));
-        Ok(found)
+        let mut kept = Vec::new();
+        for m in found.drain(..) {
+            if m.released.is_none()
+                && !self
+                    .announced(&m.source, None)?
+                    .is_some_and(|a| a.is_listed(Via::Person, false))
+            {
+                continue;
+            }
+            kept.push(m);
+        }
+        kept.sort_by_key(|m| {
+            (
+                m.released.is_none(),
+                m.released.map(Released::available_from),
+            )
+        });
+        Ok(kept)
+    }
+
+    /// The status of `/movie/{id}` or `/tv/{id}`.
+    fn announced(&self, source: &str, _platform: Option<&str>) -> Reply<Option<Announced>> {
+        let (kind, id) = Tmdb::parse(source)?;
+        let json = super::none_if_missing(self.get(&format!("{kind}/{id}"), &[]))?;
+        let date = if kind == "tv" {
+            "first_air_date"
+        } else {
+            "release_date"
+        };
+        Ok(json.map(|json| Announced {
+            stage: Tmdb::stage_of(&json),
+            released: str_at(&json, date).and_then(Released::parse),
+            listed: true,
+        }))
     }
 
     /// A movie's dates by kind, by `/movie/{id}/release_dates`.

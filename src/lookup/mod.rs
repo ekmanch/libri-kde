@@ -9,6 +9,7 @@
 //! (`link_check::snapshot::source_name`); nowhere else.
 
 mod anilist;
+pub mod announced;
 pub mod apple_artists;
 pub mod apple_music;
 mod arm;
@@ -186,6 +187,9 @@ pub struct Match {
     /// on, the platforms named as the form names them. Empty when the
     /// lookup dates the game as a whole. Never stored.
     pub platform_releases: Vec<(String, Released)>,
+    /// A game's stage, which tells one announced without a date from one
+    /// that is only a record. Never stored.
+    pub stage: Option<announced::Stage>,
     /// What a followed person did on a title found through their credits,
     /// when it is not directing or creating: "Executive producer". Never
     /// stored on an entry.
@@ -253,6 +257,7 @@ impl Match {
             edition_year: None,
             searched_platform: None,
             platform_releases: Vec::new(),
+            stage: None,
             credit_role: None,
             record: None,
             duration: None,
@@ -789,6 +794,17 @@ pub trait Source: Send + Sync {
     }
 
     fn series_parts(&self, _source: &str, _name: Option<&str>) -> Reply<Option<SeriesParts>> {
+        Ok(None)
+    }
+
+    /// How far along the title is that a list gives no date for, and for
+    /// a game whether it is for `platform`. `None` when this source
+    /// cannot say.
+    fn announced(
+        &self,
+        _source: &str,
+        _platform: Option<&str>,
+    ) -> Reply<Option<announced::Announced>> {
         Ok(None)
     }
 

@@ -346,13 +346,14 @@ impl SeasonSplit {
                     }
                 };
                 // Only the statuses count, as on the phone: the seasons
-                // they came from are not dated here, so each counts as
-                // out.
+                // they came from are not dated here, and marked manual
+                // none of them reads as announced.
                 let with_status: Vec<Season> = overlapped
                     .iter()
                     .filter(|s| s.status.is_some())
                     .map(|s| Season {
                         status: s.status,
+                        manual: Some(true),
                         ..season(s.season, None)
                     })
                     .collect();
@@ -522,7 +523,7 @@ impl SeasonSplit {
     /// season of the split beyond them is one the source added since.
     pub fn fits(&self, seasons: &[Season], today: Date) -> bool {
         seasons.iter().all(|s| {
-            if s.manual == Some(true) || !s.is_released_on(today) {
+            if s.manual == Some(true) || s.is_ahead(seasons, today) {
                 return true;
             }
             self.seasons
@@ -533,10 +534,14 @@ impl SeasonSplit {
         })
     }
 
-    /// How many seasons this split has beyond `seasons`' highest.
+    /// How many dated seasons this split has beyond `seasons`' highest:
+    /// one only announced says nothing about which split they are in.
     pub fn beyond(&self, seasons: &[Season]) -> usize {
         let highest = seasons.last().map_or(0, |s| s.season);
-        self.seasons.iter().filter(|s| s.season > highest).count()
+        self.seasons
+            .iter()
+            .filter(|s| s.season > highest && s.released.is_some())
+            .count()
     }
 
     /// Of `splits`, the one an entry's `seasons` are in, told by their
@@ -589,12 +594,18 @@ fn agree(a: Option<Released>, b: Option<Released>) -> bool {
 }
 
 /// The seasons of a lookup's list that belong in the library: every
-/// numbered season with a date, in number order, without status or marks
-/// (the phone's `Season.listable`).
-pub fn listable(fetched: &[Season]) -> Vec<Season> {
+/// numbered season, in number order, without status or marks (the phone's
+/// `Season.listable`). One without a date is an announced season (the
+/// sources leave out those that are not), but for the split `from` a TMDB
+/// episode group, which a user made and which announces nothing: there it
+/// needs a dated one after it.
+pub fn listable(fetched: &[Season], from: Option<&str>) -> Vec<Season> {
+    let group = from.is_some_and(|id| id.starts_with(TMDB_GROUP_PREFIX));
+    let dated = fetched.iter().filter(|s| s.released.is_some());
+    let last = dated.map(|s| s.season).max().unwrap_or(0);
     let mut seasons: Vec<Season> = fetched
         .iter()
-        .filter(|s| s.season > 0 && s.released.is_some())
+        .filter(|s| s.season > 0 && (s.released.is_some() || !group || s.season < last))
         .map(|s| season(s.season, s.released))
         .collect();
     seasons.sort_by_key(|s| s.season);
@@ -700,10 +711,9 @@ pub fn in_split(
             },
         }));
     }
-    // Only dated seasons count: an undated one is never added anyway.
     let own = SeasonSplit::new(
         "own",
-        listable(&regular.seasons)
+        listable(&regular.seasons, None)
             .iter()
             .map(|s| SeasonSpan::new(s.season, None, s.released))
             .collect(),
@@ -1448,7 +1458,13 @@ mod tests {
         };
         assert!(three().fits(&[first.clone(), by_hand], today()));
         assert!(three().fits(&[first, super::season(2, released("2027"))], today()));
-        assert!(!three().fits(&[super::season(7, None)], today()));
+        // Nor is one only announced; one that was started is out.
+        assert!(three().fits(&[super::season(7, None)], today()));
+        let started = Season {
+            status: Some(crate::model::EntryStatus::Done),
+            ..super::season(7, None)
+        };
+        assert!(!three().fits(&[started], today()));
         // A season dated by its year alone agrees with the full date.
         assert!(three().fits(&[done(1, "2011"), done(2, "2012-12")], today()));
     }
@@ -1769,6 +1785,11 @@ mod tests {
             Some(crate::model::EntryStatus::InProgress)
         );
         assert_eq!(moved[0].released, arcs.seasons[0].released);
+        // Done and Want merged are Want: a season is not taken for an
+        // announced one because its date is not looked at here.
+        seasons[2].status = Some(crate::model::EntryStatus::Want);
+        let moved = one().seasons_from(&seasons, Some(&three()), today());
+        assert_eq!(status(&moved[0]), Some(crate::model::EntryStatus::Want));
         // With no split to count by, the status of the same number; a
         // season with nothing to take has none.
         let moved = three().seasons_from(&seasons[..1], None, today());

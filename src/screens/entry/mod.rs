@@ -661,7 +661,7 @@ impl SeasonDraft {
         self.released.trim().is_empty() || self.released().is_some()
     }
 
-    fn to_season(&self) -> Season {
+    pub fn to_season(&self) -> Season {
         let changed = self.released.trim() != self.loaded;
         Season {
             season: self.number,
@@ -2107,7 +2107,7 @@ impl Form {
         // by hand; else Season 1 on the match's date for a show filled
         // in from the search alone, which the pick's details replace.
         if self.uses_seasons() {
-            let listed = Form::listable(&found.seasons);
+            let listed = lookup::split::listable(&found.seasons, found.seasons_from.as_deref());
             let by_hand = self.seasons.iter().all(|s| s.manual == Some(true));
             if !listed.is_empty() && (!keep || by_hand || self.seasons_seeded) {
                 self.seasons = listed.iter().map(SeasonDraft::from_season).collect();
@@ -2126,13 +2126,6 @@ impl Form {
                 self.seasons_seeded = true;
             }
         }
-    }
-
-    /// The seasons of a lookup's list a form keeps: every numbered season
-    /// with a date, in number order, without status or marks. Specials
-    /// (season 0) and seasons not dated yet are left out.
-    pub fn listable(fetched: &[Season]) -> Vec<Season> {
-        lookup::split::listable(fetched)
     }
 
     /// Ticks the match's tags the library has and offers the rest: the
@@ -3872,10 +3865,9 @@ fn update_form(form: &mut Form, message: Message, ctx: &Context) -> Option<Vec<O
         }
         Message::SeasonCatchUp(number) => {
             form.season_menu = None;
-            for season in &mut form.seasons {
-                if season.number < number
-                    && season.released().is_none_or(|r| r.is_released_on(today))
-                {
+            let seasons: Vec<Season> = form.seasons.iter().map(SeasonDraft::to_season).collect();
+            for (season, saved) in form.seasons.iter_mut().zip(&seasons) {
+                if season.number < number && !saved.is_ahead(&seasons, today) {
                     season.status = Some(EntryStatus::Done);
                     season.fresh = None;
                 }

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::announced::{Announced, Stage};
 use super::http::{Http, int_at, objects_at, str_at};
 use super::steam::Steam;
 use super::store::JsonFile;
@@ -33,13 +34,13 @@ const TOKEN_MARGIN: i64 = 86_400;
 /// times a year.
 const PLATFORMS_MAX_AGE: i64 = 30 * 86_400;
 
-const FIELDS: &str = "name,first_release_date,summary,cover.image_id,platforms.name,\
+const FIELDS: &str = "name,first_release_date,game_status,summary,cover.image_id,platforms.name,\
     involved_companies.company.name,involved_companies.developer,genres.name,\
     language_supports.language.locale,language_supports.language_support_type,\
     release_dates.platform,release_dates.date,release_dates.date_format,release_dates.status";
 /// `FIELDS` and what ranks a search hit: its platforms' types, how many
 /// ratings it has and the game it is a port of.
-const SEARCH_FIELDS: &str = "name,first_release_date,summary,cover.image_id,platforms.name,\
+const SEARCH_FIELDS: &str = "name,first_release_date,game_status,summary,cover.image_id,platforms.name,\
     involved_companies.company.name,involved_companies.developer,genres.name,\
     language_supports.language.locale,language_supports.language_support_type,\
     release_dates.platform,release_dates.date,release_dates.date_format,release_dates.status,\
@@ -72,6 +73,15 @@ const NOT_FULL: [i64; 6] = [1, 2, 3, 4, 5, 34];
 /// Of those, the ones that put nothing in anyone's hands: offline and
 /// cancelled.
 const NO_RELEASE: [i64; 2] = [4, 5];
+/// IGDB's game statuses that say a game is not coming, and the one that
+/// says it is only a rumor; 0 is released, 2 to 4 are alpha, beta and
+/// early access.
+const OFFLINE: i64 = 5;
+const CANCELED: i64 = 6;
+const RUMORED: i64 = 7;
+const DELISTED: i64 = 8;
+/// IGDB's date format of a release announced without a date.
+const TO_BE_DECIDED: i64 = 7;
 /// IGDB's `language_support_type` id for spoken audio.
 const AUDIO_SUPPORT: i64 = 1;
 /// IGDB's game types that count as a part of a series: a main game, a
@@ -262,7 +272,7 @@ impl Igdb {
         format!("{IMAGES}{COVER_SIZE}/{image_id}.jpg")
     }
 
-    fn hit(game: &Value) -> Option<Match> {
+    pub fn hit(game: &Value) -> Option<Match> {
         let id = int_at(game, "id")?;
         let name = str_at(game, "name")?;
         let developers: Vec<String> = objects_at(game, "involved_companies")
@@ -293,8 +303,40 @@ impl Igdb {
                 })
                 .collect(),
             cover_url: image_id.map(Igdb::cover_url_for),
+            stage: Some(Igdb::stage_of(game)),
             ..Match::new(MediaType::Games, name, format!("igdb:{id}"))
         })
+    }
+
+    /// How far along a game is: IGDB's own status, which few games have
+    /// before they are out; without one a game with a release to come,
+    /// dated or "to be decided", is on its way, and one with none is only
+    /// a record.
+    pub fn stage_of(game: &Value) -> Stage {
+        let rows = || {
+            objects_at(game, "release_dates")
+                .filter(|r| int_at(r, "status").is_none_or(|s| !NO_RELEASE.contains(&s)))
+        };
+        match int_at(game, "game_status") {
+            Some(OFFLINE | CANCELED | DELISTED) => Stage::Canceled,
+            Some(RUMORED) => Stage::Planned,
+            Some(0) => Stage::Released,
+            // Alpha, beta and early access, without a date.
+            Some(_) => Stage::Production,
+            None if game.get("first_release_date").is_some_and(Value::is_number)
+                || rows().any(|r| {
+                    r.get("date").is_some_and(Value::is_number) || Igdb::is_undecided(r)
+                }) =>
+            {
+                Stage::Production
+            }
+            None => Stage::Planned,
+        }
+    }
+
+    /// Whether a release date is IGDB's "TBD".
+    fn is_undecided(row: &Value) -> bool {
+        int_at(row, "date_format") == Some(TO_BE_DECIDED)
     }
 
     /// IGDB's search ranks ports poorly and often leaves them out, so the
@@ -739,9 +781,17 @@ impl Source for Igdb {
         Ok(games.first().and_then(Igdb::hit))
     }
 
+    fn announced(&self, source: &str, platform: Option<&str>) -> Reply<Option<Announced>> {
+        Ok(self
+            .game(source)?
+            .map(|game| Announced::of_game(&game, platform)))
+    }
+
     /// The games the company is involved in with a release on any
-    /// platform from thirty days ago on (a port still to come counts),
-    /// the newest first; packs and updates left out.
+    /// platform from thirty days ago on (a port still to come counts), and
+    /// those with one to be decided that are not out anywhere, or have
+    /// been for a year at most; the newest first, packs and updates left
+    /// out.
     fn creator_releases(
         &self,
         provider_id: &str,
@@ -755,9 +805,12 @@ impl Source for Igdb {
         };
         let epoch = Date::parse("1970-01-01").expect("a date");
         let from = epoch.days_until(today.add_days(-30)) * 86_400;
+        let year = epoch.days_until(today.add_days(-365)) * 86_400;
         let games = self.games(&format!(
             "fields {SEARCH_FIELDS}; where involved_companies.company = {id} & \
-             release_dates.date >= {from} & version_parent = null & game_type != (13, 14); \
+             (release_dates.date >= {from} | (release_dates.date_format = {TO_BE_DECIDED} & \
+             (first_release_date = null | first_release_date >= {year}))) & \
+             version_parent = null & game_type != (13, 14); \
              sort first_release_date desc; limit 50;"
         ))?;
         Ok(games.iter().filter_map(Igdb::hit).collect())

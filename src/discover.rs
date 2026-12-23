@@ -34,10 +34,16 @@
 //! Items already in the library (the same lookup id, a season the show
 //! now has, or the same title) are left out when the page is drawn, so
 //! an entry added on the phone drops its item on the next sync.
-//! A season the library has with a date ahead and no status is listed
-//! whether or not the check recorded it (`State::list_seasons`, as the
-//! phone does): typed in by hand, added by the phone, or lost with the
-//! cache, it is in sight here until it is added.
+//! A season the library has that is still to come, dated or only
+//! announced, and has no status is listed whether or not the check
+//! recorded it (`State::list_library`, as the phone does): typed in by
+//! hand, added by the phone, or lost with the cache, it is in sight here
+//! until it is added. So is a title in the library whose release is ahead
+//! under another status than Want (2026-12-23).
+//!
+//! What has no date is listed last. A missing date alone does not make a
+//! title announced: `lookup::announced` has the rule, by the stage the
+//! provider gives.
 //!
 //! The seasons stage also records the later parts of an anime's seasons
 //! that are still to come (`season_parts`, 2026-12-05; the phone's season
@@ -59,12 +65,15 @@ use serde_json::{Value, json};
 
 use crate::clock::Timestamp;
 use crate::follows::{self, Creator, Kind as Follow};
+use crate::lookup::announced::{self, Announced, Stage, Via};
 use crate::lookup::store::Stores;
-use crate::lookup::{self, FailureKind, FollowKind, Match, Reply, SeriesParts, Service, Source};
+use crate::lookup::{
+    self, FailureKind, FollowKind, Match, Reply, SeriesPart, SeriesParts, Service, Source,
+};
 use crate::model::{
     Date, Entry, EntryStatus, Library, MediaType, Released, Season, Series, tag_display_name,
 };
-use crate::movie_dates::{self, MovieDates};
+use crate::movie_dates::{self, MovieDates, Picked};
 use crate::repo::Operation;
 use crate::season_parts::{self, ComingPart};
 use crate::shared::ReleaseDates;
@@ -84,6 +93,9 @@ pub enum Kind {
     /// A title of another type named after a followed series: the show
     /// Blade Runner 2099 for the Blade Runner movies.
     Franchise { series: String },
+    /// A title in the library, not set Want, whose release is still
+    /// ahead: the entry's id. Read from the library, never recorded.
+    Entry { id: String },
 }
 
 /// A follow that found a title: "Stephen King · Author".
@@ -195,6 +207,9 @@ impl Found {
                     .find(|s| s.season == *number)
                     .is_some_and(|s| s.status.is_some() || e.status == EntryStatus::Want)
             }),
+            Kind::Entry { id } => {
+                (owned.library.entry(id)).is_none_or(|e| e.status == EntryStatus::Want)
+            }
             Kind::Part { .. } | Kind::Creator | Kind::Franchise { .. } => {
                 owned.held.sources.contains(self.source.as_str())
                     || owned
@@ -202,6 +217,16 @@ impl Found {
                         .titles
                         .contains(&(self.media, lookup::text::title_key(&self.title)))
             }
+        }
+    }
+
+    /// The entry the item is of, when that is in the library: a season's
+    /// show, or the title itself.
+    pub fn entry_id(&self) -> Option<&str> {
+        match &self.kind {
+            Kind::Season { show, .. } => Some(show),
+            Kind::Entry { id } => Some(id),
+            Kind::Part { .. } | Kind::Creator | Kind::Franchise { .. } => None,
         }
     }
 
@@ -258,7 +283,7 @@ impl Found {
             self.owner_name.clone()
         } else {
             match (&self.kind, kind) {
-                (Kind::Season { .. }, _) => self.title.clone(),
+                (Kind::Season { .. } | Kind::Entry { .. }, _) => self.title.clone(),
                 (Kind::Part { series } | Kind::Franchise { series }, _) => series.clone(),
                 (Kind::Creator, Follow::Artists) => {
                     self.creator.clone().unwrap_or_else(|| id.to_owned())
@@ -764,12 +789,12 @@ impl Record {
 pub struct State {
     record: Record,
     rows: Vec<Found>,
-    /// The announced seasons the library has that nobody has added
-    /// (`list_seasons`); a row of the record with the same key gives way.
-    seasons: Vec<Found>,
-    /// The library's revision and the day `seasons` are of; `None` once
-    /// the record they are filled in from has changed.
-    seasons_of: Option<(u64, Date)>,
+    /// What the library has on its way that nobody has set Want
+    /// (`list_library`); a row of the record with the same key gives way.
+    own: Vec<Found>,
+    /// The library's revision, the day and the movies' dates `own` is of;
+    /// `None` once the record it is filled in from has changed.
+    own_of: Option<(u64, Date, Picked)>,
     file: Option<PathBuf>,
     pub running: bool,
     /// The run under way, or the last one.
@@ -913,8 +938,8 @@ impl State {
     fn lists_in(&self, owned: &Owned<'_>, settings: &Settings) -> (Vec<&Found>, Vec<&Found>) {
         let library = owned.library;
         let recorded = self.rows.iter();
-        let recorded = recorded.filter(|row| !self.seasons.iter().any(|own| own.key == row.key));
-        (self.seasons.iter())
+        let recorded = recorded.filter(|row| !self.own.iter().any(|own| own.key == row.key));
+        (self.own.iter())
             .chain(recorded)
             .filter(|item| !item.in_owned(owned))
             .filter(|item| !item.is_stale(library, &self.record.splits))
@@ -937,49 +962,56 @@ impl State {
     }
 
     pub fn item(&self, key: &str) -> Option<&Found> {
-        (self.seasons.iter().chain(&self.rows)).find(|item| item.key == key)
+        (self.own.iter().chain(&self.rows)).find(|item| item.key == key)
     }
 
-    /// Gathers the announced seasons of `library` (at `revision`) that
-    /// have no status: Discover lists them from the library itself, so
-    /// none is missed because the check did not record it. A show that is
-    /// Want has its seasons in the library's own list, a dropped one is
-    /// not followed, and an unfollowed one's go with its rows (`lists`).
-    pub fn list_seasons(&mut self, library: &Library, revision: u64, today: Date) {
-        if self.seasons_of == Some((revision, today)) {
+    /// Gathers what `library` (at `revision`) has on its way that is not
+    /// Want: the seasons still to come without a status, and the titles
+    /// whose release is ahead. Discover lists them from the library
+    /// itself, so none is missed because the check did not record it. A
+    /// show that is Want has its seasons in the library's own list, a
+    /// dropped one is not followed, and an unfollowed one's go with its
+    /// rows (`lists`). `picked` dates the movies.
+    pub fn list_library(&mut self, library: &Library, revision: u64, today: Date, picked: &Picked) {
+        if (self.own_of.as_ref())
+            .is_some_and(|(of, day, dates)| (*of, *day) == (revision, today) && dates == picked)
+        {
             return;
         }
-        self.seasons_of = Some((revision, today));
+        self.own_of = Some((revision, today, picked.clone()));
         let mut items = Vec::new();
-        for show in &library.entries {
-            if !show.uses_seasons()
-                || show.seasonal_only
-                || matches!(show.status, EntryStatus::Want | EntryStatus::Dnf)
-            {
+        for entry in &library.entries {
+            if entry.seasonal_only || matches!(entry.status, EntryStatus::Want | EntryStatus::Dnf) {
                 continue;
             }
-            for season in show.season_list() {
-                if let Some(released) = season.released
-                    && season.status.is_none()
-                    && !released.is_released_on(today)
-                {
-                    items.push(self.library_season(show, season.season, released));
+            if !entry.uses_seasons() {
+                // By its first release: a movie seen in the cinema is not
+                // on its way for its digital date.
+                if !entry.is_released_on(today) {
+                    items.push(library_title(entry, picked.released(entry)));
+                }
+                continue;
+            }
+            let seasons = entry.season_list();
+            for season in seasons {
+                if entry.status_of(season).is_none() && season.is_ahead(seasons, today) {
+                    items.push(self.library_season(entry, season.season, season.released));
                 }
             }
         }
-        self.seasons = rows_of(&items);
+        self.own = rows_of(&items);
     }
 
     /// The item of a season the library has: what the check recorded of
     /// it, else what the show says, with the library's date and numbered
     /// in the show's own split.
-    fn library_season(&self, show: &Entry, number: u32, released: Released) -> Found {
+    fn library_season(&self, show: &Entry, number: u32, released: Option<Released>) -> Found {
         let key = crate::upcoming::key_of(&show.id, Some(number));
         let known = self.rows.iter().find(|row| row.key == key).cloned();
         let split =
             (show.seasons_from.clone()).or_else(|| self.record.splits.get(&show.id).cloned());
         Found {
-            released: Some(released),
+            released,
             split,
             ..known.unwrap_or_else(|| Found {
                 media: show.media,
@@ -1021,7 +1053,7 @@ impl State {
             record.checked = Some(now);
         }
         self.rows = rows_of(&record.items);
-        self.seasons_of = None;
+        self.own_of = None;
         self.record = record;
         write_record(&self.record, self.file.as_deref());
     }
@@ -1083,6 +1115,35 @@ impl State {
             (_, 0) => 0.0,
             (done, total) => done as f32 / total as f32,
         }
+    }
+}
+
+/// The item of a title in the library that is not Want, dated `released`.
+fn library_title(entry: &Entry, released: Option<Released>) -> Found {
+    let status = crate::browse::status_label(Some(entry.media), entry.status);
+    Found {
+        media: entry.media,
+        title: entry.title.clone(),
+        sub: None,
+        creator: entry.creator.clone(),
+        released,
+        dates: None,
+        listed: None,
+        why: format!("In your library · {status}"),
+        description: entry.description.clone(),
+        key: entry.id.clone(),
+        source: entry.source.clone().unwrap_or_default(),
+        provider: "your library".into(),
+        cover_url: None,
+        found: entry.added,
+        owner: String::new(),
+        owner_name: String::new(),
+        split: None,
+        kind: Kind::Entry {
+            id: entry.id.clone(),
+        },
+        reasons: Vec::new(),
+        also: Vec::new(),
     }
 }
 
@@ -1745,13 +1806,16 @@ impl<'a> Check<'a> {
                 .clone()
                 .or_else(|| in_split.from.clone())
                 .or_else(|| in_split.found.clone());
-            let coming = self.season_changes(show, &in_split, listed.canceled, writes);
+            let after = self.season_changes(
+                show,
+                &in_split,
+                split_id.as_deref(),
+                listed.canceled,
+                writes,
+            );
             let mut items = Vec::new();
-            for season in coming {
-                let Some(released) = season.released else {
-                    continue;
-                };
-                if released.is_released_on(self.today) {
+            for season in &after {
+                if !season.is_ahead(&after, self.today) {
                     continue;
                 }
                 let key = crate::upcoming::key_of(&show.id, Some(season.season));
@@ -1760,7 +1824,7 @@ impl<'a> Check<'a> {
                     title: show.title.clone(),
                     sub: Some(format!("Season {}", season.season)),
                     creator: show.creator.clone(),
-                    released: Some(released),
+                    released: season.released,
                     dates: None,
                     listed: None,
                     why: format!("Next season of {}", show.title),
@@ -1808,8 +1872,8 @@ impl<'a> Check<'a> {
 
     /// What the lookup's list (`in_split`, the show's seasons as its
     /// split has them now) changes on `show`, as the phone's season check
-    /// decides it: seasons numbered above the show's highest that have a
-    /// date are added, marked new on a show that had seasons (a show
+    /// decides it: seasons numbered above the show's highest, dated or
+    /// only announced (`split::listable`, in the split `from`), are added, marked new on a show that had seasons (a show
     /// that had none gets them quietly, with the split they are in);
     /// seasons not out yet that were not added by hand get the lookup's
     /// date; and such a season missing from the list, or on a show
@@ -1821,18 +1885,22 @@ impl<'a> Check<'a> {
         &mut self,
         show: &Entry,
         in_split: &lookup::split::InSplit,
+        from: Option<&str>,
         canceled: bool,
         writes: bool,
     ) -> Vec<Season> {
         let today = self.today;
         let existing = show.season_list();
         let highest = existing.iter().map(|s| s.season).max().unwrap_or(0);
-        let added: Vec<Season> = lookup::split::listable(&in_split.seasons)
-            .into_iter()
+        let fetched = lookup::split::listable(&in_split.seasons, from);
+        let added: Vec<Season> = fetched
+            .iter()
             .filter(|s| s.season > highest)
+            // Nothing of a canceled show is on its way.
+            .filter(|s| !canceled || !s.is_ahead(&fetched, today))
             .map(|s| Season {
                 fresh: (!existing.is_empty()).then_some(true),
-                ..s
+                ..s.clone()
             })
             .collect();
         let mut after: Vec<Season> = existing.to_vec();
@@ -1849,7 +1917,7 @@ impl<'a> Check<'a> {
             });
         }
         let listed = |number: u32| in_split.seasons.iter().find(|s| s.season == number);
-        let open = |s: &&Season| s.manual != Some(true) && !s.is_released_on(today);
+        let open = |s: &&Season| s.manual != Some(true) && s.is_ahead(existing, today);
         let mut redated = Vec::new();
         for season in existing.iter().filter(open) {
             let date = listed(season.season).and_then(|s| s.released);
@@ -1960,6 +2028,110 @@ impl<'a> Check<'a> {
         }
     }
 
+    /// The parts of a series without a date that Discover lists, by their
+    /// place in `listed`, each with the date its own record has by now
+    /// (`lookup::announced` has the rule). A part in the library
+    /// (`owned`), or one whose provider gives no answer, is not listed.
+    fn undated_parts(
+        &mut self,
+        listed: &[SeriesPart],
+        owned: &[&Entry],
+        media: MediaType,
+    ) -> Result<BTreeMap<usize, Option<Released>>, Stopped> {
+        let today = self.today;
+        let parts = || listed.iter().filter(|part| !part.extra);
+        let coming = parts().any(|p| p.release().is_some_and(|r| !r.is_released_on(today)))
+            || owned.iter().any(|e| {
+                e.status == EntryStatus::Want
+                    && e.standing_by(e.released, today) != crate::model::Standing::Out
+            });
+        // The number of the last part that is out.
+        let out = parts().filter(|p| p.release().is_some_and(|r| r.is_released_on(today)));
+        let out = out.filter_map(|p| p.number).max();
+        let mut undated = Vec::new();
+        for (at, part) in listed.iter().enumerate() {
+            if part.extra || part.release().is_some() || is_owned(owned, part) {
+                continue;
+            }
+            let found = if media == MediaType::Books {
+                self.book_announced(part, out, owned)?
+            } else {
+                self.part_announced(part)?
+            };
+            let found = found.filter(|a| a.released.is_none_or(|r| !r.is_released_on(today)));
+            // A date the list did not have: it is on its way.
+            undated.push((
+                at,
+                found.map(|a| Announced {
+                    stage: match a.stage {
+                        Stage::Canceled => Stage::Canceled,
+                        _ if a.released.is_some() => Stage::Production,
+                        stage => stage,
+                    },
+                    ..a
+                }),
+            ));
+        }
+        let stages: Vec<Option<Announced>> = undated.iter().map(|(_, found)| *found).collect();
+        Ok(undated
+            .into_iter()
+            .zip(announced::undated_parts(coming, &stages))
+            .filter(|(_, listed)| *listed)
+            .map(|((at, found), _)| (at, found.and_then(|a| a.released)))
+            .collect())
+    }
+
+    /// How far along a movie or a game of a series is, by its own record.
+    fn part_announced(&mut self, part: &SeriesPart) -> Result<Option<Announced>, Stopped> {
+        let Some(id) = &part.source else {
+            return Ok(None);
+        };
+        let Some(source) = self.service.source_of(id) else {
+            return Ok(None);
+        };
+        let platform = self.settings.platform.clone();
+        let reply = || source.announced(id, platform.as_deref());
+        Ok(match self.ask(source, "a part's stage", reply)? {
+            Asked::Got(found) => found,
+            _ => None,
+        })
+    }
+
+    /// The same for a book, whose sources give no stage and often no date
+    /// for one long out: it is the next one planned when it is numbered
+    /// after every part that is `out` and no edition of it is found.
+    fn book_announced(
+        &mut self,
+        part: &SeriesPart,
+        out: Option<u32>,
+        owned: &[&Entry],
+    ) -> Result<Option<Announced>, Stopped> {
+        if part.number.is_none() || part.number <= out {
+            return Ok(None);
+        }
+        let creator = part
+            .creator
+            .as_deref()
+            .or_else(|| owned.iter().find_map(|e| e.creator.as_deref()));
+        let mut released = None;
+        for source in self.service.sources_for(MediaType::Books) {
+            let reply = || source.match_title(&part.title, MediaType::Books, None, creator);
+            match self.ask(source, "a book of a series", reply)? {
+                Asked::Got(found) => released = found.and_then(|m| m.released),
+                Asked::Nothing => {}
+                Asked::NoAnswer => return Ok(None),
+            }
+            if released.is_some() {
+                break;
+            }
+        }
+        Ok(Some(Announced {
+            stage: Stage::Planned,
+            released,
+            listed: true,
+        }))
+    }
+
     /// The next part of every followed series: one with a part Done or In
     /// progress (Want alone is not following, as on the phone) and not
     /// unticked; daily with a dated part recorded, else in its share.
@@ -1993,37 +2165,33 @@ impl<'a> Check<'a> {
             let provider = source.map(|s| s.name()).unwrap_or_default();
             let display = Series::display_name(&listed.name);
             let in_library = parts.len();
+            let undated = self.undated_parts(&listed.parts, &parts, media)?;
             let mut items = Vec::new();
-            for part in listed.parts {
-                if part.extra {
+            for (at, part) in listed.parts.into_iter().enumerate() {
+                if part.extra || is_owned(&parts, &part) {
                     continue;
                 }
-                let Some(mut released) = part.release() else {
+                let dated = part.release();
+                if dated.is_none() && !undated.contains_key(&at) {
                     continue;
-                };
-                let out = released.is_released_on(self.today);
+                }
+                let mut released = dated.or_else(|| undated.get(&at).copied().flatten());
+                let out = released.is_some_and(|r| r.is_released_on(self.today));
                 // A book out within the last year may still be to come in
                 // the languages read.
                 let asks_edition = media == MediaType::Books
                     && !self.languages.is_empty()
                     && part.source.is_some()
-                    && (!out
-                        || lookup::is_recent_or_ahead(Some(released), self.today, EDITION_WINDOW));
+                    && dated.is_some()
+                    && (!out || lookup::is_recent_or_ahead(released, self.today, EDITION_WINDOW));
                 // A game out elsewhere within the last year may still be
                 // to come on the default platform.
                 let asks_platform = media == MediaType::Games
                     && self.settings.platform.is_some()
                     && part.source.is_some()
-                    && (!out
-                        || lookup::is_recent_or_ahead(Some(released), self.today, EDITION_WINDOW));
+                    && dated.is_some()
+                    && (!out || lookup::is_recent_or_ahead(released, self.today, EDITION_WINDOW));
                 if out && !asks_edition && !asks_platform {
-                    continue;
-                }
-                let owned = parts.iter().any(|p| {
-                    (part.source.is_some() && p.source == part.source)
-                        || lookup::text::same_title(&p.title, &part.title)
-                });
-                if owned {
                     continue;
                 }
                 if asks_edition
@@ -2033,17 +2201,19 @@ impl<'a> Check<'a> {
                     if !edition.in_languages {
                         continue;
                     }
-                    released = edition.released.unwrap_or(released);
+                    released = edition.released.or(released);
                 }
                 // A game is dated by the default platform when it is
                 // listed for it: no date while it has none there.
-                let mut released = Some(released);
                 if asks_platform
                     && let Some(part_source) = &part.source
                     && let Some(games) = self.service.source_of(part_source)
                     && let Asked::Got(Some(game)) =
                         self.ask(games, "a game's release", || games.game(part_source))?
                 {
+                    if game.stage == Some(Stage::Canceled) {
+                        continue;
+                    }
                     released = game.released_for(self.settings.platform.as_deref());
                 }
                 if released.is_some_and(|r| r.is_released_on(self.today)) {
@@ -2105,8 +2275,9 @@ impl<'a> Check<'a> {
     /// searching (`is_searched`) is searched by name in the other types,
     /// daily with a dated title recorded, else in its share. A hit is kept
     /// when its title holds the name as whole words, it is still ahead (a
-    /// show also for thirty days after its start), and it is not a part of
-    /// the series or in the library. A book needs an edition in the
+    /// show also for thirty days after its start; without a date only a
+    /// game, `lookup::announced`), and it is not a part of the series or in
+    /// the library. A book needs an edition in the
     /// languages read.
     fn franchises(&mut self, ask: bool) -> Result<(), Stopped> {
         let library = self.library;
@@ -2165,12 +2336,21 @@ impl<'a> Check<'a> {
                         self.failed(source.name(), "titles named after a series", failure);
                     }
                     for mut hit in hits.matches {
+                        // A game without a date for the owner's platform.
+                        let platform = self.settings.platform.as_deref();
+                        let undated = media == MediaType::Games
+                            && Announced::of_game(&hit, platform).is_listed(Via::Name, true);
+                        let today = self.today;
+                        let ahead = |released: Option<Released>| match released {
+                            None => undated,
+                            _ => lookup::is_recent_or_ahead(released, today, window),
+                        };
                         if hit.media != media
                             || !lookup::text::names_series(&hit.title, &display)
                             || owned.contains(hit.source.as_str())
                             || listed.contains(&hit.source)
                             || items.iter().any(|item| item.key == hit.source)
-                            || !lookup::is_recent_or_ahead(hit.released, self.today, window)
+                            || !ahead(hit.released)
                         {
                             continue;
                         }
@@ -2185,7 +2365,10 @@ impl<'a> Check<'a> {
                                 }
                             }
                         } else if media == MediaType::Games {
-                            hit.released = hit.released_for(self.settings.platform.as_deref());
+                            if hit.stage == Some(Stage::Canceled) {
+                                continue;
+                            }
+                            hit.released = hit.released_for(platform);
                         } else if media == MediaType::Movies {
                             let reply = || source.movie_dates(&hit.source);
                             if let Asked::Got(Some(found)) =
@@ -2196,7 +2379,7 @@ impl<'a> Check<'a> {
                                 dates = Some(found);
                             }
                         }
-                        if !lookup::is_recent_or_ahead(hit.released, self.today, window) {
+                        if !ahead(hit.released) {
                             continue;
                         }
                         items.push(Found {
@@ -2498,7 +2681,14 @@ impl<'a> Check<'a> {
                     }
                 }
             } else if hit.media == MediaType::Games {
-                hit.released = hit.released_for(self.settings.platform.as_deref());
+                let platform = self.settings.platform.as_deref();
+                let found = Announced::of_game(&hit, platform);
+                if hit.stage == Some(Stage::Canceled)
+                    || (found.released.is_none() && !found.is_listed(Via::Person, true))
+                {
+                    continue;
+                }
+                hit.released = found.released;
             } else if hit.media == MediaType::Movies {
                 let reply = || source.movie_dates(&hit.source);
                 if let Asked::Got(Some(found)) = self.ask(source, "a movie's dates", reply)?
@@ -2548,6 +2738,14 @@ impl<'a> Check<'a> {
         self.answered(&key, items);
         Ok(())
     }
+}
+
+/// Whether a part of a series is one of its entries in the library.
+fn is_owned(owned: &[&Entry], part: &SeriesPart) -> bool {
+    owned.iter().any(|e| {
+        (part.source.is_some() && e.source == part.source)
+            || lookup::text::same_title(&e.title, &part.title)
+    })
 }
 
 /// What the search for titles named after the series `owner` is recorded
@@ -4287,5 +4485,49 @@ mod tests {
                 record = next;
             }
         }
+    }
+
+    /// The cases the phone runs too: what Discover lists of the library
+    /// and of what the check found.
+    #[test]
+    fn the_shared_cases_give_the_same_rows_as_on_the_phone() {
+        use crate::upcoming::{SortKey, compare};
+        let json = fixtures::coming_titles();
+        let today = fixtures::coming_today();
+        let (library, _) = fixtures::coming_library();
+        let found: Vec<Found> = (json["found"].as_array().unwrap().iter())
+            .map(|row| {
+                let text = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
+                Found {
+                    media: serde_json::from_value(row["type"].clone()).unwrap(),
+                    title: text("title"),
+                    released: row["released"].as_str().and_then(Released::parse),
+                    key: text("source"),
+                    source: text("source"),
+                    kind: match row["series"].as_str() {
+                        Some(series) => Kind::Part {
+                            series: series.into(),
+                        },
+                        None => Kind::Creator,
+                    },
+                    ..library_title(&library.entries[0], None)
+                }
+            })
+            .filter(|found| found.is_kept_on(today))
+            .collect();
+        let mut state = State {
+            rows: rows_of(&found),
+            ..State::default()
+        };
+        state.list_library(&library, 1, today, &Picked::default());
+        let mut settings = Settings::default();
+        settings.not_interested = serde_json::from_value(json["not_interested"].clone()).unwrap();
+        let mut rows = state.visible(&library, &settings);
+        rows.sort_by(|a, b| {
+            let key = |found: &Found| SortKey::of(found.date());
+            compare(key(a), &a.title, key(b), &b.title)
+        });
+        let keys: Vec<&str> = rows.iter().map(|found| found.key.as_str()).collect();
+        assert_eq!(json!(keys), json["discover"]);
     }
 }

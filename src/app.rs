@@ -3421,8 +3421,12 @@ impl App {
             self.shared.settings.release_dates,
         );
         self.discover.list_by(self.shared.settings.release_dates);
-        self.discover
-            .list_seasons(self.repo.library(), self.repo.revision(), self.today);
+        self.discover.list_library(
+            self.repo.library(),
+            self.repo.revision(),
+            self.today,
+            &self.library.picked,
+        );
         let coming = &mut self.library.coming;
         if coming.parts != self.season_parts {
             coming.parts = self.season_parts.clone();
@@ -5018,7 +5022,19 @@ impl App {
                     .update(library::Message::HideFound(key.to_owned()));
                 Task::none()
             }
-            _ => {
+            // In the library already: it is set Want.
+            discover::Kind::Entry { id } => {
+                self.apply(Operation::SetStatus {
+                    id: id.clone(),
+                    status: crate::model::EntryStatus::Want,
+                });
+                self.library
+                    .update(library::Message::HideFound(key.to_owned()));
+                Task::none()
+            }
+            discover::Kind::Part { .. }
+            | discover::Kind::Creator
+            | discover::Kind::Franchise { .. } => {
                 let mut probe =
                     lookup::Match::new(found.media, found.title.clone(), found.source.clone());
                 probe.creator = found.creator.clone();

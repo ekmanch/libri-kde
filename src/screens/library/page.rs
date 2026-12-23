@@ -197,7 +197,9 @@ fn episodes_view<'a>(
     let full_date = season
         .released
         .is_some_and(|r| r.month.is_some() && r.day.is_some());
-    let line = if !season.is_released_on(today) {
+    let line = if season.released.is_none() {
+        format!("{} · {count} {plural}", season.date_label(today))
+    } else if season.is_ahead(entry.season_list(), today) {
         format!("Coming {} · {count} {plural}", date_of(season, today))
     } else if !full_date || one_day || first.is_none() {
         format!("{} · {count} {plural}", date_of(season, today))

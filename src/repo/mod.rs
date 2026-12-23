@@ -985,15 +985,20 @@ pub fn carry_over_status(seasons: Vec<Season>, status: EntryStatus, today: Date)
             })
             .collect();
     }
-    let out = seasons.iter().filter(|s| s.is_released_on(today));
-    let Some(latest) = out.map(|s| s.season).max() else {
+    let ahead: Vec<bool> = seasons
+        .iter()
+        .map(|s| s.is_ahead(&seasons, today))
+        .collect();
+    let out = seasons.iter().zip(&ahead).filter(|(_, ahead)| !**ahead);
+    let Some(latest) = out.map(|(s, _)| s.season).max() else {
         return seasons;
     };
     let whole = matches!(status, EntryStatus::Want | EntryStatus::Done);
     seasons
         .into_iter()
-        .map(|s| {
-            if !s.is_released_on(today) {
+        .zip(ahead)
+        .map(|(s, ahead)| {
+            if ahead {
                 s
             } else if whole || s.season == latest {
                 Season {

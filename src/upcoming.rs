@@ -4,11 +4,12 @@
 //! the phone's Library › Coming soon: Library tab, rule for rule
 //! (`lib/features/library/upcoming.dart` and `home_sections.dart`;
 //! owner's decision, 2026-11-07, after the mockup's order put every
-//! year-only date after every month). Each entry is one row: a show or an
-//! anime series its nearest coming season ("Title · Season N"), wanted
-//! when the show or that season is Want; any other entry its own release
-//! when that is still ahead, wanted when the entry is Want; and an entry
-//! set Want with no date at all a "Date not set" row. Seasonal-only
+//! year-only date after every month; both apps run `coming_titles.json`).
+//! Listed is everything set Want that is not out (2026-12-23): every
+//! season of a show or an anime series still to come, dated or only
+//! announced ("Title · Season N"), when the season is Want, or not set in
+//! a show that is; any other entry until its release; and, as a "Date not
+//! set" row, an entry nothing says is out ([`Standing`]). Seasonal-only
 //! entries stay out, as in every main list. The order is by the first day
 //! the release counts as out (`Released::available_from`: a month's exact
 //! dates before the month alone, a year alone after that year's months),
@@ -29,7 +30,7 @@ use crate::movie_dates::Picked;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
-use crate::model::{Date, Entry, EntryStatus, Library, MediaType, Released, Season};
+use crate::model::{Date, Entry, EntryStatus, Library, MediaType, Released, Season, Standing};
 use crate::season_parts::{self, ComingPart};
 
 /// What the lists of what is coming read beside the library: the later
@@ -217,14 +218,17 @@ fn wants_part(season: &Season) -> bool {
 }
 
 /// The same for a part of `season` of the show `entry`: a season not set
-/// counts too while the show itself is not dropped and another season of
-/// it is wanted (a season a re-split brought in without a status, or the
-/// check added since: new episodes of something watched all the same).
+/// counts too while the show wants its new episodes (a season a re-split
+/// brought in without a status, or the check added since).
 fn wants_part_of(entry: &Entry, season: &Season) -> bool {
-    wants_part(season)
-        || (season.status.is_none()
-            && entry.status != EntryStatus::Dnf
-            && entry.season_list().iter().any(wants_part))
+    wants_part(season) || (season.status.is_none() && wants_episodes(entry))
+}
+
+/// Whether new episodes of the show `entry` are ones the owner asked for:
+/// it is not dropped, and the show or a season of it is wanted.
+fn wants_episodes(entry: &Entry) -> bool {
+    entry.status == EntryStatus::Want
+        || (entry.status != EntryStatus::Dnf && entry.season_list().iter().any(wants_part))
 }
 
 /// The rows of the recorded parts: each part whose show and season are
@@ -243,8 +247,8 @@ fn part_rows<'a>(
         };
         let seasons = entry.season_list();
         let wanted = if part.is_unplaced() {
-            // New episodes the split has no season for: wanted when a
-            // season of the show is, unless the show has a season of its
+            // New episodes the split has no season for: wanted when the
+            // show or a season of it is, unless the show has a season of its
             // own coming on that date by now (the phone's
             // `wantsNewEpisodes` and `comingPartItems`).
             let placed = seasons.iter().any(|s| {
@@ -252,7 +256,7 @@ fn part_rows<'a>(
                     !r.is_released_on(today) && season_parts::same_release(part.released, r)
                 })
             });
-            !placed && entry.status != EntryStatus::Dnf && seasons.iter().any(wants_part)
+            !placed && wants_episodes(entry)
         } else {
             let mut seasons = seasons.iter();
             seasons
@@ -293,23 +297,35 @@ pub fn library_upcoming<'a>(
 ) -> Vec<Upcoming<'a>> {
     let mut rows = part_rows(library, today, coming, false);
     for entry in &library.entries {
-        if entry.seasonal_only {
-            continue;
+        if !entry.seasonal_only {
+            rows.extend(entry_rows(entry, today, picked));
         }
-        if entry.uses_seasons() {
-            // The nearest coming season that is wanted: the show or the
-            // season is Want. One before it that nobody added is
-            // Discover's, and does not hide the one that was.
-            let wanted = |s: &&Season| {
-                entry.status == EntryStatus::Want || s.status == Some(EntryStatus::Want)
+    }
+    sort(&mut rows);
+    rows
+}
+
+/// What of `entry` is wanted and not out: a row for each such season of a
+/// show or an anime series, else one for the entry itself. A season's own
+/// status decides, else its show's; one nothing is known of (typed in
+/// without a date) only when it is set Want itself.
+fn entry_rows<'a>(entry: &'a Entry, today: Date, picked: &Picked) -> Vec<Upcoming<'a>> {
+    let wanted = entry.status == EntryStatus::Want;
+    let mut rows = Vec::new();
+    let seasons = entry.season_list();
+    if entry.uses_seasons() {
+        let mut out = false;
+        for season in seasons {
+            let own = entry.status_of(season);
+            let listed = match season.standing(seasons, today) {
+                Standing::Out => {
+                    out = true;
+                    false
+                }
+                Standing::Ahead => own.map_or(wanted, |s| s == EntryStatus::Want),
+                Standing::Unknown => own == Some(EntryStatus::Want),
             };
-            let next = entry
-                .season_list()
-                .iter()
-                .filter(|s| s.released.is_some_and(|r| !r.is_released_on(today)))
-                .filter(wanted)
-                .min_by_key(|s| s.released.map(Released::available_from));
-            if let Some(season) = next {
+            if listed {
                 rows.push(Upcoming {
                     entry,
                     season: Some(season.season),
@@ -317,38 +333,43 @@ pub fn library_upcoming<'a>(
                     released: season.released,
                 });
             }
-            continue;
         }
-        if entry.status != EntryStatus::Want {
-            continue;
-        }
-        // A movie by the date Settings › Movies › Release dates picks.
-        match picked.released(entry) {
-            Some(released) if released.is_released_on(today) => {}
-            released => rows.push(Upcoming {
-                entry,
-                season: None,
-                part: None,
-                released,
-            }),
+        if out || !rows.is_empty() {
+            return rows;
         }
     }
-    sort(&mut rows);
+    // A movie by the date Settings › Movies › Release dates picks.
+    let released = picked.released(entry);
+    if wanted && entry.standing_by(released, today) != Standing::Out {
+        rows.push(Upcoming {
+            entry,
+            season: None,
+            part: None,
+            released,
+        });
+    }
     rows
 }
 
+/// Whether something of `entry` is wanted and not out: the filter "Not
+/// released yet", which finds what the lists above hold.
+pub fn is_coming(entry: &Entry, today: Date, picked: &Picked) -> bool {
+    !entry_rows(entry, today, picked).is_empty()
+}
+
 /// Whether there is something of `entry` to start today, for Pick
-/// something: a title that is out by the date it goes by, a show or an
-/// anime series with a season out that is not finished or dropped. No
-/// date is not out: such a title is a "Date not set" row above.
+/// something: a title known to be out by the date it goes by, a show or
+/// an anime series with a season out that is not finished or dropped. One
+/// without a date is not known to be out until it was started.
 pub fn can_start(entry: &Entry, today: Date, picked: &Picked) -> bool {
-    let out = |released: Option<Released>| released.is_some_and(|r| r.is_released_on(today));
-    if entry.uses_seasons() && !entry.season_list().is_empty() {
-        return entry.season_list().iter().any(|s| {
-            out(s.released) && !matches!(s.status, Some(EntryStatus::Done | EntryStatus::Dnf))
+    let seasons = entry.season_list();
+    if entry.uses_seasons() && !seasons.is_empty() {
+        return seasons.iter().any(|s| {
+            s.is_out(seasons, today)
+                && !matches!(s.status, Some(EntryStatus::Done | EntryStatus::Dnf))
         });
     }
-    out(picked.released(entry))
+    entry.standing_by(picked.released(entry), today) == Standing::Out
 }
 
 /// The rows of `media` alone.
@@ -374,7 +395,7 @@ pub fn compare(a: SortKey, a_title: &str, b: SortKey, b_title: &str) -> Ordering
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures;
+    use crate::fixtures::{self, coming_titles};
     use crate::model::codec;
 
     fn today() -> Date {
@@ -625,5 +646,30 @@ mod tests {
         let show = library.entries.iter_mut().find(|e| e.id == ANIME).unwrap();
         show.status = EntryStatus::Dnf;
         assert_eq!(keys(&library, &coming, today()), [both[1].clone()]);
+    }
+
+    /// The cases the phone runs too: the list, what Pick something may
+    /// suggest and the "Not released yet" filter, which finds the same.
+    #[test]
+    fn the_shared_cases_give_the_same_list_as_on_the_phone() {
+        let json = coming_titles();
+        let today = fixtures::coming_today();
+        let (library, coming) = fixtures::coming_library();
+        let picked = Picked::default();
+        let rows = library_upcoming(&library, today, &picked, &coming);
+        let keys: Vec<String> = rows.iter().map(Upcoming::key).collect();
+        assert_eq!(serde_json::json!(keys), json["coming_soon"]);
+        let ids = |test: &dyn Fn(&Entry) -> bool| -> Vec<&str> {
+            let entries = library.entries.iter().filter(|e| test(e));
+            entries.map(|e| e.id.as_str()).collect()
+        };
+        let pick = ids(&|e| e.status == EntryStatus::Want && can_start(e, today, &picked));
+        assert_eq!(serde_json::json!(pick), json["pick"]);
+        for entry in library.entries.iter().filter(|e| !e.seasonal_only) {
+            let listed = rows
+                .iter()
+                .any(|r| r.entry.id == entry.id && r.part.is_none());
+            assert_eq!(is_coming(entry, today, &picked), listed, "{}", entry.id);
+        }
     }
 }

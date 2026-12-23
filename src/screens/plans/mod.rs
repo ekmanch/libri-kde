@@ -1098,9 +1098,10 @@ fn toggle_done(app: &mut App, plan: String, entry: String, done: bool) {
                 // An only season is the show, out or not.
                 let only = seasons.len() == 1;
                 let seasons = seasons
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(|mut season| {
-                        if only || season.is_released_on(today) {
+                        if only || !season.is_ahead(&seasons, today) {
                             season.status = Some(EntryStatus::Done);
                             season.fresh = None;
                         }

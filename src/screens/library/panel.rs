@@ -1159,6 +1159,9 @@ mod tests {
             .clone();
         assert!(can_start(&movie, app.today, &picked));
         movie.released = None;
+        // Seen, so it is out whatever its date says.
+        assert!(can_start(&movie, app.today, &picked));
+        movie.status = EntryStatus::Want;
         assert!(!can_start(&movie, app.today, &picked));
     }
 

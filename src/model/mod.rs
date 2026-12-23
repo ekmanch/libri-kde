@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 pub use date::{Date, Released};
 pub use entry::{
-    BookFormat, DiscNames, Entry, EntryKind, EntryStatus, MediaType, Season, Series, TagPicks,
-    Track,
+    BookFormat, DiscNames, Entry, EntryKind, EntryStatus, MediaType, Season, Series, Standing,
+    TagPicks, Track,
 };
 pub use plan::{Plan, PlanItem, PlanWhen};
 pub use tag::{TagCategory, sort_tags, tag_display_name, tag_label, tag_sort_key};

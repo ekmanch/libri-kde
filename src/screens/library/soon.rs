@@ -34,7 +34,7 @@ use super::{Message, State, View, entries, menu, panel, rail};
 use crate::animation::Spring;
 use crate::app::{App, Message as AppMessage};
 use crate::artwork::Wants;
-use crate::discover::{Found, Kind};
+use crate::discover::Found;
 use crate::model::{Date, Entry, Library, MediaType, Released};
 use crate::screens::{entry, following};
 use crate::theme::{self, Tokens, font};
@@ -535,24 +535,24 @@ fn image_url<'a>(app: &'a App, row: &SoonRow<'a>) -> Option<&'a str> {
 /// The URL of a Discover item's picture, once known: its own, or for a
 /// season its show's cover.
 pub fn found_cover_url<'a>(app: &'a App, found: &'a Found) -> Option<&'a str> {
-    match (&found.cover_url, &found.kind) {
+    match (&found.cover_url, found.entry_id()) {
         (Some(url), _) => Some(url.as_str()),
-        (None, Kind::Season { show, .. }) => app
+        (None, Some(id)) => app
             .repo
             .library()
-            .entry(show)
+            .entry(id)
             .and_then(|entry| app.artwork.cover_url(entry)),
-        _ => None,
+        (None, None) => None,
     }
 }
 
 /// A Discover item's picture: its cover URL, or for a season its show's
 /// cover.
 pub fn want_found(found: &Found, wants: &mut Wants) {
-    match (&found.cover_url, &found.kind) {
+    match (&found.cover_url, found.entry_id()) {
         (Some(url), _) => wants.images.push(url.clone()),
-        (None, Kind::Season { show, .. }) => wants.covers.push(show.clone()),
-        _ => {}
+        (None, Some(id)) => wants.covers.push(id.to_owned()),
+        (None, None) => {}
     }
 }
 
@@ -571,24 +571,21 @@ pub fn popover_wanted(app: &App, wants: &mut Wants) {
 
 /// A Discover item's image, once fetched: by its URL, or its show's cover.
 fn found_image(app: &App, found: &Found) -> Option<iced::widget::image::Handle> {
-    match (&found.cover_url, &found.kind) {
+    match (&found.cover_url, found.entry_id()) {
         (Some(url), _) => app.artwork.image(url),
-        (None, Kind::Season { show, .. }) => app
+        (None, Some(id)) => app
             .repo
             .library()
-            .entry(show)
+            .entry(id)
             .and_then(|entry| app.artwork.cover(entry)),
-        _ => None,
+        (None, None) => None,
     }
 }
 
 /// The placeholder tint of a Discover item: its show's for a season, else
 /// one picked from its key.
 pub fn found_tint(found: &Found) -> Color {
-    match &found.kind {
-        Kind::Season { show, .. } => theme::cover_color(show),
-        _ => theme::cover_color(&found.key),
-    }
+    theme::cover_color(found.entry_id().unwrap_or(&found.key))
 }
 
 /// What the page says of the check while Settings › Discover has it off.
@@ -2220,6 +2217,7 @@ mod tests {
     use super::*;
     use crate::app::{App, KeyPress};
     use crate::browse::Section;
+    use crate::discover::Kind;
     use crate::model::EntryStatus;
     use crate::screens::Screen;
 

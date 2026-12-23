@@ -17,7 +17,9 @@ use super::{
 use crate::app::{App, Message as AppMessage};
 use crate::browse;
 use crate::lookup::{self, ArtistHit, GamePlatform, Match, MusicScope, songs};
-use crate::model::{BookFormat, EntryKind, EntryStatus, MediaType, TagCategory, text as rules};
+use crate::model::{
+    BookFormat, EntryKind, EntryStatus, MediaType, Season, TagCategory, text as rules,
+};
 use crate::screens::entry::SeasonDraft;
 use crate::tags::PickerState;
 use crate::theme::{self, Tokens, font};
@@ -1959,10 +1961,9 @@ fn season_line<'a>(
         );
     }
     if several {
-        let earlier = form.seasons.iter().any(|s| {
-            s.number < number
-                && s.released().is_none_or(|r| r.is_released_on(today))
-                && s.status != Some(EntryStatus::Done)
+        let seasons: Vec<Season> = form.seasons.iter().map(SeasonDraft::to_season).collect();
+        let earlier = seasons.iter().any(|s| {
+            s.season < number && !s.is_ahead(&seasons, today) && s.status != Some(EntryStatus::Done)
         });
         let catch_up = earlier.then(|| {
             let done = browse::status_label(Some(form.media), EntryStatus::Done);

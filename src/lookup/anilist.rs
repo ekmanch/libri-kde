@@ -595,10 +595,23 @@ impl AniList {
     /// One season per group, dated by its first part's start (the phone's
     /// `chainSeasons`).
     pub fn chain_seasons(chain: &[AniNode]) -> Vec<Season> {
-        AniList::season_groups(chain)
+        let groups = AniList::season_groups(chain);
+        AniList::listed(groups.iter().map(|group| group[0]).collect())
+    }
+
+    /// The seasons these entries start, numbered in their order. One
+    /// without a date is listed while it is announced, or when a later one
+    /// is dated; AniList calls the rest canceled, finished or airing, and
+    /// their numbers stay theirs.
+    fn listed(starts: Vec<&AniNode>) -> Vec<Season> {
+        let last = starts.iter().rposition(|node| node.start.is_some());
+        let announced =
+            |node: &AniNode| matches!(node.status.as_deref(), None | Some("NOT_YET_RELEASED"));
+        starts
             .iter()
             .enumerate()
-            .map(|(i, group)| season(i, group[0].start))
+            .filter(|(i, node)| node.start.is_some() || Some(*i) < last || announced(node))
+            .map(|(i, node)| season(i, node.start))
             .collect()
     }
 
@@ -1104,13 +1117,8 @@ impl Source for AniList {
         let id = AniList::parse(source)?;
         if from == split::ANILIST_PARTS {
             let chain = self.chain_within(id, Some(CHAIN_AGE))?;
-            let entries = AniList::season_entries(&chain);
             return Ok(Some(ShowSeasons {
-                seasons: entries
-                    .iter()
-                    .enumerate()
-                    .map(|(i, node)| season(i, node.start))
-                    .collect(),
+                seasons: AniList::listed(AniList::season_entries(&chain)),
                 canceled: canceled(&chain),
                 kind: Some(EntryKind::Series),
             }));

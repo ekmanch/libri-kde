@@ -115,7 +115,7 @@ impl Filter {
 
     /// `matches`, with the movies' picked dates for "not released".
     pub fn matches_by(&self, entry: &Entry, today: Date, picked: &Picked) -> bool {
-        if self.not_released && !is_coming(entry, today, picked) {
+        if self.not_released && !upcoming::is_coming(entry, today, picked) {
             return false;
         }
         if self.recent && entry.added < today.month_before() {
@@ -1165,12 +1165,6 @@ pub fn status_label(media: Option<MediaType>, status: EntryStatus) -> &'static s
         EntryStatus::Done => "Done",
         EntryStatus::Dnf => "DNF",
     }
-}
-
-/// Wanted and not released yet, whatever the date's precision; a movie
-/// by the date Settings › Movies › Release dates picks.
-pub fn is_coming(entry: &Entry, today: Date, picked: &Picked) -> bool {
-    entry.status == EntryStatus::Want && !picked.is_released_on(entry, today)
 }
 
 /// The status chips for the picked types: a status shows when any of them

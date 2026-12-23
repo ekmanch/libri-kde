@@ -416,8 +416,11 @@ pub fn items(app: &App, target: &Target) -> Option<(String, Vec<Item>)> {
                 return None;
             }
             let add = match found.kind {
-                // A season goes onto its show at once.
-                crate::discover::Kind::Season { .. } => "Add to library",
+                // A season goes onto its show at once, and a title in the
+                // library is set Want.
+                crate::discover::Kind::Season { .. } | crate::discover::Kind::Entry { .. } => {
+                    "Add to library"
+                }
                 _ => "Add to library…",
             };
             let mut items = vec![

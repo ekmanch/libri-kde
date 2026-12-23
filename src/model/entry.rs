@@ -291,6 +291,17 @@ impl Entry {
         self.released.is_none_or(|r| r.is_released_on(today))
     }
 
+    /// Whether the entry is out, going by `released` (its own date, or
+    /// the one Settings picks for a movie). Without a date it is out once
+    /// it was started, and not known otherwise.
+    pub fn standing_by(&self, released: Option<Released>, today: Date) -> Standing {
+        match released {
+            Some(released) => Standing::of(released, today),
+            None if is_started(Some(self.status)) => Standing::Out,
+            None => Standing::Unknown,
+        }
+    }
+
     /// Whether the entry keeps its dates and statuses in seasons: a show,
     /// or an anime series.
     pub fn uses_seasons(&self) -> bool {
@@ -316,9 +327,10 @@ impl Entry {
     /// Whether a season the daily check added is out and still unset, so
     /// the row and the inspector show "New season".
     pub fn has_new_season(&self, today: Date) -> bool {
-        self.season_list()
+        let seasons = self.season_list();
+        seasons
             .iter()
-            .any(|s| s.is_new() && s.is_released_on(today))
+            .any(|s| s.is_new() && s.is_out(seasons, today))
     }
 
     /// The years a show ran, first to last season out ("2022–2026", or
@@ -331,7 +343,7 @@ impl Entry {
         }
         let out: Vec<u16> = seasons
             .iter()
-            .filter(|s| s.is_released_on(today))
+            .filter(|s| s.is_out(seasons, today))
             .filter_map(|s| s.released.map(|r| r.year))
             .collect();
         match (out.first(), out.last()) {
@@ -494,15 +506,77 @@ pub struct Season {
     pub manual: Option<bool>,
 }
 
+/// Whether something is out. A missing date alone says neither: what
+/// does is the status, the seasons after it, and where it came from
+/// ([`Season::standing`], [`Entry::standing_by`]). The phone has the same
+/// rule (`Standing` in `season.dart`); both run `coming_titles.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// Out: something of it can be started.
+    Out,
+    /// Announced and still to come, with a date or without one.
+    Ahead,
+    /// No date and nothing else to tell by.
+    Unknown,
+}
+
+impl Standing {
+    /// By a date alone.
+    pub fn of(released: Released, today: Date) -> Standing {
+        if released.is_released_on(today) {
+            Standing::Out
+        } else {
+            Standing::Ahead
+        }
+    }
+}
+
+/// Whether a status says the title was started, so it is out whatever its
+/// date says.
+fn is_started(status: Option<EntryStatus>) -> bool {
+    matches!(
+        status,
+        Some(EntryStatus::InProgress | EntryStatus::Done | EntryStatus::Dnf)
+    )
+}
+
 impl Season {
+    /// Whether the season is out, among the show's `seasons`. With a date,
+    /// by the date. Without one it is out once it was started or a later
+    /// season is; a season typed in by hand is not known; any other is
+    /// one a lookup lists without a date, which it does only for a season
+    /// that is announced (`lookup::split::listable`).
+    pub fn standing(&self, seasons: &[Season], today: Date) -> Standing {
+        if let Some(released) = self.released {
+            return Standing::of(released, today);
+        }
+        let later_out = seasons.iter().any(|s| {
+            s.season > self.season
+                && s.released
+                    .map_or(is_started(s.status), |r| r.is_released_on(today))
+        });
+        if is_started(self.status) || later_out {
+            Standing::Out
+        } else if self.manual == Some(true) {
+            Standing::Unknown
+        } else {
+            Standing::Ahead
+        }
+    }
+
+    /// Known to be out.
+    pub fn is_out(&self, seasons: &[Season], today: Date) -> bool {
+        self.standing(seasons, today) == Standing::Out
+    }
+
+    /// Known to be still to come.
+    pub fn is_ahead(&self, seasons: &[Season], today: Date) -> bool {
+        self.standing(seasons, today) == Standing::Ahead
+    }
+
     /// Shown with a "New" label, and the show with a "New season" badge.
     pub fn is_new(&self) -> bool {
         self.fresh == Some(true) && self.status.is_none()
-    }
-
-    /// False only when a release date is known and still in the future.
-    pub fn is_released_on(&self, today: Date) -> bool {
-        self.released.is_none_or(|r| r.is_released_on(today))
     }
 
     /// "Season 2".
@@ -541,8 +615,8 @@ impl Season {
     }
 
     /// A show's status from its seasons. One season: that season's status,
-    /// Want while not set. More: only seasons that are out and have a
-    /// status count; any In progress is In progress; else any DNF is DNF;
+    /// Want while not set. More: only seasons that are not still to come
+    /// and have a status count; any In progress is In progress; else any DNF is DNF;
     /// all Done is Done; anything else (Done and Want together, all Want,
     /// nothing set) is Want. Only a season set to In progress makes the
     /// show In progress (mockup revision of 2026-11-08).
@@ -552,7 +626,7 @@ impl Season {
         }
         let set: Vec<EntryStatus> = seasons
             .iter()
-            .filter(|s| s.is_released_on(today))
+            .filter(|s| !s.is_ahead(seasons, today))
             .filter_map(|s| s.status)
             .collect();
         if set.is_empty() {
@@ -789,5 +863,41 @@ mod tests {
         assert!(e.tag_categories.is_some());
         e.set_tag_pick("clint-eastwood", Vec::new());
         assert!(e.tag_categories.is_none());
+    }
+
+    /// The cases the phone runs too: whether a season is out, and the
+    /// status a show's seasons give it.
+    #[test]
+    fn a_seasons_standing_and_a_shows_status_follow_the_shared_cases() {
+        let json = crate::fixtures::coming_titles();
+        let today = crate::fixtures::coming_today();
+        let seasons = |case: &serde_json::Value| -> Vec<Season> {
+            serde_json::from_value(case["seasons"].clone()).unwrap()
+        };
+        for case in json["standing"].as_array().unwrap() {
+            let seasons = seasons(case);
+            let standing: Vec<&str> = (seasons.iter())
+                .map(|s| match s.standing(&seasons, today) {
+                    Standing::Out => "out",
+                    Standing::Ahead => "ahead",
+                    Standing::Unknown => "unknown",
+                })
+                .collect();
+            assert_eq!(
+                serde_json::json!(standing),
+                case["standing"],
+                "{}",
+                case["name"]
+            );
+        }
+        for case in json["show_status"].as_array().unwrap() {
+            let status = Season::show_status(&seasons(case), today);
+            assert_eq!(
+                serde_json::json!(status),
+                case["status"],
+                "{}",
+                case["name"]
+            );
+        }
     }
 }
