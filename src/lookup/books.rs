@@ -360,10 +360,17 @@ impl ITunes {
             .collect())
     }
 
+    /// The address of a request, a space written "+" as the phone does:
+    /// Apple answers "%20" with the same books in another order, so a
+    /// search cut to its first hits differed between the apps.
+    fn url(path: &str, query: &[(&str, &str)]) -> String {
+        http::url(&format!("{ITUNES}{path}"), query).replace("%20", "+")
+    }
+
     /// The `results` of one request, as Apple lists them: the books here
     /// and the music catalog (`apple_music`) both read them.
     pub(super) fn objects(&self, path: &str, query: &[(&str, &str)]) -> Reply<Vec<Value>> {
-        let url = http::url(&format!("{ITUNES}{path}"), query);
+        let url = ITunes::url(path, query);
         let response = self.http.get(&url, &[("Accept", "application/json")])?;
         if response.status == 403 {
             return Err(Failure {
@@ -1577,6 +1584,14 @@ mod tests {
         );
         let unrated = serde_json::json!({"summary": {"average": null, "count": 0}});
         assert_eq!(OpenLibrary::rating_from(&unrated), None);
+    }
+
+    #[test]
+    fn apple_is_asked_with_the_phones_address() {
+        assert_eq!(
+            ITunes::url("/search", &[("term", "Q&A 20% + C"), ("limit", "20")]),
+            "https://itunes.apple.com/search?term=Q%26A+20%25+%2B+C&limit=20"
+        );
     }
 
     #[test]
