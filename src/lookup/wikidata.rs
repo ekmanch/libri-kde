@@ -148,18 +148,7 @@ impl Wikidata {
                 continue;
             };
             let names = authors.get(id).map(Vec::as_slice).unwrap_or_default();
-            let same = creator.is_none_or(|creator| {
-                let creator = creator.to_lowercase();
-                let words: Vec<&str> = creator
-                    .split_whitespace()
-                    .filter(|w| w.len() >= 3)
-                    .collect();
-                names.iter().any(|name| {
-                    let name = name.to_lowercase();
-                    name.split_whitespace().any(|w| words.contains(&w))
-                })
-            });
-            if same {
+            if same_author(creator, names) {
                 return Ok(*date);
             }
         }
@@ -519,9 +508,37 @@ fn earliest(a: Option<Released>, b: Option<Released>) -> Option<Released> {
     }
 }
 
+/// Whether one of the `authors` Wikidata names is the `creator`: a word of
+/// three letters or more in common (a surname), case and punctuation aside
+/// (the phone's `sameAuthor`). "J. K. Rowling, Levi Pinfold" is by Rowling.
+fn same_author(creator: Option<&str>, authors: &[String]) -> bool {
+    let words = |name: &str| -> Vec<String> {
+        name.to_lowercase()
+            .split(|c: char| !c.is_alphabetic())
+            .filter(|word| word.chars().count() >= 3)
+            .map(str::to_owned)
+            .collect()
+    };
+    let Some(creator) = creator.filter(|c| !c.trim().is_empty()) else {
+        return true;
+    };
+    let wanted = words(creator);
+    (authors.iter()).any(|author| words(author).iter().any(|word| wanted.contains(word)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_author_among_several_is_the_same_author() {
+        let by = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        let rowling = by(&["J. K. Rowling"]);
+        assert!(same_author(Some("J. K. Rowling, Levi Pinfold"), &rowling));
+        assert!(same_author(None, &rowling));
+        assert!(!same_author(Some("Levi Pinfold"), &rowling));
+        assert!(!same_author(Some("J. K. Rowling"), &[]));
+    }
 
     fn row(fields: &[(&str, &str)]) -> Value {
         let mut map = serde_json::Map::new();
