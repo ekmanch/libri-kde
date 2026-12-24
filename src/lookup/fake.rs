@@ -1957,6 +1957,15 @@ impl Source for Fake {
         Ok(by_source(&found.source).unwrap_or_else(|| found.clone()))
     }
 
+    /// The show named after the fixture's movies is one of theirs.
+    fn evidence(&self, found: &Match) -> Reply<super::evidence::TitleFacts> {
+        let mut facts = super::evidence::TitleFacts::of(found);
+        if found.source == "fake:show:northern-kingdom" {
+            facts.groups.push("The Lord of the Rings".into());
+        }
+        Ok(facts)
+    }
+
     fn seasons(&self, source: &str) -> Reply<Option<super::ShowSeasons>> {
         Ok(seasons(source))
     }

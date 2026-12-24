@@ -16,6 +16,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::announced::{Announced, Stage, Via};
+use super::evidence::TitleFacts;
 use super::http::{self, Http, int_at, objects_at, str_at};
 use super::split::{self, SeasonSpan, SeasonSplit};
 use super::text::{collection_name, pick_by_title_and_year};
@@ -34,6 +35,8 @@ const IMAGES: &str = "https://image.tmdb.org/t/p/";
 /// and details size.
 /// How long after its first release a credit's movie is still listed.
 const DIGITAL_WINDOW: i64 = 120;
+/// How many of a title's cast tell what series it is of.
+const EVIDENCE_CAST: usize = 10;
 const ROW_POSTER: &str = "w185";
 const COVER_POSTER: &str = "w342";
 /// How many of the billed cast a match carries.
@@ -881,6 +884,39 @@ impl Source for Tmdb {
             full.large_cover_url = Tmdb::poster(poster, COVER_POSTER);
         }
         Ok(full)
+    }
+
+    /// Who made it (its creators, directors, writers and producers), its
+    /// billed cast and companies, and a movie's collection.
+    fn evidence(&self, found: &Match) -> Reply<TitleFacts> {
+        let (kind, id) = Tmdb::parse(&found.source)?;
+        let json = self.get(
+            &format!("{kind}/{id}"),
+            &[("append_to_response", "credits")],
+        )?;
+        let credits = &json["credits"];
+        let made = |c: &&Value| {
+            matches!(
+                str_at(c, "department"),
+                Some("Directing" | "Writing" | "Production" | "Creator")
+            )
+        };
+        let mut facts = TitleFacts::of(found);
+        facts.people = objects_at(&json, "created_by")
+            .chain(objects_at(credits, "crew").filter(made))
+            .chain(objects_at(credits, "cast").take(EVIDENCE_CAST))
+            .chain(objects_at(&json, "production_companies"))
+            .filter_map(|c| str_at(c, "name"))
+            .map(str::to_owned)
+            .collect();
+        if let Some(overview) = str_at(&json, "overview") {
+            facts.description = overview.to_owned();
+        }
+        facts.groups = str_at(&json["belongs_to_collection"], "name")
+            .map(str::to_owned)
+            .into_iter()
+            .collect();
+        Ok(facts)
     }
 
     /// The record with its credits and its ids elsewhere, and a show's

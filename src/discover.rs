@@ -2,8 +2,9 @@
 //! things that are (decided 2026-11-07; the phone's DESIGN.md 10c has the
 //! checks it follows): the next season of a show, the next part of a
 //! followed series (a part Done or In progress), titles of other types
-//! named after such a series (the phone's franchise check, 2026-11-29), and
-//! new work by the creators in the library. Each item carries its type, title, an
+//! named after such a series (the phone's franchise check, 2026-11-29) that
+//! something else than the name says are of it (`lookup::evidence`,
+//! 2026-12-24), and new work by the creators in the library. Each item carries its type, title, an
 //! optional sub ("Season 3"), the creator, its release as precise as the
 //! provider has it, a "why" line, a description, the provider, the lookup
 //! id and the follow it was found for.
@@ -66,12 +67,14 @@ use serde_json::{Value, json};
 use crate::clock::Timestamp;
 use crate::follows::{self, Creator, Kind as Follow};
 use crate::lookup::announced::{self, Announced, Stage, Via};
+use crate::lookup::evidence::{self, SeriesFacts, TitleFacts};
 use crate::lookup::store::Stores;
 use crate::lookup::{
     self, FailureKind, FollowKind, Match, Reply, SeriesPart, SeriesParts, Service, Source,
 };
 use crate::model::{
-    Date, Entry, EntryStatus, Library, MediaType, Released, Season, Series, tag_display_name,
+    Date, Entry, EntryStatus, Library, MediaType, Released, Season, Series, TagCategory,
+    tag_display_name,
 };
 use crate::movie_dates::{self, MovieDates, Picked};
 use crate::repo::Operation;
@@ -685,11 +688,21 @@ pub struct CreatorStatus {
 /// as two story arcs, was offered "Season 5": AniList's chain counted
 /// from a prequel OVA), so they are dropped on reading and their shows
 /// asked again.
-const RECORD_VERSION: u64 = 4;
+///
+/// Version 5 (2026-12-24): a title named after a followed series was
+/// checked for evidence that it is of it (`lookup::evidence`). Those of
+/// older versions went by the name alone ("Dragon Blade" for Blade), so
+/// they are dropped on reading. The titles without a date that count as
+/// announced (2026-12-23) had been asked for in the shares of the days
+/// since alone, so the two apps' lists differed for a week. So a record of
+/// older rules has no last run: the next one asks every share, at once.
+const RECORD_VERSION: u64 = 5;
 /// The first version whose living creators are to be believed.
 const CREATORS_VERSION: u64 = 3;
 /// The first version whose found seasons name their split.
 const SPLIT_VERSION: u64 = 4;
+/// The first version whose titles named after a series were checked.
+const EVIDENCE_VERSION: u64 = 5;
 
 impl Record {
     fn from_json(json: &Value) -> Option<Record> {
@@ -711,16 +724,19 @@ impl Record {
             serde_json::from_value(json["asked"].clone()).unwrap_or_default();
         if version < SPLIT_VERSION {
             // Seasons numbered whatever split their show was in: gone,
-            // and their shows asked again today.
-            items.retain(|item| {
-                let season = matches!(item.kind, Kind::Season { .. });
-                if season {
-                    asked.remove(&item.owner);
-                }
-                !season
-            });
+            // and their shows asked again below.
+            items.retain(|item| !matches!(item.kind, Kind::Season { .. }));
         }
         let day = |key: &str| json.get(key).and_then(Value::as_str).and_then(Date::parse);
+        let mut done: BTreeMap<String, Date> =
+            serde_json::from_value(json["done"].clone()).unwrap_or_default();
+        let mut last_run = day("last_run");
+        if version < EVIDENCE_VERSION {
+            items.retain(|item| !item.is_franchise());
+            asked.clear();
+            done.clear();
+            last_run = None;
+        }
         Some(Record {
             checked: json
                 .get("checked")
@@ -737,8 +753,8 @@ impl Record {
                 })
                 .unwrap_or_default(),
             items,
-            last_run: day("last_run"),
-            done: serde_json::from_value(json["done"].clone()).unwrap_or_default(),
+            last_run,
+            done,
             asked,
             asked_on: day("asked_on"),
             creators: {
@@ -759,7 +775,12 @@ impl Record {
             },
             new: json["new"].as_u64().unwrap_or(0) as usize,
             new_on: day("new_on"),
-            missing: serde_json::from_value(json["missing"].clone()).unwrap_or_default(),
+            // One has to be missing on two days, and an older record may be
+            // of today.
+            missing: (version >= EVIDENCE_VERSION)
+                .then(|| serde_json::from_value(json["missing"].clone()).ok())
+                .flatten()
+                .unwrap_or_default(),
             splits: serde_json::from_value(json["splits"].clone()).unwrap_or_default(),
         })
     }
@@ -832,9 +853,10 @@ impl State {
             .is_some_and(|checked| checked.local_date() == now.local_date())
     }
 
-    /// Whether a run should start now: none out and none completed today.
+    /// Whether a run should start now: none out, and none completed today
+    /// by the rules of this build.
     pub fn is_due(&self, now: Timestamp) -> bool {
-        !self.running && !self.checked_today(now)
+        !self.running && (!self.checked_today(now) || self.record.last_run.is_none())
     }
 
     /// A run starts now; `force` is Check now.
@@ -2274,11 +2296,11 @@ impl<'a> Check<'a> {
     /// Blade Runner movies. Every followed series whose name is worth
     /// searching (`is_searched`) is searched by name in the other types,
     /// daily with a dated title recorded, else in its share. A hit is kept
-    /// when its title holds the name as whole words, it is still ahead (a
+    /// when its title holds the name as whole words and something else says
+    /// that it is of the series (`lookup::evidence`), it is still ahead (a
     /// show also for thirty days after its start; without a date only a
     /// game, `lookup::announced`), and it is not a part of the series or in
-    /// the library. A book needs an edition in the
-    /// languages read.
+    /// the library. A book needs an edition in the languages read.
     fn franchises(&mut self, ask: bool) -> Result<(), Stopped> {
         let library = self.library;
         let owned: HashSet<&str> = library
@@ -2302,14 +2324,16 @@ impl<'a> Check<'a> {
                 .copied()
                 .find(|p| p.source.is_some())
                 .unwrap_or(group.parts[0]);
-            let listed: HashSet<String> = self
+            let stored = self
                 .stores
                 .read_series(lead.source.as_deref().unwrap_or_default())
                 .map(|stored| stored.series.parts)
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|part| part.source)
-                .collect();
+                .unwrap_or_default();
+            let mut facts = facts_of(library, &group, &display);
+            facts.parts.extend(stored.iter().map(|p| p.title.clone()));
+            // Whether the makers the lookup knows were asked for.
+            let mut asked_makers = false;
+            let listed: HashSet<String> = stored.into_iter().filter_map(|p| p.source).collect();
             let mut items: Vec<Found> = Vec::new();
             for media in FRANCHISE_TYPES {
                 if media == group.media {
@@ -2382,6 +2406,27 @@ impl<'a> Check<'a> {
                         if !ahead(hit.released) {
                             continue;
                         }
+                        let title = match self.ask(source, "what series a title is of", || {
+                            source.evidence(&hit)
+                        })? {
+                            Asked::Got(title) => title,
+                            Asked::Nothing => TitleFacts::of(&hit),
+                            Asked::NoAnswer => continue 'series,
+                        };
+                        if !evidence::belongs(&title, &facts) {
+                            // Who made the series, as its own lookup says.
+                            if asked_makers {
+                                continue;
+                            }
+                            asked_makers = true;
+                            match self.makers(lead)? {
+                                Some(makers) => facts.makers.extend(makers),
+                                None => continue 'series,
+                            }
+                            if !evidence::belongs(&title, &facts) {
+                                continue;
+                            }
+                        }
                         items.push(Found {
                             media,
                             title: hit.title.clone(),
@@ -2415,6 +2460,25 @@ impl<'a> Check<'a> {
             self.answered_franchise(&owner, items);
         }
         Ok(())
+    }
+
+    /// Who made `lead`, a part of a series, by the lookup's own record;
+    /// `None` when it gave no answer.
+    fn makers(&mut self, lead: &Entry) -> Result<Option<Vec<String>>, Stopped> {
+        let Some(id) = &lead.source else {
+            return Ok(Some(Vec::new()));
+        };
+        let Some(source) = self.service.source_of(id) else {
+            return Ok(Some(Vec::new()));
+        };
+        let probe = Match::new(lead.media, lead.title.clone(), id.clone());
+        Ok(
+            match self.ask(source, "who made a series", || source.details(&probe))? {
+                Asked::Got(full) => Some(TitleFacts::of(&full).people),
+                Asked::Nothing => Some(Vec::new()),
+                Asked::NoAnswer => None,
+            },
+        )
     }
 
     /// Whether the creator is on: the settings, and a creator no longer
@@ -2767,6 +2831,34 @@ fn is_owned(owned: &[&Entry], part: &SeriesPart) -> bool {
         (part.source.is_some() && e.source == part.source)
             || lookup::text::same_title(&e.title, &part.title)
     })
+}
+
+/// What the library says of a followed series: its parts' titles, and who
+/// they are by, from the creator field and the tags for people and studios.
+fn facts_of(library: &Library, group: &follows::SeriesGroup, display: &str) -> SeriesFacts {
+    let mut makers = BTreeSet::new();
+    for part in &group.parts {
+        makers.extend(lookup::text::split_creators(
+            part.creator.as_deref().unwrap_or_default(),
+        ));
+        let made = [
+            TagCategory::Authors,
+            TagCategory::Directors,
+            TagCategory::Studios,
+            TagCategory::Actors,
+        ];
+        makers.extend(
+            (part.tags.iter())
+                .filter(|tag| (library.categories_on(part, tag).iter()).any(|c| made.contains(c)))
+                .map(|tag| tag_display_name(tag)),
+        );
+    }
+    SeriesFacts {
+        name: display.to_owned(),
+        media: Some(group.media),
+        parts: group.parts.iter().map(|p| p.title.clone()).collect(),
+        makers: makers.into_iter().collect(),
+    }
 }
 
 /// What the search for titles named after the series `owner` is recorded
@@ -3141,6 +3233,8 @@ mod tests {
         /// Clint Eastwood is an executive producer of the show the fake
         /// names after The Lord of the Rings.
         produced: AtomicBool,
+        /// Nothing says that show is of the series but its name.
+        unrelated: AtomicBool,
     }
 
     impl Counting {
@@ -3189,6 +3283,15 @@ mod tests {
         }
         fn cover_url(&self, _source: &str, _media: MediaType) -> Reply<Option<String>> {
             Ok(None)
+        }
+        fn evidence(&self, found: &Match) -> Reply<TitleFacts> {
+            if self.unrelated.load(Ordering::Relaxed) {
+                return Ok(TitleFacts {
+                    title: found.title.clone(),
+                    ..TitleFacts::default()
+                });
+            }
+            Fake.evidence(found)
         }
         fn seasons(&self, source: &str) -> Reply<Option<lookup::ShowSeasons>> {
             self.note(format!("seasons {source}"))?;
@@ -3948,12 +4051,7 @@ mod tests {
             })
         };
         let old = Record::from_json(&json(3)).unwrap();
-        assert!(old.items.is_empty());
-        assert_eq!(
-            old.asked.iter().map(String::as_str).collect::<Vec<_>>(),
-            ["authors/stephen-king"]
-        );
-        // Nothing else of a version 3 record is asked again.
+        assert!(old.items.is_empty() && old.asked.is_empty());
         assert_eq!(old.creators.len(), 1);
         let kept = Record::from_json(&json(RECORD_VERSION)).unwrap();
         assert_eq!(kept.items.len(), 1);
@@ -4550,6 +4648,61 @@ mod tests {
         });
         let keys: Vec<&str> = rows.iter().map(|found| found.key.as_str()).collect();
         assert_eq!(json!(keys), json["discover"]);
+    }
+
+    /// A record from before titles were checked for evidence loses those
+    /// found by name, and one run asks everything again.
+    #[test]
+    fn a_record_of_older_rules_is_asked_again_at_once() {
+        let library = library();
+        let outcome = fake_run(&library);
+        let now = Timestamp::parse("2026-10-19T09:12:00Z").unwrap();
+        let mut record = outcome.record.unwrap();
+        record.checked = Some(now);
+        let mut json = record.to_json();
+        json["missing"] = json!(["shows/severance:9"]);
+        assert_eq!(Record::from_json(&json).unwrap().missing.len(), 1);
+        json["version"] = json!(4);
+        let old = Record::from_json(&json).unwrap();
+        assert!(!old.items.iter().any(Found::is_franchise));
+        assert!(old.asked.is_empty() && old.done.is_empty());
+        assert!(old.missing.is_empty(), "not twice on one day");
+        // The rest is listed until it is asked again.
+        assert!(!old.items.is_empty());
+        let state = State {
+            record: old.clone(),
+            ..State::default()
+        };
+        assert!(state.is_due(now), "though it ran today");
+        let again = run(
+            &Service::fake(),
+            &library,
+            today(),
+            &Settings::default(),
+            &old,
+            None,
+        );
+        assert!(again.items.iter().any(|i| i.key == KINGDOM));
+        let mut state = state;
+        state.finish(again, now);
+        assert!(!state.is_due(now), "once");
+    }
+
+    /// The franchise stage keeps a title only with evidence.
+    #[test]
+    fn a_title_that_only_shares_the_series_name_is_not_kept() {
+        let (counting, service) = counting();
+        counting.unrelated.store(true, Ordering::Relaxed);
+        let outcome = run(
+            &service,
+            &library(),
+            today(),
+            &Settings::default(),
+            &Record::default(),
+            None,
+        );
+        assert!(outcome.complete);
+        assert!(!outcome.items.iter().any(|i| i.key == KINGDOM));
     }
 
     /// A provider with titles that have no date: a movie series with two

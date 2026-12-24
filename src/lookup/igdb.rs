@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::announced::{Announced, Stage};
+use super::evidence::TitleFacts;
 use super::http::{Http, int_at, objects_at, str_at};
 use super::steam::Steam;
 use super::store::JsonFile;
@@ -785,6 +786,31 @@ impl Source for Igdb {
         Ok(self
             .game(source)?
             .map(|game| Announced::of_game(&game, platform)))
+    }
+
+    /// A game's companies, and the franchises IGDB has it in: not its
+    /// collections, which are a game series' own and can share the name of
+    /// something else.
+    fn evidence(&self, found: &Match) -> Reply<TitleFacts> {
+        let id = Igdb::parse(&found.source)?;
+        let games = self.games(&format!(
+            "fields franchise.name,franchises.name,involved_companies.company.name; \
+             where id = {id}; limit 1;"
+        ))?;
+        let mut facts = TitleFacts::of(found);
+        if let Some(game) = games.first() {
+            facts.people.extend(
+                objects_at(game, "involved_companies")
+                    .filter_map(|c| str_at(&c["company"], "name"))
+                    .map(str::to_owned),
+            );
+            facts.groups = (objects_at(game, "franchises"))
+                .chain([&game["franchise"]])
+                .filter_map(|f| str_at(f, "name"))
+                .map(str::to_owned)
+                .collect();
+        }
+        Ok(facts)
     }
 
     /// The games the company is involved in with a release on any

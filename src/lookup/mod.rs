@@ -15,6 +15,7 @@ pub mod apple_music;
 mod arm;
 pub mod books;
 mod deezer;
+pub mod evidence;
 pub mod fake;
 pub mod http;
 mod igdb;
@@ -723,6 +724,12 @@ pub trait Source: Send + Sync {
     /// date, genres), fetched once when it is picked.
     fn details(&self, found: &Match) -> Reply<Match> {
         Ok(found.clone())
+    }
+
+    /// What tells whether `found`, a title named after a series, is of it
+    /// ([`evidence`]): who it is by and what the provider groups it with.
+    fn evidence(&self, found: &Match) -> Reply<evidence::TitleFacts> {
+        Ok(evidence::TitleFacts::of(&self.details(found)?))
     }
 
     /// The seasons of the show with `source` as the provider's own list
