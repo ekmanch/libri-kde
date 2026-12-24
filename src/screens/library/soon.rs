@@ -1643,6 +1643,11 @@ fn title_line(row: &SoonRow<'_>) -> String {
     }
 }
 
+/// The widget id of the filled part of `media`'s bar under By type.
+fn bar_id(media: MediaType) -> iced::widget::Id {
+    iced::widget::Id::from(format!("by-type/{}", media.key()))
+}
+
 /// Nothing to list: nothing at all on the way, or nothing in this slice
 /// or for these types.
 fn empty<'a>(
@@ -1831,11 +1836,14 @@ pub fn glance<'a>(app: &'a App, height: f32) -> Element<'a, AppMessage> {
             let bar = row![container(space()).width(Fill).height(6).style(move |_| {
                 container::background(fill).border(Border::default().rounded(3))
             }),];
-            let share = n as f32 / most;
+            let filled = ((n as f32 / most * 1000.0) as u16).clamp(1, 1000);
+            // The longest bar has no rest: a portion of 0 is laid out
+            // before the others and takes the whole width from them.
+            let rest = (filled < 1000).then(|| space().width(FillPortion(1000 - filled)));
             let bar = container(
                 row![
-                    container(bar).width(FillPortion((share * 1000.0).max(1.0) as u16)),
-                    space().width(FillPortion(((1.0 - share) * 1000.0).max(0.0) as u16)),
+                    container(bar).id(bar_id(media)).width(FillPortion(filled)),
+                    rest
                 ]
                 .width(Fill),
             )
@@ -2222,6 +2230,8 @@ pub fn type_popover<'a>(app: &'a App, height: f32) -> Element<'a, AppMessage> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use iced::keyboard::{Key, Modifiers, key::Named};
 
     use super::*;
@@ -2891,6 +2901,34 @@ mod tests {
         );
         assert!(ui.find("Grand Theft Auto VI").is_ok());
         assert!(ui.find("GAME").is_err(), "no type on the tile");
+    }
+
+    /// The type with the most titles has the whole bar: it was empty, the
+    /// rest beside it a portion of 0 that took the width.
+    #[test]
+    fn the_bars_by_type_are_as_long_as_their_counts() {
+        let mut app = on_page();
+        let _ = app.update(lib(Message::SoonSlice(Slice::Discover)));
+        let mut counts: BTreeMap<MediaType, usize> = BTreeMap::new();
+        for found in Lists::of(&app).discover {
+            *counts.entry(found.media).or_default() += 1;
+        }
+        let most = *counts.values().max().unwrap();
+        assert!(counts.values().any(|n| *n < most), "{counts:?}");
+        let mut ui = iced_test::Simulator::with_size(
+            crate::app::settings(),
+            crate::app::WINDOW_SIZE,
+            app.view(),
+        );
+        let mut bar = |media: MediaType| ui.find(bar_id(media)).unwrap().bounds().width;
+        let (longest, _) = counts.iter().find(|(_, n)| **n == most).unwrap();
+        let full = bar(*longest);
+        assert!(full > 100.0, "{full}");
+        for (media, n) in &counts {
+            let share = *n as f32 / most as f32;
+            let width = bar(*media);
+            assert!((width - full * share).abs() < 2.0, "{media:?}: {width}");
+        }
     }
 
     #[test]
