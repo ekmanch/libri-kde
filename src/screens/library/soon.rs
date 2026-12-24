@@ -266,6 +266,10 @@ impl<'a> SoonRow<'a> {
         SortKey::of(self.released())
     }
 
+    fn is_out(&self, today: Date) -> bool {
+        self.released().is_some_and(|r| r.is_released_on(today))
+    }
+
     /// The key a click and the arrow keys go by.
     /// What a right-click on the row opens the menu for: the title's own
     /// menu for one of the library, Discover's for one it found.
@@ -391,11 +395,11 @@ fn sort_rows(rows: &mut [SoonRow<'_>]) {
     rows.sort_by(|a, b| upcoming::compare(a.sort_key(), a.title(), b.sort_key(), b.title()));
 }
 
-/// `rows` in their groups (month, year, none), in order.
-pub fn groups<'a>(rows: Vec<SoonRow<'a>>) -> Vec<Group<'a>> {
+/// `rows` in their groups (out already, month, year, none), in order.
+pub fn groups<'a>(rows: Vec<SoonRow<'a>>, today: Date) -> Vec<Group<'a>> {
     let mut groups: Vec<Group<'a>> = Vec::new();
     for row in rows {
-        let key = GroupKey::of(row.released());
+        let key = GroupKey::of(row.released(), today);
         match groups.last_mut() {
             Some(group) if group.key == key => group.rows.push(row),
             _ => groups.push(Group {
@@ -410,9 +414,9 @@ pub fn groups<'a>(rows: Vec<SoonRow<'a>>) -> Vec<Group<'a>> {
 
 /// The groups the page shows now: the slice's rows under the chips, and
 /// the hidden items as a last group when asked for.
-fn page_groups<'a>(state: &State, lists: &Lists<'a>) -> Vec<Group<'a>> {
+fn page_groups<'a>(state: &State, lists: &Lists<'a>, today: Date) -> Vec<Group<'a>> {
     let types = state.soon_types();
-    let mut groups = groups(Lists::typed(lists.pool(state.slice), &types));
+    let mut groups = groups(Lists::typed(lists.pool(state.slice), &types), today);
     if state.show_hidden && state.slice != Slice::Library {
         let hidden = lists.typed_hidden(&types);
         if !hidden.is_empty() {
@@ -451,7 +455,7 @@ pub fn wanted(app: &App, wants: &mut Wants) {
     let lists = Lists::of(app);
     if state.view_mode() != View::Text {
         let framed = state.view_mode() == View::Grid && frames_albums(state);
-        for group in page_groups(state, &lists) {
+        for group in page_groups(state, &lists, app.today) {
             for row in group.rows {
                 if framed
                     && ui::cover::is_square(row.media())
@@ -502,7 +506,7 @@ pub(super) fn slice_covers(
         show_hidden: state.show_hidden && slice == state.slice,
         ..State::default()
     };
-    let rows: Vec<SoonRow<'_>> = page_groups(&shown, lists)
+    let rows: Vec<SoonRow<'_>> = page_groups(&shown, lists, app.today)
         .into_iter()
         .flat_map(|group| group.rows)
         .collect();
@@ -912,7 +916,7 @@ fn list<'a>(
         show_hidden: state.show_hidden && slice == state.slice,
         ..State::default()
     };
-    let groups = page_groups(&shown, lists);
+    let groups = page_groups(&shown, lists, app.today);
     if groups.is_empty() {
         return empty(app, lists, slice, &types, tokens);
     }
@@ -1115,7 +1119,7 @@ impl Places {
 pub(super) fn row_span(app: &App, id: &str) -> Option<((f32, f32), (f32, f32))> {
     let state = &app.library;
     let lists = Lists::of(app);
-    let groups = page_groups(state, &lists);
+    let groups = page_groups(state, &lists, app.today);
     let view = state.view_mode();
     let room = on_rail(app, &groups)
         .as_ref()
@@ -1265,6 +1269,8 @@ struct Look {
     dimmed: bool,
     mark: Mark,
     date: String,
+    /// The date's color: a title that is out stands out from those to come.
+    date_color: Color,
     on_press: AppMessage,
     /// The key the mark acts on, for a Discover row.
     key: String,
@@ -1300,6 +1306,11 @@ impl Look {
             dimmed: hidden || (state.pane_open() && !selected),
             mark,
             date: upcoming::date_label(row.released(), app.today),
+            date_color: if row.is_out(app.today) {
+                tokens.success
+            } else {
+                tokens.sub
+            },
             on_press,
             key: row.key(),
         }
@@ -1454,9 +1465,11 @@ fn text_row<'a>(row: &SoonRow<'a>, look: Look, tokens: &Tokens) -> Element<'a, A
         container(mark(&look, 24.0, true, tokens))
             .width(70)
             .align_right(70),
-        container(ui::figure(look.date.clone(), 12.5, tokens.sub).wrapping(text::Wrapping::None))
-            .width(DATE_WIDTH)
-            .align_right(DATE_WIDTH),
+        container(
+            ui::figure(look.date.clone(), 12.5, look.date_color).wrapping(text::Wrapping::None)
+        )
+        .width(DATE_WIDTH)
+        .align_right(DATE_WIDTH),
     ]
     .spacing(12)
     .align_y(Center)
@@ -1512,9 +1525,11 @@ fn cover_row<'a>(
             .padding(iced::Padding::new(0.0).right(2)),
         words,
         mark(&look, 28.0, false, tokens),
-        container(ui::figure(look.date.clone(), 12.5, tokens.sub).wrapping(text::Wrapping::None))
-            .width(DATE_WIDTH)
-            .align_right(DATE_WIDTH),
+        container(
+            ui::figure(look.date.clone(), 12.5, look.date_color).wrapping(text::Wrapping::None)
+        )
+        .width(DATE_WIDTH)
+        .align_right(DATE_WIDTH),
     ]
     .spacing(14)
     .align_y(Center);
@@ -1616,7 +1631,7 @@ fn tile<'a>(
     let caption = row![
         mark(&look, CAPTION_HEIGHT, false, tokens),
         space::horizontal(),
-        ui::figure(tile_date, 12.5, tokens.sub).wrapping(text::Wrapping::None),
+        ui::figure(tile_date, 12.5, look.date_color).wrapping(text::Wrapping::None),
     ]
     .spacing(CAPTION_SPACING)
     .align_y(Center)
@@ -2061,7 +2076,9 @@ pub fn preview<'a>(app: &'a App, found: &'a Found) -> Element<'a, AppMessage> {
     let tokens = app.tokens();
     let t = tokens;
     let color = tokens.type_text(found.media);
-    let kicker = format!("Upcoming · {}", crate::browse::kind_label_of(found.media)).to_uppercase();
+    let out = found.date().is_some_and(|r| r.is_released_on(app.today));
+    let state = if out { "Out now" } else { "Upcoming" };
+    let kicker = format!("{state} · {}", crate::browse::kind_label_of(found.media)).to_uppercase();
     let mut heading = column![
         text(found.title.clone())
             .size(22)
@@ -2079,7 +2096,7 @@ pub fn preview<'a>(app: &'a App, found: &'a Found) -> Element<'a, AppMessage> {
     facts = facts.push(ui::figure(
         upcoming::date_label(found.date(), app.today),
         12.5,
-        t.sub,
+        if out { t.success } else { t.sub },
     ));
     let cover = ui::titled_cover(
         found_image(app, found),
@@ -2177,7 +2194,7 @@ pub fn type_popover<'a>(app: &'a App, height: f32) -> Element<'a, AppMessage> {
     .spacing(8)
     .align_y(Center);
     let mut list = Column::new().spacing(6).push(head);
-    for group in groups(rows.into_iter().map(SoonRow::Library).collect()) {
+    for group in groups(rows.into_iter().map(SoonRow::Library).collect(), app.today) {
         list = list.push(
             container(ui::section_header(&group.key.name(app.today), &tokens))
                 .padding(Padding::new(0.0).top(8).bottom(2)),
@@ -2870,6 +2887,15 @@ mod tests {
             .flat_map(|month| (1..=28).map(move |day| format!("2027-{month:02}-{day:02}")))
             .map(|date| width(&upcoming::date_label(Released::parse(&date), today)))
             .fold(0.0, f32::max);
+        // What is out says so in the same room.
+        let out = (1..=28)
+            .flat_map(|day| [("2026-11", day), ("2026-12", day)])
+            .map(|(month, day)| format!("{month}-{day:02}"))
+            .map(|date| upcoming::date_label(Released::parse(&date), today))
+            .filter(|label| label.starts_with("Out "))
+            .map(|label| width(&label))
+            .fold(0.0, f32::max);
+        assert!(out > 0.0 && out <= widest, "{out} in {widest}");
         assert!(widest <= DATE_WIDTH, "a row's date column: {widest}");
         // Beside its mark a tile's date fits the narrowest tile of a grid
         // of six columns; past a narrower one, or beside Restore, it stays
@@ -2962,7 +2988,7 @@ mod tests {
     fn placed(app: &App) -> Vec<(String, f32, f32)> {
         let state = &app.library;
         let lists = Lists::of(app);
-        let groups = page_groups(state, &lists);
+        let groups = page_groups(state, &lists, app.today);
         let view = state.view_mode();
         let room = on_rail(app, &groups)
             .as_ref()
@@ -3183,7 +3209,7 @@ mod tests {
         measured(&mut app);
         let state = &app.library;
         let lists = Lists::of(&app);
-        let groups = page_groups(state, &lists);
+        let groups = page_groups(state, &lists, app.today);
         assert!(groups.len() >= 2);
         let names = groups.iter().map(|g| g.rail(app.today)).collect();
         let room = rail::Sections::new(names, false).wide().room();
@@ -3223,7 +3249,7 @@ mod tests {
         measured_at(&mut app, size);
         let state = &app.library;
         let lists = Lists::of(&app);
-        let groups = page_groups(state, &lists);
+        let groups = page_groups(state, &lists, app.today);
         let names: Vec<String> = groups.iter().map(|g| g.rail(app.today)).collect();
         let room = rail::Sections::new(names.clone(), false).wide().room();
         let rows = grid_rows(state.list_width, room);
@@ -3334,7 +3360,7 @@ mod tests {
         assert!(!library_keys(&app).contains(&part_key()));
         let lists = Lists::of(&app);
         assert!(lists.hidden.iter().any(|row| row.key() == part_key()));
-        let groups = page_groups(&app.library, &lists);
+        let groups = page_groups(&app.library, &lists, app.today);
         let hidden = groups.last().unwrap();
         assert!(hidden.hidden);
         let row = hidden.rows.iter().find(|row| row.key() == part_key());

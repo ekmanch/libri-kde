@@ -25,6 +25,8 @@
 //! undated rows last, then by title; the page groups that order under the
 //! month ("November", "January 2027" outside this year), the year alone
 //! ("2027") and "Date not set", consecutive rows only, as the phone does.
+//! Discover also lists what came out within the last month, first, under
+//! "Out now" (2026-12-24, `is_recently_out`).
 
 use crate::movie_dates::Picked;
 use std::cmp::Ordering;
@@ -32,6 +34,7 @@ use std::collections::BTreeSet;
 
 use crate::model::{Date, Entry, EntryStatus, Library, MediaType, Released, Season, Standing};
 use crate::season_parts::{self, ComingPart};
+use crate::shared;
 
 /// What the lists of what is coming read beside the library: the later
 /// parts of seasons the daily check recorded, and the keys Not interested
@@ -127,19 +130,38 @@ impl SortKey {
     }
 }
 
-/// A group of the page: a month, a year, or no date. The page groups the
-/// sorted rows by it, consecutive rows only, as the phone's
-/// `upcomingGroups` does.
+/// Whether `released` came out within the last month (`shared::month_before`,
+/// as for Just released): Discover lists it that long, marked as out, so a
+/// title found late is not missed (2026-12-24, the phone's
+/// `isRecentlyOut`). A month alone counts from its end; a year alone says
+/// nothing of how recent it is.
+pub fn is_recently_out(released: Released, today: Date) -> bool {
+    released.month.is_some()
+        && released.is_released_on(today)
+        && released.available_from() >= shared::month_before(today)
+}
+
+/// Whether Discover lists a title released `released`: announced, or just
+/// out (the phone's `isInDiscover`).
+pub fn is_in_discover(released: Option<Released>, today: Date) -> bool {
+    released.is_none_or(|r| !r.is_released_on(today) || is_recently_out(r, today))
+}
+
+/// A group of the page: what is out already, a month, a year, or no date.
+/// The page groups the sorted rows by it, consecutive rows only, as the
+/// phone's `upcomingGroups` does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GroupKey {
+    Out,
     Month { year: u16, month: u8 },
     Year(u16),
     None,
 }
 
 impl GroupKey {
-    pub fn of(released: Option<Released>) -> GroupKey {
+    pub fn of(released: Option<Released>, today: Date) -> GroupKey {
         match released {
+            Some(released) if released.is_released_on(today) => GroupKey::Out,
             Some(Released {
                 year,
                 month: Some(month),
@@ -150,10 +172,11 @@ impl GroupKey {
         }
     }
 
-    /// "November" this year, "January 2027" outside it, "2027", "Date not
-    /// set" (the phone's `upcomingGroupName`).
+    /// "Out now", "November" this year, "January 2027" outside it, "2027",
+    /// "Date not set" (the phone's `upcomingGroupName`).
     pub fn name(self, today: Date) -> String {
         match self {
+            GroupKey::Out => "Out now".into(),
             GroupKey::Month { year, month } if year == today.year => {
                 MONTHS[usize::from(month) - 1].to_owned()
             }
@@ -163,10 +186,11 @@ impl GroupKey {
         }
     }
 
-    /// The rail's label: "Nov" this year, "Mar ’27" another year, "2027",
-    /// "TBD".
+    /// The rail's label: "Out", "Nov" this year, "Mar ’27" another year,
+    /// "2027", "TBD".
     pub fn rail(self, today: Date) -> String {
         match self {
+            GroupKey::Out => "Out".into(),
             GroupKey::Month { year, month } if year == today.year => {
                 MONTHS[usize::from(month) - 1][..3].to_owned()
             }
@@ -200,9 +224,16 @@ const MONTHS: [&str; 12] = [
 
 /// A release as the rows show it: "Nov 19" this year, "Jan 7, 2027"
 /// another, "Dec 2027" for a month, "2027" for a year, "Date not set" for
-/// none (the phone's `comingSoonLabel`).
+/// none (the phone's `comingSoonLabel`), and "Out Nov 24" for one that is
+/// out ("Out Nov" for a month alone), never with the year since it is a
+/// month old at most.
 pub fn date_label(released: Option<Released>, today: Date) -> String {
     match released {
+        Some(released) if released.is_released_on(today) => {
+            let label = released.short(released.year);
+            let year = format!(" {}", released.year);
+            format!("Out {}", label.strip_suffix(&year).unwrap_or(&label))
+        }
         Some(released) => released.short(today.year),
         None => "Date not set".into(),
     }
@@ -453,7 +484,7 @@ mod tests {
     #[test]
     fn groups_are_named_as_on_the_phone() {
         let today = today();
-        let group = |text: Option<&str>| GroupKey::of(text.and_then(Released::parse));
+        let group = |text: Option<&str>| GroupKey::of(text.and_then(Released::parse), today);
         assert_eq!(group(Some("2026-12-18")).name(today), "December");
         assert_eq!(group(Some("2027-01")).name(today), "January 2027");
         assert_eq!(group(Some("2027")).name(today), "2027");

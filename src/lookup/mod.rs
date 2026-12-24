@@ -111,6 +111,11 @@ pub struct EditionRelease {
     pub title: Option<String>,
 }
 
+/// How far back the sources are asked for a creator's work: a month at
+/// its longest, which is how long Discover lists what came out
+/// (`upcoming::is_recently_out`).
+pub const RECENT_DAYS: i64 = 31;
+
 /// Whether a release is worth keeping: still ahead on `today`, or out
 /// within the last `days`.
 pub fn is_recent_or_ahead(released: Option<Released>, today: Date, days: i64) -> bool {
@@ -895,7 +900,8 @@ pub trait Source: Send + Sync {
     }
 
     /// The releases of the creator `provider_id` (from `find_creator`)
-    /// that are ahead on `today` or came out within the last thirty days.
+    /// that are ahead on `today` or came out within the last
+    /// [`RECENT_DAYS`].
     fn creator_releases(
         &self,
         _provider_id: &str,

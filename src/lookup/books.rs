@@ -1120,7 +1120,7 @@ impl Source for Books {
     }
 
     /// The author's newest works, those first published this year or later,
-    /// or last year within thirty days, that are new works and not new
+    /// or last year within a month, that are new works and not new
     /// editions; each with Apple's cover and description when Apple knows
     /// the book.
     fn creator_releases(
@@ -1138,7 +1138,7 @@ impl Source for Books {
             .open_library
             .newest_by(key, 20)?
             .into_iter()
-            .filter(|work| is_recent_or_ahead(work.released, today, 30))
+            .filter(|work| is_recent_or_ahead(work.released, today, super::RECENT_DAYS))
             .filter(|work| self.is_new_work_of(work, today))
             .map(|work| {
                 let apple = self.apple_fill(&work.title, work.creator.as_deref());

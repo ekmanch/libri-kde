@@ -480,6 +480,12 @@ fn soon(app: &mut App, slice: library::Slice) {
     measure(app);
 }
 
+/// The day moved on to when some of the fake's titles are out.
+fn just_out(app: &mut App) {
+    app.today = libri::model::Date::parse("2027-03-01").expect("a date");
+    measure(app);
+}
+
 fn following(app: &mut App, message: following::Message) {
     let _ = app.update(Message::Following(message));
 }
@@ -1512,6 +1518,26 @@ fn capture_every_screen() {
             ("coming-soon-discover", |app| {
                 soon(app, library::Slice::Discover);
                 hide(app, "fake:album:alice-in-chains");
+            }),
+        ),
+        // What came out within the last month, marked as out.
+        (
+            Screen::Library,
+            ("coming-soon-out", |app| {
+                soon(app, library::Slice::Discover);
+                just_out(app);
+                let _ = app.update(Message::Library(library::Message::SelectFound(
+                    "fake:album:radiohead-2027".into(),
+                )));
+            }),
+        ),
+        (
+            Screen::Library,
+            ("coming-soon-out-grid", |app| {
+                soon(app, library::Slice::Discover);
+                just_out(app);
+                let _ = app.update(Message::Library(library::Message::SetView(View::Grid)));
+                measure(app);
             }),
         ),
         (

@@ -1099,7 +1099,7 @@ impl Source for Tmdb {
 
     /// A person's credits: the movies and shows they acted in, or directed,
     /// created, produced or wrote (`crew_credits`); a company's movies from
-    /// thirty days ago on. A credit without a date is asked how far along
+    /// a month ago on. A credit without a date is asked how far along
     /// it is, and kept only while it is in production; a company's list
     /// has no titles without a date.
     fn creator_releases(
@@ -1109,7 +1109,7 @@ impl Source for Tmdb {
         today: Date,
     ) -> Reply<Vec<Match>> {
         if let Some(id) = provider_id.strip_prefix("tmdb:company:") {
-            let from = today.add_days(-30).to_string();
+            let from = today.add_days(-super::RECENT_DAYS).to_string();
             let json = self.get(
                 "discover/movie",
                 &[
@@ -1157,7 +1157,7 @@ impl Source for Tmdb {
                 let days = if m.media == MediaType::Movies {
                     DIGITAL_WINDOW
                 } else {
-                    30
+                    super::RECENT_DAYS
                 };
                 m.released.is_none() || is_recent_or_ahead(m.released, today, days)
             })

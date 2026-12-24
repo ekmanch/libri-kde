@@ -814,7 +814,7 @@ impl Source for Igdb {
     }
 
     /// The games the company is involved in with a release on any
-    /// platform from thirty days ago on (a port still to come counts), and
+    /// platform from a month ago on (a port still to come counts), and
     /// those with one to be decided that are not out anywhere, or have
     /// been for a year at most; the newest first, packs and updates left
     /// out.
@@ -830,7 +830,7 @@ impl Source for Igdb {
             )));
         };
         let epoch = Date::parse("1970-01-01").expect("a date");
-        let from = epoch.days_until(today.add_days(-30)) * 86_400;
+        let from = epoch.days_until(today.add_days(-super::RECENT_DAYS)) * 86_400;
         let year = epoch.days_until(today.add_days(-365)) * 86_400;
         let games = self.games(&format!(
             "fields {SEARCH_FIELDS}; where involved_companies.company = {id} & \

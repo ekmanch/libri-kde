@@ -42,6 +42,9 @@
 //! until it is added. So is a title in the library whose release is ahead
 //! under another status than Want (2026-12-23).
 //!
+//! What came out stays for a month, marked as out, so a title found late
+//! is not missed (`upcoming::is_recently_out`, 2026-12-24).
+//!
 //! What has no date is listed last. A missing date alone does not make a
 //! title announced: `lookup::announced` has the rule, by the stage the
 //! provider gives.
@@ -82,6 +85,7 @@ use crate::season_parts::{self, ComingPart};
 use crate::shared::ReleaseDates;
 use crate::shared::Settings;
 use crate::storage;
+use crate::upcoming;
 
 /// Where an item came from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,16 +270,12 @@ impl Found {
         matches!(self.kind, Kind::Franchise { .. })
     }
 
-    /// Whether the record keeps the item on `today`: its release is still
-    /// ahead, or it is a show named after a followed series that started
-    /// within the last thirty days (the phone's rule of 2026-11-29: a
-    /// series is searched once a week, so a premiere would otherwise go
-    /// by unseen).
+    /// Whether the record keeps the item on `today`: it is announced or
+    /// came out within the last month (`upcoming::is_in_discover`), a
+    /// movie by either of its dates, since the Release dates setting picks
+    /// the one it is listed by.
     fn is_kept_on(&self, today: Date) -> bool {
-        self.released.is_none_or(|r| !r.is_released_on(today))
-            || (self.is_franchise()
-                && self.media == MediaType::Shows
-                && lookup::is_recent_or_ahead(self.released, today, FRANCHISE_WINDOW))
+        is_kept(self.released, self.dates, today)
     }
 
     /// The follow this item was found for, with the name the record kept
@@ -300,6 +300,15 @@ impl Found {
             name,
         })
     }
+}
+
+/// `Found::is_kept_on` for a title with these dates.
+fn is_kept(released: Option<Released>, dates: Option<MovieDates>, today: Date) -> bool {
+    let of_kind = dates.into_iter().flat_map(|d| [d.cinema, d.digital]);
+    upcoming::is_in_discover(released, today)
+        || of_kind
+            .flatten()
+            .any(|date| upcoming::is_in_discover(Some(date), today))
 }
 
 /// The record's items as rows: one per key, in the order first found,
@@ -521,8 +530,6 @@ const FRANCHISE_TYPES: [MediaType; 4] = [
 const FRANCHISE_HITS: usize = 20;
 /// The shortest series name that is searched, in letters and digits.
 const FRANCHISE_SHORTEST: usize = 4;
-/// How many days after its start a show named after a series is listed.
-const FRANCHISE_WINDOW: i64 = 30;
 
 /// Whether a series named `name` is searched for titles of other types:
 /// its name, as a title is compared, has at least four letters and is not
@@ -816,6 +823,9 @@ pub struct State {
     /// The library's revision, the day and the movies' dates `own` is of;
     /// `None` once the record it is filled in from has changed.
     own_of: Option<(u64, Date, Picked)>,
+    /// The day the lists are of, which the rows recorded are judged by:
+    /// one found while it was ahead leaves a month after it is out.
+    day: Option<Date>,
     file: Option<PathBuf>,
     pub running: bool,
     /// The run under way, or the last one.
@@ -965,6 +975,7 @@ impl State {
             .chain(recorded)
             .filter(|item| !item.in_owned(owned))
             .filter(|item| !item.is_stale(library, &self.record.splits))
+            .filter(|item| (self.day).is_none_or(|day| upcoming::is_in_discover(item.date(), day)))
             .filter(|item| {
                 item.reasons.is_empty()
                     || item
@@ -988,8 +999,8 @@ impl State {
     }
 
     /// Gathers what `library` (at `revision`) has on its way that is not
-    /// Want: the seasons still to come without a status, and the titles
-    /// whose release is ahead. Discover lists them from the library
+    /// Want: the seasons without a status still to come or out within the
+    /// last month, and the titles whose release is ahead. Discover lists them from the library
     /// itself, so none is missed because the check did not record it. A
     /// show that is Want has its seasons in the library's own list, a
     /// dropped one is not followed, and an unfollowed one's go with its
@@ -1001,6 +1012,7 @@ impl State {
             return;
         }
         self.own_of = Some((revision, today, picked.clone()));
+        self.day = Some(today);
         let mut items = Vec::new();
         for entry in &library.entries {
             if entry.seasonal_only || matches!(entry.status, EntryStatus::Want | EntryStatus::Dnf) {
@@ -1016,7 +1028,9 @@ impl State {
             }
             let seasons = entry.season_list();
             for season in seasons {
-                if entry.status_of(season).is_none() && season.is_ahead(seasons, today) {
+                let recent = (season.released).is_some_and(|r| upcoming::is_recently_out(r, today));
+                if entry.status_of(season).is_none() && (recent || season.is_ahead(seasons, today))
+                {
                     items.push(self.library_season(entry, season.season, season.released));
                 }
             }
@@ -1265,7 +1279,8 @@ pub fn run_with(
     let stopped = stopped.and_then(|()| check.stage("franchises", Check::franchises));
     let stopped = stopped.and_then(|()| check.stage("creators", Check::creators));
     let cancelled = stopped.is_err();
-    // What was found for what is no longer followed goes, and what is out.
+    // What was found for what is no longer followed goes, and what has
+    // been out for more than a month.
     let owners = std::mem::take(&mut check.owners);
     if !cancelled {
         check
@@ -2213,7 +2228,10 @@ impl<'a> Check<'a> {
                     && part.source.is_some()
                     && dated.is_some()
                     && (!out || lookup::is_recent_or_ahead(released, self.today, EDITION_WINDOW));
-                if out && !asks_edition && !asks_platform {
+                if !upcoming::is_in_discover(released, self.today)
+                    && !asks_edition
+                    && !asks_platform
+                {
                     continue;
                 }
                 if asks_edition
@@ -2238,7 +2256,7 @@ impl<'a> Check<'a> {
                     }
                     released = game.released_for(self.settings.platform.as_deref());
                 }
-                if released.is_some_and(|r| r.is_released_on(self.today)) {
+                if !upcoming::is_in_discover(released, self.today) {
                     continue;
                 }
                 let key = part.source.clone().unwrap_or_else(|| {
@@ -2297,10 +2315,10 @@ impl<'a> Check<'a> {
     /// searching (`is_searched`) is searched by name in the other types,
     /// daily with a dated title recorded, else in its share. A hit is kept
     /// when its title holds the name as whole words and something else says
-    /// that it is of the series (`lookup::evidence`), it is still ahead (a
-    /// show also for thirty days after its start; without a date only a
-    /// game, `lookup::announced`), and it is not a part of the series or in
-    /// the library. A book needs an edition in the languages read.
+    /// that it is of the series (`lookup::evidence`), it is still ahead or
+    /// out within the last month (without a date only a game,
+    /// `lookup::announced`), and it is not a part of the series or in the
+    /// library. A book needs an edition in the languages read.
     fn franchises(&mut self, ask: bool) -> Result<(), Stopped> {
         let library = self.library;
         let owned: HashSet<&str> = library
@@ -2339,12 +2357,6 @@ impl<'a> Check<'a> {
                 if media == group.media {
                     continue;
                 }
-                // A show is listed for thirty days after its start.
-                let window = if media == MediaType::Shows {
-                    FRANCHISE_WINDOW
-                } else {
-                    -1
-                };
                 let sources: Vec<&dyn Source> = self.service.sources_for(media);
                 for source in sources {
                     let reply = || source.search(&display, media, FRANCHISE_HITS);
@@ -2367,7 +2379,7 @@ impl<'a> Check<'a> {
                         let today = self.today;
                         let ahead = |released: Option<Released>| match released {
                             None => undated,
-                            _ => lookup::is_recent_or_ahead(released, today, window),
+                            _ => upcoming::is_in_discover(released, today),
                         };
                         if hit.media != media
                             || !lookup::text::names_series(&hit.title, &display)
@@ -2403,7 +2415,7 @@ impl<'a> Check<'a> {
                                 dates = Some(found);
                             }
                         }
-                        if !ahead(hit.released) {
+                        if !ahead(hit.released) && !is_kept_dated(dates, today) {
                             continue;
                         }
                         let title = match self.ask(source, "what series a title is of", || {
@@ -2783,7 +2795,7 @@ impl<'a> Check<'a> {
                     dates = Some(found);
                 }
             }
-            if hit.released.is_some_and(|r| r.is_released_on(self.today)) {
+            if !is_kept(hit.released, dates, self.today) {
                 continue;
             }
             let found_key = hit.source.clone();
@@ -2831,6 +2843,11 @@ fn is_owned(owned: &[&Entry], part: &SeriesPart) -> bool {
         (part.source.is_some() && e.source == part.source)
             || lookup::text::same_title(&e.title, &part.title)
     })
+}
+
+/// Whether one of a movie's `dates` keeps it (`is_kept`).
+fn is_kept_dated(dates: Option<MovieDates>, today: Date) -> bool {
+    dates.is_some_and(|d| is_kept(d.first(), dates, today))
 }
 
 /// What the library says of a followed series: its parts' titles, and who
@@ -3515,7 +3532,7 @@ mod tests {
     }
 
     #[test]
-    fn a_show_named_after_a_series_stays_thirty_days_after_its_start() {
+    fn a_show_named_after_a_series_stays_a_month_after_its_start() {
         let library = library();
         let on = |day: &str, previous: &Record| {
             let outcome = run(
@@ -3531,13 +3548,13 @@ mod tests {
         // Found four days after it started, by a first run.
         let late = on("2027-02-05", &Record::default());
         assert!(late.items.iter().any(|i| i.key == KINGDOM));
-        // Kept until thirty days are over, then dropped.
-        let kept = on("2027-03-03", &late);
+        // Kept until the month is over, then dropped.
+        let kept = on("2027-03-01", &late);
         assert!(kept.items.iter().any(|i| i.key == KINGDOM));
-        let gone = on("2027-03-04", &kept);
+        let gone = on("2027-03-02", &kept);
         assert!(!gone.items.iter().any(|i| i.key == KINGDOM));
         // A first run that late does not list it at all.
-        let never = on("2027-03-04", &Record::default());
+        let never = on("2027-03-02", &Record::default());
         assert!(!never.items.iter().any(|i| i.key == KINGDOM));
     }
 
@@ -4623,11 +4640,14 @@ mod tests {
                     released: row["released"].as_str().and_then(Released::parse),
                     key: text("source"),
                     source: text("source"),
-                    kind: match row["series"].as_str() {
-                        Some(series) => Kind::Part {
+                    kind: match (row["via"].as_str(), row["series"].as_str()) {
+                        (Some("series"), Some(series)) => Kind::Part {
                             series: series.into(),
                         },
-                        None => Kind::Creator,
+                        (_, Some(series)) => Kind::Franchise {
+                            series: series.into(),
+                        },
+                        _ => Kind::Creator,
                     },
                     ..library_title(&library.entries[0], None)
                 }
@@ -4648,6 +4668,48 @@ mod tests {
         });
         let keys: Vec<&str> = rows.iter().map(|found| found.key.as_str()).collect();
         assert_eq!(json!(keys), json["discover"]);
+        let out: Vec<&str> = (rows.iter())
+            .filter(|found| upcoming::GroupKey::of(found.date(), today) == upcoming::GroupKey::Out)
+            .map(|found| found.key.as_str())
+            .collect();
+        assert_eq!(json!(out), json["out"]);
+    }
+
+    /// What was found while it was ahead leaves the page on the day its
+    /// month is over, without waiting for a run; a movie by the date the
+    /// Release dates setting picks.
+    #[test]
+    fn a_recorded_title_leaves_when_it_has_been_out_for_a_month() {
+        let library = library();
+        let found = |dates: Option<MovieDates>| Found {
+            released: Released::parse("2026-11-24"),
+            dates,
+            key: "tmdb:movie:1".into(),
+            source: "tmdb:movie:1".into(),
+            title: "Not in the library".into(),
+            kind: Kind::Creator,
+            ..library_title(&library.entries[0], None)
+        };
+        let day = |text: &str| Date::parse(text).unwrap();
+        let listed = |found: Found, setting: ReleaseDates, on: &str| {
+            let mut state = State {
+                rows: rows_of(&[found]),
+                ..State::default()
+            };
+            state.list_by(setting);
+            state.list_library(&library, 1, day(on), &Picked::default());
+            (state.visible(&library, &Settings::default()).iter()).any(|f| f.key == "tmdb:movie:1")
+        };
+        assert!(listed(found(None), ReleaseDates::Both, "2026-11-20"));
+        assert!(listed(found(None), ReleaseDates::Both, "2026-12-24"));
+        assert!(!listed(found(None), ReleaseDates::Both, "2026-12-25"));
+        let dates = Some(MovieDates {
+            cinema: Released::parse("2026-11-24"),
+            digital: Released::parse("2027-02-01"),
+        });
+        assert!(found(dates).is_kept_on(day("2027-01-20")));
+        assert!(!listed(found(dates), ReleaseDates::Both, "2027-01-20"));
+        assert!(listed(found(dates), ReleaseDates::Digital, "2027-01-20"));
     }
 
     /// A record from before titles were checked for evidence loses those

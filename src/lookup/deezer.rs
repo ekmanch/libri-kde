@@ -860,7 +860,7 @@ impl Source for Deezer {
             .filter(|item| matches!(str_at(item, "record_type"), Some("album" | "ep")))
             .filter_map(|item| {
                 let released = Deezer::released(item)?;
-                if !is_recent_or_ahead(Some(released), today, 30) {
+                if !is_recent_or_ahead(Some(released), today, super::RECENT_DAYS) {
                     return None;
                 }
                 let mut album = Deezer::album(item)?;
