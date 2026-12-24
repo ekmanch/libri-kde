@@ -270,22 +270,22 @@ impl Stores {
     // Track lists: one file per album.
 
     pub fn read_tracks(&self, album_source: &str) -> Option<Vec<TrackInfo>> {
+        Some(self.read_track_list(album_source)?.0)
+    }
+
+    /// The album's list, and whether it was kept by a build that asks for
+    /// discs: an older one may be of two discs and does not say so. Both
+    /// from one read, since a search under Songs asks for every album's.
+    pub fn read_track_list(&self, album_source: &str) -> Option<(Vec<TrackInfo>, bool)> {
         let json = self.file("tracks", album_source)?.read()?;
         if str_at(&json, "source") != Some(album_source) {
             return None;
         }
-        Some(
-            objects_at(&json, "tracks")
-                .filter_map(track_from_json)
-                .collect(),
-        )
-    }
-
-    /// Whether the album's list was kept by a build that asks for discs: an
-    /// older one may be of two discs and does not say so.
-    pub fn tracks_know_discs(&self, album_source: &str) -> bool {
-        let json = self.file("tracks", album_source).and_then(|f| f.read());
-        json.is_some_and(|json| json["version"].as_u64() == Some(TRACKS_VERSION))
+        let tracks = objects_at(&json, "tracks")
+            .filter_map(track_from_json)
+            .collect();
+        let knows_discs = json["version"].as_u64() == Some(TRACKS_VERSION);
+        Some((tracks, knows_discs))
     }
 
     pub fn write_tracks(&self, album_source: &str, tracks: &[TrackInfo]) {
@@ -676,14 +676,14 @@ mod tests {
         ];
         stores.write_tracks("deezer:album:9", &tracks);
         assert_eq!(stores.read_tracks("deezer:album:9").unwrap(), tracks);
-        assert!(stores.tracks_know_discs("deezer:album:9"));
+        assert!(stores.read_track_list("deezer:album:9").unwrap().1);
         // A list from before discs is still read, and known as one.
         let file = stores.file("tracks", "deezer:album:9").unwrap();
         let mut json = file.read().unwrap();
         json.as_object_mut().unwrap().remove("version");
         file.write(&json).unwrap();
         assert!(stores.read_tracks("deezer:album:9").is_some());
-        assert!(!stores.tracks_know_discs("deezer:album:9"));
+        assert!(!stores.read_track_list("deezer:album:9").unwrap().1);
         assert!(stores.read_tracks("deezer:album:8").is_none());
         assert!(Stores::default().read_tracks("deezer:album:9").is_none());
     }

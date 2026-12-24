@@ -324,13 +324,37 @@ pub struct Artwork {
     discs_making: HashSet<String>,
     series: HashMap<String, SeriesState>,
     episodes: HashMap<(String, u32), EpisodesState>,
-    tracks: HashMap<String, TracksState>,
+    tracks: TrackLists,
     pub forced_tracks: Option<ForcedTracks>,
     platforms: Option<Reply<Vec<GamePlatform>>>,
     platforms_loading: bool,
     dirty: bool,
     changed_at: Option<Instant>,
     pruned: bool,
+}
+
+/// The albums' track lists by entry, with a number that is a new one after
+/// every change (`Artwork::tracks_revision`): read as the map it is,
+/// changed through `edit` alone.
+#[derive(Default)]
+struct TrackLists {
+    lists: HashMap<String, TracksState>,
+    revision: u64,
+}
+
+impl TrackLists {
+    fn edit(&mut self) -> &mut HashMap<String, TracksState> {
+        self.revision = crate::repo::next_revision();
+        &mut self.lists
+    }
+}
+
+impl std::ops::Deref for TrackLists {
+    type Target = HashMap<String, TracksState>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.lists
+    }
 }
 
 /// Whether `url` is an artist's photo in the repo (`covers::artists`).
@@ -400,7 +424,7 @@ impl Artwork {
             discs_making: HashSet::new(),
             series: HashMap::new(),
             episodes: HashMap::new(),
-            tracks: HashMap::new(),
+            tracks: TrackLists::default(),
             forced_tracks: None,
             platforms: None,
             platforms_loading: false,
@@ -750,17 +774,23 @@ impl Artwork {
         }
     }
 
+    /// What `track_list` answers by, besides the entry: the same as long as
+    /// no album's list came, went or was forced to a state.
+    pub fn tracks_revision(&self) -> (u64, Option<ForcedTracks>) {
+        (self.tracks.revision, self.forced_tracks)
+    }
+
     /// Retry on "Couldn't load the track list.": the failed lookup is
     /// forgotten, so the next refresh asks again.
     pub fn retry_tracks(&mut self, id: &str) {
         self.forced_tracks = None;
-        self.tracks.remove(id);
+        self.tracks.edit().remove(id);
     }
 
     /// An album's track list as if a lookup had just answered.
     #[cfg(test)]
     pub fn set_tracks(&mut self, id: &str, tracks: Vec<TrackInfo>) {
-        self.tracks.insert(
+        self.tracks.edit().insert(
             id.to_owned(),
             TracksState {
                 source: "test".into(),
@@ -792,7 +822,7 @@ impl Artwork {
             self.mark_dirty();
         }
         self.series.remove(id);
-        self.tracks.remove(id);
+        self.tracks.edit().remove(id);
         self.episodes.retain(|(entry, _), _| entry != id);
     }
 
@@ -1195,21 +1225,23 @@ impl Artwork {
         room: bool,
     ) -> Option<Task<Message>> {
         if service.is_instant() {
-            self.tracks.entry(entry.id.clone()).or_insert_with(|| {
-                let tracks = lookup::fake::track_list(crate::music::artist_of(entry), &entry.title);
-                // The fixture's albums carry no `source`: one the fake
-                // has a list for stands for a linked album.
-                let source = if tracks.is_none() && entry.source.is_none() {
-                    FAKE_UNLINKED
-                } else {
-                    FAKE_MATCHED
-                };
-                TracksState {
-                    source: source.into(),
-                    loaded: tracks.map_or(Loaded::None, Loaded::Ready),
-                    loading: false,
-                }
-            });
+            if self.tracks.contains_key(&entry.id) {
+                return None;
+            }
+            let tracks = lookup::fake::track_list(crate::music::artist_of(entry), &entry.title);
+            // The fixture's albums carry no `source`: one the fake
+            // has a list for stands for a linked album.
+            let source = if tracks.is_none() && entry.source.is_none() {
+                FAKE_UNLINKED
+            } else {
+                FAKE_MATCHED
+            };
+            let state = TracksState {
+                source: source.into(),
+                loaded: tracks.map_or(Loaded::None, Loaded::Ready),
+                loading: false,
+            };
+            self.tracks.edit().insert(entry.id.clone(), state);
             return None;
         }
         // The album's own list, or no online match to ask.
@@ -1226,10 +1258,11 @@ impl Artwork {
         if !room {
             return None;
         }
-        let stored = self.stores.read_tracks(&source);
+        let stored = self.stores.read_track_list(&source);
         // A list from before discs shows until its album is asked again.
-        let ask = stored.is_none() || !self.stores.tracks_know_discs(&source);
-        self.tracks.insert(
+        let ask = stored.as_ref().is_none_or(|(_, discs)| !discs);
+        let stored = stored.map(|(tracks, _)| tracks);
+        self.tracks.edit().insert(
             entry.id.clone(),
             TracksState {
                 source: source.clone(),
@@ -1383,7 +1416,7 @@ impl Artwork {
                 source,
                 outcome,
             } => {
-                if let Some(state) = self.tracks.get_mut(&id)
+                if let Some(state) = self.tracks.edit().get_mut(&id)
                     && state.source == source
                 {
                     state.loading = false;
@@ -1908,7 +1941,7 @@ mod tests {
             ..Default::default()
         }]);
         assert_eq!(artwork.track_list(&album), TrackList::Own);
-        artwork.tracks.clear();
+        artwork.tracks.edit().clear();
         library.entries = vec![album];
         let _ = artwork.refresh(&wants, &library, &service);
         assert!(artwork.tracks.is_empty());

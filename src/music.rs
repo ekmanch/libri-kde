@@ -245,37 +245,75 @@ pub fn has_own_list(entry: &Entry) -> bool {
     entry.tracks.iter().flatten().any(|track| track.n.is_some())
 }
 
+/// A track a search found on an album, by its place in the album's lists
+/// and not by its title, so that what was found can be kept
+/// (`screens::library::Listings`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoundTrack {
+    at: TrackAt,
+    rating: Option<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrackAt {
+    /// In the list fetched for the album.
+    Fetched(usize),
+    /// In the entry's own `tracks`.
+    Stored(usize),
+}
+
+impl FoundTrack {
+    /// The track's row, from the lists it was found in; `None` when they
+    /// are no longer those.
+    pub fn song<'a>(self, album: &'a Entry, fetched: Option<&'a [TrackInfo]>) -> Option<Song<'a>> {
+        let title = match self.at {
+            TrackAt::Fetched(at) => &fetched?.get(at)?.title,
+            TrackAt::Stored(at) => &album.tracks.as_deref()?.get(at)?.title,
+        };
+        Some(Song::Track {
+            album,
+            title,
+            rating: self.rating,
+        })
+    }
+}
+
 /// The tracks of `album` whose title holds `words`, rated or not, as its
 /// details list them: the fetched list in its order with the stored
 /// ratings matched by title, then the rated tracks that list lacks.
 /// Without a fetched list (not loaded yet, or the album has no online
 /// match) and for an album with a list of its own the stored tracks.
-fn tracks_of<'a>(
-    album: &'a Entry,
-    fetched: Option<&'a [TrackInfo]>,
-    words: &[&str],
-) -> Vec<Song<'a>> {
+fn tracks_of(album: &Entry, fetched: Option<&[TrackInfo]>, words: &[&str]) -> Vec<FoundTrack> {
     let stored = album.tracks.as_deref().unwrap_or_default();
     let holds = |title: &str| crate::browse::holds_all(title, words);
-    let row = |title: &'a str, rating| Song::Track {
-        album,
-        title,
-        rating,
+    let stored_at = |at: usize| FoundTrack {
+        at: TrackAt::Stored(at),
+        rating: stored[at].rating,
     };
     let Some(fetched) = fetched.filter(|_| !has_own_list(album)) else {
-        let stored = stored.iter().filter(|t| holds(&t.title));
-        return stored.map(|t| row(&t.title, t.rating)).collect();
+        let held = (0..stored.len()).filter(|&at| holds(&stored[at].title));
+        return held.map(stored_at).collect();
     };
+    // Which titles hold the words is asked first: most albums have none,
+    // and matching the ratings to the list is the dear part.
+    let listed: Vec<usize> = (0..fetched.len())
+        .filter(|&at| holds(&fetched[at].title))
+        .collect();
+    let rated: Vec<usize> = (0..stored.len())
+        .filter(|&at| stored[at].rating.is_some() && holds(&stored[at].title))
+        .collect();
+    if listed.is_empty() && rated.is_empty() {
+        return Vec::new();
+    }
     let places = stored_places(stored, fetched);
-    let extra = stored.iter().enumerate().filter(|(at, track)| {
-        track.rating.is_some() && holds(&track.title) && !places.contains(&Some(*at))
-    });
-    let extra = extra.map(|(_, track)| row(&track.title, track.rating));
-    let listed = fetched.iter().zip(&places);
-    let listed = listed.filter(|(track, _)| holds(&track.title));
+    let extra = rated.into_iter().filter(|&at| !places.contains(&Some(at)));
     listed
-        .map(|(track, place)| row(&track.title, place.and_then(|at| stored[at].rating)))
-        .chain(extra)
+        .into_iter()
+        .map(|at| FoundTrack {
+            at: TrackAt::Fetched(at),
+            rating: places[at].and_then(|place| stored[place].rating),
+        })
+        .chain(extra.map(stored_at))
         .collect()
 }
 
@@ -284,9 +322,13 @@ fn tracks_of<'a>(
 /// title alone. On several discs a title comes back ("1. Allegro"), so
 /// there each stored track is one track of the list and no more.
 pub fn stored_places(stored: &[Track], fetched: &[TrackInfo]) -> Vec<Option<usize>> {
+    let mut places = vec![None; fetched.len()];
+    if stored.is_empty() {
+        return places;
+    }
     let key = crate::lookup::text::track_title_key;
     let keys: Vec<String> = stored.iter().map(|track| key(&track.title)).collect();
-    let mut places = vec![None; fetched.len()];
+    let titles: Vec<String> = fetched.iter().map(|track| key(&track.title)).collect();
     let mut used = vec![false; stored.len()];
     let by_id = |at: usize, track: &TrackInfo, _: &str| {
         !track.id.is_empty() && stored[at].id.as_deref() == Some(track.id.as_str())
@@ -298,13 +340,12 @@ pub fn stored_places(stored: &[Track], fetched: &[TrackInfo]) -> Vec<Option<usiz
     type Fits<'f> = &'f dyn Fn(usize, &TrackInfo, &str) -> bool;
     let passes: [Fits<'_>; 3] = [&by_id, &on_disc, &by_title];
     for fits in passes {
-        for (track, place) in fetched.iter().zip(&mut places) {
+        for ((track, title), place) in fetched.iter().zip(&titles).zip(&mut places) {
             if place.is_some() {
                 continue;
             }
-            let title = key(&track.title);
             *place = (0..stored.len())
-                .find(|&at| (track.disc.is_none() || !used[at]) && fits(at, track, &title));
+                .find(|&at| (track.disc.is_none() || !used[at]) && fits(at, track, title));
             if let Some(at) = *place {
                 used[at] = true;
             }
@@ -368,14 +409,26 @@ pub fn songs_matching<'a>(
             songs.push(Song::Entry(entry));
             continue;
         }
-        if words.is_empty() {
-            continue;
-        }
-        let rest = beside_artist(entry, &words)
-            .unwrap_or_else(|| words.iter().map(String::as_str).collect());
-        songs.extend(tracks_of(entry, fetched(entry), &rest));
+        let fetched = fetched(entry);
+        let found = tracks_found(entry, fetched, &words);
+        songs.extend(found.iter().filter_map(|track| track.song(entry, fetched)));
     }
     songs
+}
+
+/// The tracks of `album` a search for `words` (`browse::search_words`)
+/// lists under Songs, as `songs_matching` says; none without a search.
+pub fn tracks_found(
+    album: &Entry,
+    fetched: Option<&[TrackInfo]>,
+    words: &[String],
+) -> Vec<FoundTrack> {
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let rest =
+        beside_artist(album, words).unwrap_or_else(|| words.iter().map(String::as_str).collect());
+    tracks_of(album, fetched, &rest)
 }
 
 fn norm(text: Option<&str>) -> String {

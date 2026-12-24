@@ -27,8 +27,9 @@ use super::shell::shell;
 use crate::app::{App, Message as AppMessage};
 use crate::artwork::{Artwork, TrackList, Wants};
 use crate::browse::{self, Decade, Filter, Row, Section, Sort};
+use crate::lookup::TrackInfo;
 use crate::model::{Date, Entry, EntryStatus, Library, MediaType, Series, TagCategory};
-use crate::music::Song;
+use crate::music::{FoundTrack, Song};
 use crate::settings::Source;
 use crate::tags::{PickerMessage, PickerState};
 use crate::ui;
@@ -621,12 +622,9 @@ pub fn wanted(app: &App, wants: &mut Wants) {
     // A search under Songs: the track lists of every album it may find
     // a track on. `Artwork` fetches the ones not on this computer a few
     // at a time.
-    if state.songs_tab_shown() {
+    if state.songs_tab_shown() && !browse::search_words(&state.query).is_empty() {
         let listing = listed(app, state);
-        let albums = listing
-            .shown
-            .iter()
-            .filter(|e| crate::music::may_list_tracks(e, &state.query));
+        let albums = listing.shown.iter().filter(|e| crate::music::is_album(e));
         wants.tracks.extend(albums.map(|album| album.id.clone()));
     }
     if view == View::Text {
@@ -657,6 +655,16 @@ fn list_covers(app: &App, state: &State, scroll: Scroll, limit: usize, wants: &m
         {
             music::want_artist(app, artists[i].name, wants);
         }
+        return;
+    }
+    // The Songs tab's as `State::cover_order` has them: a cover per tile.
+    if state.songs_tab_shown() {
+        let songs = songs(app, state, &listed(app, state).shown);
+        let on_screen = covers_on_screen(songs.len(), scroll);
+        let covers = on_screen.into_iter().take(limit);
+        wants
+            .covers
+            .extend(covers.map(|i| songs[i].entry().id.clone()));
         return;
     }
     let order = state.cover_order_of(&listed(app, state), library, app.today, &app.artwork);
@@ -1529,6 +1537,11 @@ impl State {
     /// albums or the songs (with the album tracks a search brings in),
     /// everywhere else the entries themselves.
     pub fn count_shown(&self, entries: &[&Entry], artwork: &Artwork) -> usize {
+        self.count_by(entries, || self.songs(entries, artwork).len())
+    }
+
+    /// `count_shown` with the songs of `entries` counted by `songs`.
+    fn count_by(&self, entries: &[&Entry], songs: impl FnOnce() -> usize) -> usize {
         if !music_tabs_shown(self) {
             return entries.len();
         }
@@ -1539,20 +1552,16 @@ impl State {
                 .collect::<BTreeSet<_>>()
                 .len(),
             MusicTab::Albums => music.filter(|e| !crate::music::is_song(e)).count(),
-            MusicTab::Songs => self.songs(entries, artwork).len(),
+            MusicTab::Songs => songs(),
         }
     }
 
     /// The Songs tab's rows for `entries`: the song entries, and under a
     /// search the album tracks it brings in, an artist's from the track
-    /// lists on this computer.
+    /// lists on this computer. The view and the covers ask `songs` beside
+    /// `listed` instead, which keeps what the search found.
     pub fn songs<'a>(&self, entries: &[&'a Entry], artwork: &'a Artwork) -> Vec<Song<'a>> {
-        crate::music::songs_matching(entries, &self.query, |album| {
-            match artwork.track_list(album) {
-                TrackList::Ready(tracks) => Some(tracks),
-                _ => None,
-            }
-        })
+        crate::music::songs_matching(entries, &self.query, |album| fetched(artwork, album))
     }
 
     /// The Songs tab is the list on show.
@@ -1954,7 +1963,102 @@ struct Lists<'a> {
 /// the day and the inputs it was made from, as places in the library's
 /// entries. A few are kept, the newest first.
 #[derive(Debug, Default)]
-pub struct Listings(std::cell::RefCell<Vec<Listed>>);
+pub struct Listings {
+    lists: std::cell::RefCell<Vec<Listed>>,
+    found: std::cell::RefCell<FoundTracks>,
+}
+
+/// The album tracks the last search under Songs found (`Listings`): the
+/// words are looked for in every track of every album, and one view asks
+/// for the songs once to list them, once for the header and once for each
+/// status chip, and the covers ask again. An album's tracks are the same
+/// in all of them.
+#[derive(Debug, Default)]
+struct FoundTracks {
+    /// The library's revision, the track lists' and the search these are
+    /// of.
+    of: Option<(u64, TracksRevision, String)>,
+    words: Vec<String>,
+    /// By the album's place in the library's entries, once asked for.
+    by_album: Vec<Option<Vec<FoundTrack>>>,
+}
+
+type TracksRevision = (u64, Option<crate::artwork::ForcedTracks>);
+
+impl FoundTracks {
+    /// Drops what was found when it is of another library, other track
+    /// lists or another search.
+    fn follow(&mut self, app: &App, query: &str) {
+        let (revision, tracks) = (app.repo.revision(), app.artwork.tracks_revision());
+        let same = (self.of.as_ref()).is_some_and(|(of, lists, asked)| {
+            *of == revision && *lists == tracks && asked == query
+        });
+        if !same {
+            self.of = Some((revision, tracks, query.to_owned()));
+            self.words = browse::search_words(query);
+            self.by_album.clear();
+            self.by_album.resize(app.repo.library().entries.len(), None);
+        }
+    }
+
+    /// The tracks found on `album`, an entry of the app's library.
+    fn on(&mut self, app: &App, album: &Entry) -> &[FoundTrack] {
+        let place = place_in(&app.repo.library().entries, album);
+        let words = &self.words;
+        self.by_album[place].get_or_insert_with(|| {
+            crate::music::tracks_found(album, fetched(&app.artwork, album), words)
+        })
+    }
+}
+
+/// Where `entry`, one of `entries`, is among them.
+fn place_in(entries: &[Entry], entry: &Entry) -> usize {
+    (std::ptr::from_ref(entry) as usize - entries.as_ptr() as usize) / std::mem::size_of::<Entry>()
+}
+
+/// The album's track list from its online match, once it is here.
+fn fetched<'a>(artwork: &'a Artwork, album: &Entry) -> Option<&'a [TrackInfo]> {
+    match artwork.track_list(album) {
+        TrackList::Ready(tracks) => Some(tracks),
+        _ => None,
+    }
+}
+
+/// `state.songs` for the app's library, from what the search found before
+/// (`FoundTracks`). `entries` are the app's library's.
+pub fn songs<'a>(app: &'a App, state: &State, entries: &[&'a Entry]) -> Vec<Song<'a>> {
+    let mut found = app.listings.found.borrow_mut();
+    found.follow(app, &state.query);
+    let mut songs = Vec::new();
+    for &entry in entries.iter().filter(|e| e.media == MediaType::Music) {
+        if crate::music::is_song(entry) {
+            songs.push(Song::Entry(entry));
+            continue;
+        }
+        let tracks = found.on(app, entry);
+        if !tracks.is_empty() {
+            let list = fetched(&app.artwork, entry);
+            songs.extend(tracks.iter().filter_map(|track| track.song(entry, list)));
+        }
+    }
+    songs
+}
+
+/// `state.count_shown` for the app's library, the songs counted from what
+/// the search found before. `entries` are the app's library's.
+pub fn count_shown(app: &App, entries: &[&Entry]) -> usize {
+    app.library.count_by(entries, || {
+        let mut found = app.listings.found.borrow_mut();
+        found.follow(app, &app.library.query);
+        let music = entries.iter().filter(|e| e.media == MediaType::Music);
+        music
+            .map(|entry| match crate::music::is_song(entry) {
+                true => 1,
+                false => found.on(app, entry).len(),
+            })
+            .sum()
+    })
+}
 
 #[derive(Debug)]
 struct Listed {
@@ -1978,7 +2082,7 @@ impl Listings {
         revision: u64,
         today: Date,
     ) -> Lists<'a> {
-        let mut kept = self.0.borrow_mut();
+        let mut kept = self.lists.borrow_mut();
         let entries = &library.entries;
         let found = kept.iter().position(|listed| {
             listed.revision == revision && listed.today == today && listed.inputs.are_of(state)
@@ -2005,13 +2109,8 @@ impl Listings {
         }
         let inputs = Inputs::of(state);
         let lists = inputs.lists(library, today);
-        let start = entries.as_ptr() as usize;
         let places = |list: &[&Entry]| -> Vec<u32> {
-            list.iter()
-                .map(|&e| {
-                    ((std::ptr::from_ref(e) as usize - start) / std::mem::size_of::<Entry>()) as u32
-                })
-                .collect()
+            list.iter().map(|&e| place_in(entries, e) as u32).collect()
         };
         kept.insert(
             0,
@@ -3157,6 +3256,64 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The songs kept for a search are the songs made anew, for every
+    /// status and tab, after another search, a track list that came or
+    /// went, and a change to the library.
+    #[test]
+    fn the_songs_kept_are_the_songs_made_anew() {
+        let mut app = App::new(crate::screens::Screen::Library);
+        app.library
+            .update(Message::ShowType(Some(MediaType::Music)));
+        app.library.update(Message::MusicTab(MusicTab::Songs));
+        let check = |app: &App, what: &str| -> usize {
+            let listing = listed(app, &app.library);
+            let done: Vec<&Entry> = (listing.base.iter().copied())
+                .filter(|e| e.status == EntryStatus::Done)
+                .collect();
+            for entries in [&listing.shown, &done] {
+                let made = app.library.songs(entries, &app.artwork);
+                // Twice: found, and then as kept.
+                for _ in 0..2 {
+                    assert_eq!(songs(app, &app.library, entries), made, "{what}");
+                    assert_eq!(count_shown(app, entries), made.len(), "{what}");
+                }
+                assert_eq!(
+                    app.library.count_shown(entries, &app.artwork),
+                    made.len(),
+                    "{what}"
+                );
+            }
+            songs(app, &app.library, &listing.shown).len()
+        };
+        let dirt = "music/dirt-alice-in-chains";
+        let search = |app: &mut App, query: &str| {
+            app.library.update(Message::Search(query.into()));
+        };
+        search(&mut app, "alice chains");
+        let stored = check(&app, "the stored tracks");
+        // Dirt's list comes.
+        let wants = crate::screens::wanted(&app);
+        let _ = app
+            .artwork
+            .refresh(&wants, app.repo.library(), &app.lookups);
+        let all = check(&app, "with the lists");
+        assert!(all > stored, "{all} with the lists, {stored} without");
+        for query in ["the", "river", "", "alice chains"] {
+            search(&mut app, query);
+            check(&app, query);
+        }
+        // Dirt under another status is in another chip's count.
+        app.apply(crate::repo::Operation::SetStatus {
+            id: dirt.into(),
+            status: EntryStatus::Want,
+        });
+        check(&app, "after a change to the library");
+        app.artwork.forced_tracks = Some(crate::artwork::ForcedTracks::Failed);
+        check(&app, "with the lists failed");
+        app.artwork.retry_tracks(dirt);
+        assert!(check(&app, "with Dirt's list gone") < all);
     }
 
     #[test]

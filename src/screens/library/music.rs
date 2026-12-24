@@ -118,7 +118,7 @@ fn tab_list<'a>(
             })
         }
         MusicTab::Songs => {
-            let songs = state.songs(&shown, &app.artwork);
+            let songs = super::songs(app, state, &shown);
             if songs.is_empty() {
                 // Under a search the listing still holds every album,
                 // for the tracks it may find, so this is the search's
@@ -237,7 +237,7 @@ pub(super) fn entry_span(
         MusicTab::Artists => None,
         MusicTab::Albums => albums(&shown, sort, fits)?.span_of(app, view, |album| album.id == id),
         MusicTab::Songs => {
-            let songs = state.songs(&shown, &app.artwork);
+            let songs = super::songs(app, state, &shown);
             let is = |song: &Song<'_>| matches!(song, Song::Entry(entry) if entry.id == id);
             song_list(&songs, sort, fits).span_of(app, view, is)
         }
