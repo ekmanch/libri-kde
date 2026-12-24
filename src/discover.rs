@@ -2535,13 +2535,25 @@ impl<'a> Check<'a> {
         Ok(())
     }
 
-    /// The creator's kinds' sources that are set up.
-    fn creator_sources(&self, kind: FollowKind) -> Vec<&'a dyn Source> {
+    /// The sources that are set up and know creators of this kind. A
+    /// studio with games alone in the library is asked of the sources that
+    /// have games, one without any of the others: TMDB has a company of
+    /// almost every name, and IGDB would never be asked.
+    fn creator_sources(&self, creator: &Creator) -> Vec<&'a dyn Source> {
+        let games = |e: &&Entry| e.media == MediaType::Games;
+        let only_games = creator.entries.iter().all(games);
+        let no_games = !creator.entries.iter().any(games);
         self.service
             .sources()
             .iter()
             .map(|s| s.as_ref())
-            .filter(|s| s.is_configured() && s.creator_kinds().contains(&kind))
+            .filter(|s| s.is_configured() && s.creator_kinds().contains(&creator.kind))
+            .filter(|s| {
+                let has = |media: &MediaType| s.types().contains(media);
+                creator.kind != FollowKind::Studios
+                    || (!only_games || has(&MediaType::Games))
+                        && (!no_games || has(&MediaType::Movies))
+            })
             .collect()
     }
 
@@ -2580,7 +2592,7 @@ impl<'a> Check<'a> {
         let known = self.record.creators.get(&key).cloned();
         let mut found = None;
         if matches!(creator.kind, FollowKind::Directors | FollowKind::Actors) {
-            for source in self.creator_sources(creator.kind) {
+            for source in self.creator_sources(creator) {
                 let reply = || source.find_creator(creator.kind, &creator.name);
                 match self.ask(source, "finding a creator", reply)? {
                     Asked::Got(Some(hit)) => {
@@ -2601,12 +2613,21 @@ impl<'a> Check<'a> {
 
     fn creator(&mut self, creator: &Creator, inactive: Classification) -> Result<(), Stopped> {
         let key = creator.key();
-        let sources = self.creator_sources(creator.kind);
+        let sources = self.creator_sources(creator);
         if sources.is_empty() {
             return Ok(());
         }
-        if self.status_wanted(&key) {
-            let known = self.record.creators.get(&key).cloned();
+        // An id of a source this creator is not asked of (a game studio
+        // taken for TMDB's company of that name) is looked up again.
+        let known = self.record.creators.get(&key).cloned();
+        let misplaced = (known.as_ref())
+            .and_then(|status| status.provider_id.as_ref())
+            .is_some_and(|id| !sources.iter().any(|s| s.issued(id)));
+        if misplaced || self.status_wanted(&key) {
+            let mut known = known;
+            if misplaced && let Some(known) = &mut known {
+                known.provider_id = None;
+            }
             let mut found = None;
             for &source in &sources {
                 let reply = || source.find_creator(creator.kind, &creator.name);
@@ -4529,5 +4550,159 @@ mod tests {
         });
         let keys: Vec<&str> = rows.iter().map(|found| found.key.as_str()).collect();
         assert_eq!(json!(keys), json["discover"]);
+    }
+
+    /// A provider with titles that have no date: a movie series with two
+    /// parts more, and what a followed studio has in the works. One stands
+    /// for TMDB (`games` false), one for IGDB.
+    struct Undated {
+        games: bool,
+    }
+
+    impl Source for Undated {
+        fn id(&self) -> &'static str {
+            if self.games { "igdb" } else { "tmdb" }
+        }
+        fn name(&self) -> &'static str {
+            self.id()
+        }
+        fn types(&self) -> &'static [MediaType] {
+            match self.games {
+                true => &[MediaType::Games],
+                false => &[MediaType::Movies, MediaType::Shows],
+            }
+        }
+        fn is_configured(&self) -> bool {
+            true
+        }
+        fn issued(&self, source: &str) -> bool {
+            source.starts_with(self.id())
+        }
+        fn search(&self, _: &str, _: MediaType, _: usize) -> Reply<lookup::Hits> {
+            Ok(lookup::Hits::of(Vec::new()))
+        }
+        fn match_title(
+            &self,
+            _: &str,
+            _: MediaType,
+            _: Option<u16>,
+            _: Option<&str>,
+        ) -> Reply<Option<Match>> {
+            Ok(None)
+        }
+        fn cover_url(&self, _: &str, _: MediaType) -> Reply<Option<String>> {
+            Ok(None)
+        }
+        fn series_parts(&self, _: &str, name: Option<&str>) -> Reply<Option<SeriesParts>> {
+            let part = |number: u32, title: &str, year: Option<u16>| SeriesPart {
+                number: Some(number),
+                title: title.into(),
+                year,
+                released: None,
+                source: Some(format!("tmdb:movie:{number}")),
+                creator: None,
+                cover: None,
+                extra: false,
+            };
+            Ok((!self.games).then(|| SeriesParts {
+                name: name.unwrap_or_default().into(),
+                parts: vec![
+                    part(1, "Part one", Some(2020)),
+                    part(2, "Part two, canceled", None),
+                    part(3, "Part three, rumored", None),
+                    part(4, "Part four, rumored", None),
+                ],
+            }))
+        }
+        fn announced(&self, source: &str, _: Option<&str>) -> Reply<Option<Announced>> {
+            Ok(Some(Announced {
+                stage: match source {
+                    "tmdb:movie:2" => Stage::Canceled,
+                    _ => Stage::Planned,
+                },
+                released: None,
+                listed: true,
+            }))
+        }
+        fn creator_kinds(&self) -> &'static [FollowKind] {
+            &[FollowKind::Studios]
+        }
+        fn find_creator(&self, _: FollowKind, name: &str) -> Reply<Option<lookup::CreatorMatch>> {
+            Ok(Some(lookup::CreatorMatch {
+                provider_id: format!("{}:company:{name}", self.id()),
+                inactive: None,
+            }))
+        }
+        fn creator_releases(&self, _: &str, _: FollowKind, _: Date) -> Reply<Vec<Match>> {
+            let game = |id: u32, platforms: &[&str], stage| Match {
+                stage: Some(stage),
+                platforms: platforms.iter().map(|p| (*p).to_owned()).collect(),
+                ..Match::new(MediaType::Games, format!("Game {id}"), format!("igdb:{id}"))
+            };
+            Ok(match self.games {
+                true => vec![
+                    game(1, &["PC"], Stage::Production),
+                    game(2, &["iOS"], Stage::Production),
+                    game(3, &["PC"], Stage::Canceled),
+                    game(4, &[], Stage::Planned),
+                ],
+                false => Vec::new(),
+            })
+        }
+    }
+
+    /// What has no date: the next part of a followed series though only
+    /// rumored, and a followed studio's game that is to come to the
+    /// owner's platform. Not a second rumored part, nor what is canceled,
+    /// planned or for another platform.
+    #[test]
+    fn undated_titles_are_found_by_how_far_along_they_are() {
+        use crate::model::{Series, TagCategory};
+        let mut library = library();
+        let entry = |media: MediaType| {
+            let of_type = |e: &&Entry| e.media == media;
+            library.entries.iter().find(of_type).unwrap().clone()
+        };
+        let movie = Entry {
+            title: "Part one".into(),
+            source: Some("tmdb:movie:1".into()),
+            status: EntryStatus::Done,
+            released: Released::parse("2020"),
+            tags: Vec::new(),
+            series: Some(Series {
+                name: "Parts".into(),
+                number: Some(1),
+                cover: None,
+            }),
+            ..entry(MediaType::Movies)
+        };
+        let game = Entry {
+            source: Some("igdb:9".into()),
+            status: EntryStatus::Done,
+            series: None,
+            tags: vec!["studio".into()],
+            ..entry(MediaType::Games)
+        };
+        library.entries = vec![movie, game];
+        (library.tags).insert(TagCategory::Studios, vec!["studio".into()]);
+        let sources: Vec<Arc<dyn Source>> = vec![
+            Arc::new(Undated { games: false }),
+            Arc::new(Undated { games: true }),
+        ];
+        let mut settings = Settings::default();
+        settings.platform = Some("PC".into());
+        let outcome = run(
+            &Service::with(sources, true),
+            &library,
+            today(),
+            &settings,
+            &Record::default(),
+            None,
+        );
+        assert!(outcome.complete, "{:?}", outcome.failures);
+        let mut found: Vec<&str> = outcome.items.iter().map(|i| i.key.as_str()).collect();
+        found.sort_unstable();
+        assert_eq!(found, ["igdb:1", "tmdb:movie:3"]);
+        assert!(outcome.items.iter().all(|item| item.released.is_none()));
     }
 }
