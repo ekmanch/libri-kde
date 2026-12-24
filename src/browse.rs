@@ -710,8 +710,9 @@ pub fn row_sections<'a>(sort: Sort, rows: &[Row<'a>], fits: usize) -> Vec<ListSe
 /// The label for what a list has no value for: an entry with no rating
 /// under the rating order.
 pub const NO_VALUE: &str = "–";
-/// The label of the entries with no release year under the year orders.
-pub const NO_YEAR: &str = "?";
+/// The label of the entries with no release year under the year orders, as
+/// the phone's headers say it.
+pub const NO_YEAR: &str = "No date";
 /// Various Artists' own section in the orders by artist, after the
 /// letters.
 pub const VARIOUS_SECTION: &str = "VA";
@@ -719,8 +720,8 @@ pub const VARIOUS_SECTION: &str = "VA";
 /// The section `entry` is in under `sort`, at `step` of the sort's ladder
 /// (decided 2026-11-15, the mockup's "Rail for every sort"). By title or
 /// by artist: the first letter, "#" for a digit (Various Artists on its
-/// own as "VA"). By year: the year, then the decade ("2010s"), "?" with
-/// no year. Newest added: the month ("Nov 26"), then the year. By rating:
+/// own as "VA"). By year: the year, then the decade ("2010s"), "No date"
+/// with no year. Newest added: the month ("Nov 26"), then the year. By rating:
 /// 10 to 1, then "–" for unrated.
 pub fn section_label(sort: Sort, entry: &Entry, step: usize) -> String {
     match sort {
@@ -1337,8 +1338,8 @@ mod tests {
     fn the_rail_fills_in_the_alphabet() {
         // The other orders list their sections alone.
         assert_eq!(
-            rail(&["2020s", "1990s", "?"], false, 30),
-            "2020s0 1990s1 ?2"
+            rail(&["2020s", "1990s", NO_YEAR], false, 30),
+            "2020s0 1990s1 No date2"
         );
         // The title order: every letter, the missing ones without a
         // section.
@@ -1420,6 +1421,15 @@ mod tests {
         let decades = labels(&entry_sections(Sort::YearNewest, &entries, 3));
         assert!(decades.len() < years.len());
         assert!(decades.contains(&"2020s".to_owned()), "{decades:?}");
+        // What has no date is under words of its own, as on the phone.
+        let undated = Entry {
+            released: None,
+            seasons: None,
+            ..entries[0].clone()
+        };
+        for step in [0, 1] {
+            assert_eq!(section_label(Sort::YearNewest, &undated, step), "No date");
+        }
 
         Sort::RatingHighest.apply(&mut entries);
         let by_rating = labels(&entry_sections(Sort::RatingHighest, &entries, 30));
