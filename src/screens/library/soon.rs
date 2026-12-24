@@ -2977,6 +2977,7 @@ mod tests {
         entry.id = "added/by-the-test".into();
         entry.media = found.1;
         entry.title = found.2.clone();
+        entry.released = None;
         library.entries.push(entry);
         app.repo.replace(library);
         assert!(!listed(&app), "in the library now");

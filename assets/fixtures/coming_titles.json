@@ -28,11 +28,13 @@
     {"id":"anime/part-dropped","title":"Part of a dropped show","status":"dnf","seasons":[{"season":1,"released":"2023-09-29","status":"done"},{"season":2,"released":"2026-10-01","status":"dnf"}]},
     {"id":"anime/part-dismissed","title":"Part dismissed","status":"done","seasons":[{"season":1,"released":"2023-09-29","status":"done"},{"season":2,"released":"2026-10-01","status":"done"}]},
     {"id":"games/finished","title":"Finished","status":"done","released":"2026-12-10"},
+    {"id":"games/unfollowed-one","title":"Unfollowed one","status":"done","released":"2020-01-01","series":"Unfollowed"},
     {"id":"shows/season-out","title":"Season out","status":"done","seasons":[{"season":1,"released":"2024-01-01","status":"done"},{"season":2,"released":"2026-12-10","status":null}]},
     {"id":"shows/season-out-long","title":"Season out for long","status":"done","seasons":[{"season":1,"released":"2024-01-01","status":"done"},{"season":2,"released":"2026-11-22","status":null}]},
     {"id":"shows/season-out-wanted","title":"Season out, wanted","status":"want","seasons":[{"season":1,"released":"2026-12-10","status":null}]},
     {"id":"shows/season-out-dropped","title":"Season out, dropped","status":"dnf","seasons":[{"season":1,"released":"2024-01-01","status":"dnf"},{"season":2,"released":"2026-12-10","status":null}]},
-    {"id":"shows/season-out-dismissed","title":"Season out, dismissed","status":"done","seasons":[{"season":1,"released":"2024-01-01","status":"done"},{"season":2,"released":"2026-12-10","status":null}]}
+    {"id":"shows/season-out-dismissed","title":"Season out, dismissed","status":"done","seasons":[{"season":1,"released":"2024-01-01","status":"done"},{"season":2,"released":"2026-12-10","status":null}]},
+    {"id":"shows/season-unfollowed","title":"Season unfollowed","status":"done","seasons":[{"season":1,"released":"2024-01-01","status":"done"},{"season":2,"released":"2027-02-01","status":null}]}
   ],
   "parts": [
     {"entry":"anime/part","season":2,"part":2,"released":"2027-01-10"},
@@ -50,6 +52,7 @@
     {"via":"series","type":"games","series":"Series","title":"Series three","source":"igdb:3","released":null},
     {"via":"series","type":"games","series":"Series","title":"Series: Out this month","source":"igdb:4","released":"2026-12-05"},
     {"via":"series","type":"games","series":"Series","title":"Series: Out for long","source":"igdb:5","released":"2026-11-20"},
+    {"via":"series","type":"games","series":"Unfollowed","title":"Unfollowed two","source":"igdb:6","released":"2027-08-01"},
     {"via":"name","type":"shows","series":"Series","title":"Series: The Show","source":"tmdb:tv:1","released":"2026-11-24"},
     {"via":"person","type":"movies","title":"Out a month ago today","source":"tmdb:movie:8","released":"2026-11-23"},
     {"via":"person","type":"movies","title":"Out a month and a day ago","source":"tmdb:movie:9","released":"2026-11-22"},
@@ -57,8 +60,10 @@
     {"via":"person","type":"books","title":"Out in October","source":"openlibrary:OL2W","released":"2026-10"},
     {"via":"person","type":"books","title":"Out last year","source":"openlibrary:OL3W","released":"2025"},
     {"via":"person","type":"movies","title":"Out, not interested","source":"tmdb:movie:10","released":"2026-12-02"},
-    {"via":"person","type":"movies","title":"Dated","source":"tmdb:movie:11","released":"2027-05-14"}
+    {"via":"person","type":"movies","title":"Dated","source":"tmdb:movie:11","released":"2027-05-14"},
+    {"via":"person","type":"games","title":"Series one","source":"igdb:7","released":"2027-09-01"}
   ],
+  "unfollowed": {"series": ["games/unfollowed"], "shows": ["shows/season-unfollowed"]},
   "not_interested": [
     "books/dismissed",
     "books/dismissed-then-wanted",
@@ -93,6 +98,7 @@
     "games/early-access",
     "movies/seen-early",
     "tmdb:movie:6",
+    "igdb:7",
     "shows/two-announced#4",
     "tmdb:movie:1",
     "igdb:2",

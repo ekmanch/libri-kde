@@ -120,6 +120,16 @@ pub fn title_key(title: &str) -> String {
     title_words(title).concat()
 }
 
+/// `title_key` without the word "Vol." or "Volume": "Berserk Vol. 43",
+/// "Berserk, Volume 43" and "Berserk 43" are one key (the phone's
+/// `volumeTitleKey`).
+pub fn volume_key(title: &str) -> String {
+    (title_words(title).iter())
+        .filter(|word| !["vol", "volume", "v"].contains(&word.as_str()))
+        .map(String::as_str)
+        .collect()
+}
+
 /// The words of `title_key`, one by one: "Blade Runner 2099" is "blade",
 /// "runner", "2099".
 pub fn title_words(title: &str) -> Vec<String> {

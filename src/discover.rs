@@ -59,7 +59,7 @@
 //! of `settings.json`: a lookup id, or `<show id>#<season>` for a
 //! season), which syncs with the phone like the rest of that file.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -199,7 +199,7 @@ impl Found {
 
     /// Whether the item is spoken for in `library`: its lookup id is on
     /// an entry, the show has the season by now, or an entry of the type
-    /// has its title (added by hand).
+    /// is the same title (added by hand, or from another provider).
     pub fn in_library(&self, library: &Library) -> bool {
         self.in_owned(&Owned::of(library))
     }
@@ -218,11 +218,11 @@ impl Found {
                 (owned.library.entry(id)).is_none_or(|e| e.status == EntryStatus::Want)
             }
             Kind::Part { .. } | Kind::Creator | Kind::Franchise { .. } => {
+                let title = (self.media, lookup::text::volume_key(&self.title));
                 owned.held.sources.contains(self.source.as_str())
-                    || owned
-                        .held
-                        .titles
-                        .contains(&(self.media, lookup::text::title_key(&self.title)))
+                    || (owned.held.titles.get(&title)).is_some_and(|entries| {
+                        (entries.iter()).any(|e| is_same(self.media, &self.known(), e))
+                    })
             }
         }
     }
@@ -270,6 +270,24 @@ impl Found {
         matches!(self.kind, Kind::Franchise { .. })
     }
 
+    /// Which of the items merged into a row it is drawn from, the highest;
+    /// `None` for what is known by its entry and not by its title.
+    fn lead(&self) -> Option<u8> {
+        match self.kind {
+            Kind::Creator => Some(0),
+            Kind::Franchise { .. } => Some(1),
+            Kind::Part { .. } => Some(2),
+            Kind::Season { .. } | Kind::Entry { .. } => None,
+        }
+    }
+
+    fn known(&self) -> Known {
+        Known {
+            year: self.released.map(|r| r.year),
+            creator: self.creator.clone(),
+        }
+    }
+
     /// Whether the record keeps the item on `today`: it is announced or
     /// came out within the last month (`upcoming::is_in_discover`), a
     /// movie by either of its dates, since the Release dates setting picks
@@ -311,19 +329,58 @@ fn is_kept(released: Option<Released>, dates: Option<MovieDates>, today: Date) -
             .any(|date| upcoming::is_in_discover(Some(date), today))
 }
 
-/// The record's items as rows: one per key, in the order first found,
-/// with every follow that found it. A title named after a followed series
-/// leads its row, so the row says which series it is of.
+/// What `is_same` compares of a title: its year and who it is by.
+#[derive(Debug, Clone, Default)]
+struct Known {
+    year: Option<u16>,
+    creator: Option<String>,
+}
+
+/// Whether two titles of one type and name (`text::volume_key`) are the
+/// same one, found on two paths (the phone's `sameUpcoming`): dated within
+/// a year of each other when both are dated, and for a book an author in
+/// common when both name one.
+fn is_same(media: MediaType, a: &Known, b: &Known) -> bool {
+    let near = match (a.year, b.year) {
+        (Some(a), Some(b)) => a.abs_diff(b) <= 1,
+        _ => true,
+    };
+    let named = |known: &Known| known.creator.as_deref().is_some_and(|c| !c.is_empty());
+    near && (media != MediaType::Books
+        || !named(a)
+        || !named(b)
+        || lookup::text::share_author(a.creator.as_deref(), b.creator.as_deref()))
+}
+
+/// The record's items as rows: one per title, in the order first found,
+/// with every follow that found it. The next part of a series leads its
+/// row, then a title named after one, so the row says which series it is
+/// of.
 fn rows_of(items: &[Found]) -> Vec<Found> {
     let mut rows: Vec<Found> = Vec::new();
     let mut at: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut titled: BTreeMap<(MediaType, String), Vec<usize>> = BTreeMap::new();
     for item in items {
-        let index = *at.entry(item.key.as_str()).or_insert_with(|| {
+        // The same title under another id is the same row.
+        let title = (item.media, lookup::text::volume_key(&item.title));
+        let known = at.get(item.key.as_str()).copied().or_else(|| {
+            let same = titled.get(&title).filter(|_| item.lead().is_some())?;
+            (same.iter().copied()).find(|&i| is_same(item.media, &item.known(), &rows[i].known()))
+        });
+        let index = known.unwrap_or_else(|| {
             rows.push(item.clone());
+            if item.lead().is_some() {
+                titled.entry(title).or_default().push(rows.len() - 1);
+            }
             rows.len() - 1
         });
+        at.insert(item.key.as_str(), index);
         let row = &mut rows[index];
-        if item.is_franchise() && !row.is_franchise() {
+        // The part's own row says already which series it is of.
+        if item.is_franchise() && matches!(row.kind, Kind::Part { .. }) {
+            continue;
+        }
+        if item.lead() > row.lead() {
             let mut lead = item.clone();
             lead.reasons = std::mem::take(&mut row.reasons);
             lead.also = std::mem::take(&mut row.also);
@@ -342,7 +399,7 @@ fn rows_of(items: &[Found]) -> Vec<Found> {
     rows
 }
 
-/// The library's lookup ids and titles (as `lookup::text::same_title`
+/// The library's lookup ids and titles (as `lookup::text::volume_key`
 /// compares them), gathered once so each item asks a set: the page is
 /// drawn on every frame of a slide, and asking every entry for every item
 /// took 4 ms a frame on a library of a thousand entries (2026-11-07).
@@ -358,22 +415,26 @@ struct Owned<'a> {
 #[derive(Debug, Default)]
 struct Held {
     sources: HashSet<String>,
-    titles: HashSet<(MediaType, String)>,
+    titles: HashMap<(MediaType, String), Vec<Known>>,
 }
 
 impl Held {
     fn of(library: &Library) -> Held {
+        let mut titles: HashMap<(MediaType, String), Vec<Known>> = HashMap::new();
+        for e in &library.entries {
+            let key = (e.media, lookup::text::volume_key(&e.title));
+            titles.entry(key).or_default().push(Known {
+                year: e.released.map(|r| r.year),
+                creator: e.creator.clone(),
+            });
+        }
         Held {
             sources: library
                 .entries
                 .iter()
                 .filter_map(|e| e.source.clone())
                 .collect(),
-            titles: library
-                .entries
-                .iter()
-                .map(|e| (e.media, lookup::text::title_key(&e.title)))
-                .collect(),
+            titles,
         }
     }
 }
@@ -1276,7 +1337,7 @@ pub fn run_with(
     options.progress.total.store(total, Ordering::Relaxed);
     let stopped = check.stage("seasons", Check::seasons);
     let stopped = stopped.and_then(|()| check.stage("series", Check::series));
-    let stopped = stopped.and_then(|()| check.stage("franchises", Check::franchises));
+    let stopped = stopped.and_then(|()| check.stage(FRANCHISES, Check::franchises));
     let stopped = stopped.and_then(|()| check.stage("creators", Check::creators));
     let cancelled = stopped.is_err();
     // What was found for what is no longer followed goes, and what has
@@ -1515,7 +1576,7 @@ impl<'a> Check<'a> {
                     .released
                     .is_some_and(|r| r.day.is_some() || r.month.is_some())
         });
-        (dated || self.in_share(&group.key)) && self.fresh(&franchise_key(&owner))
+        (dated || self.in_share(&owner)) && self.fresh(&franchise_key(&owner))
     }
 
     /// The creators of every kind: those followed, and the rest.
@@ -1552,7 +1613,7 @@ impl<'a> Check<'a> {
             let groups = self.series_followed();
             total += groups.iter().filter(|g| self.series_due(&g.key)).count();
         }
-        if self.asks("franchises") {
+        if self.asks(FRANCHISES) {
             let groups = self.series_followed();
             total += groups.iter().filter(|g| self.franchise_due(g)).count();
         }
@@ -2878,6 +2939,9 @@ fn facts_of(library: &Library, group: &follows::SeriesGroup, display: &str) -> S
     }
 }
 
+/// The check of titles named after a series, in the record's `done`.
+const FRANCHISES: &str = "franchises";
+
 /// What the search for titles named after the series `owner` is recorded
 /// under for the day, apart from the ask for its parts.
 fn franchise_key(owner: &str) -> String {
@@ -3042,6 +3106,7 @@ mod tests {
         gollum.id = "movies/the-lord-of-the-rings-the-hunt-for-gollum-2027".into();
         gollum.title = "The Lord of the Rings: The Hunt for Gollum".into();
         gollum.source = None;
+        gollum.released = None;
         library.entries.push(gollum);
         assert_eq!(state.visible(&library, &settings).len(), visible - 2);
         assert!(state.checked_today(Timestamp::parse("2026-10-19T20:00:00Z").unwrap()));
@@ -4640,6 +4705,11 @@ mod tests {
                     released: row["released"].as_str().and_then(Released::parse),
                     key: text("source"),
                     source: text("source"),
+                    creator: None,
+                    owner: match row["series"].as_str() {
+                        Some(series) => format!("series/games/{}", series.to_lowercase()),
+                        None => "directors/someone".into(),
+                    },
                     kind: match (row["via"].as_str(), row["series"].as_str()) {
                         (Some("series"), Some(series)) => Kind::Part {
                             series: series.into(),
@@ -4661,6 +4731,12 @@ mod tests {
         state.list_library(&library, 1, today, &Picked::default());
         let mut settings = Settings::default();
         settings.not_interested = serde_json::from_value(json["not_interested"].clone()).unwrap();
+        for (kind, ids) in json["unfollowed"].as_object().unwrap() {
+            for id in ids.as_array().unwrap() {
+                let kind = Follow::from_key(kind).unwrap();
+                unfollow(&mut settings, kind, id.as_str().unwrap());
+            }
+        }
         let mut rows = state.visible(&library, &settings);
         rows.sort_by(|a, b| {
             let key = |found: &Found| SortKey::of(found.date());
@@ -4765,6 +4841,31 @@ mod tests {
         );
         assert!(outcome.complete);
         assert!(!outcome.items.iter().any(|i| i.key == KINGDOM));
+    }
+
+    #[test]
+    fn one_title_under_two_ids_is_one_row_and_a_remake_is_its_own() {
+        let library = library();
+        let found = |title: &str, key: &str, released: &str, kind: Kind| Found {
+            media: MediaType::Movies,
+            title: title.into(),
+            creator: None,
+            released: Released::parse(released),
+            key: key.into(),
+            source: key.into(),
+            kind,
+            ..library_title(&library.entries[0], None)
+        };
+        let part = Kind::Part {
+            series: "Series".into(),
+        };
+        let rows = rows_of(&[
+            found("Title Vol. 2", "tmdb:movie:1", "2027", Kind::Creator),
+            found("Title, Volume 2", "tmdb:movie:2", "2027-03", part),
+            found("Title 2", "tmdb:movie:3", "2035", Kind::Creator),
+        ]);
+        let keys: Vec<&str> = rows.iter().map(|row| row.key.as_str()).collect();
+        assert_eq!(keys, ["tmdb:movie:2", "tmdb:movie:3"]);
     }
 
     /// A provider with titles that have no date: a movie series with two

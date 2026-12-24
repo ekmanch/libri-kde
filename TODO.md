@@ -285,6 +285,7 @@ Everything found along the way that no phase planned: improvements, canvas revis
 - [x] Discover keeps what came out for a month, marked as out ("Out now", "Out Nov 24"), the same on the phone (owner, 2026-12-24). Done 2026-12-24 (DESIGN.md "Coming and unreleased titles")
 - [x] A title that only shares a word with a followed series is not of it ("Dragon Blade" for Blade), the same on the phone (owner, 2026-12-24). Done 2026-12-24 (`lookup::evidence`; DESIGN.md "Series across types")
 - [x] Unofficial guides to games are left out of Discover, the same on the phone (owner, 2026-12-24): an official one, or one by those who made the game, stays. Done 2026-12-24 (DESIGN.md "Series across types")
+- [x] The two apps list the same titles from the same data (owner, 2026-12-24): one title under two ids is one row, and a change of the rules asks everything again. Done 2026-12-24 (DESIGN.md "Coming and unreleased titles")
 - [ ] Mockup: the Coming soon page lists the providers in its footer and "From TMDB" under a Discover preview, as the canvas draws them, against the earlier rule that no provider is named outside Settings › About; decide whether the rule or the canvas gives way, and the fake run reads "Fake" there meanwhile
 
 ### Music
