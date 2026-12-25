@@ -1966,6 +1966,38 @@ struct Lists<'a> {
 pub struct Listings {
     lists: std::cell::RefCell<Vec<Listed>>,
     found: std::cell::RefCell<FoundTracks>,
+    lent: std::cell::RefCell<LentCovers>,
+}
+
+/// The entries that lend their cover to the artists with no photo, for
+/// every artist of the library at once (`music::covers_by_artist`): a list
+/// of artists asks for each of its rows, to fetch the covers, to keep them
+/// and to draw them.
+#[derive(Debug, Default)]
+struct LentCovers {
+    /// The library's revision these are of.
+    of: Option<u64>,
+    /// The entries' places in the library, by the artist's name in lower
+    /// case.
+    by_artist: std::collections::HashMap<String, Vec<usize>>,
+}
+
+/// `music::library_covers` for an artist of the app's library, from the
+/// index made once for all of them.
+pub fn lent_covers<'a>(app: &'a App, name: &str) -> Vec<&'a Entry> {
+    let entries = &app.repo.library().entries;
+    let mut lent = app.listings.lent.borrow_mut();
+    if lent.of != Some(app.repo.revision()) {
+        lent.of = Some(app.repo.revision());
+        lent.by_artist = crate::music::covers_by_artist(entries)
+            .into_iter()
+            .map(|(name, by)| (name, by.iter().map(|e| place_in(entries, e)).collect()))
+            .collect();
+    }
+    let places = lent.by_artist.get(&name.to_ascii_lowercase());
+    places.map_or_else(Vec::new, |places| {
+        places.iter().map(|&place| &entries[place]).collect()
+    })
 }
 
 /// The album tracks the last search under Songs found (`Listings`): the

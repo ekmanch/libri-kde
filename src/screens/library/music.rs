@@ -85,9 +85,6 @@ fn tab_list<'a>(
             if artists.is_empty() {
                 return empty("No artists here", tokens);
             }
-            // The covers the artists without a photo borrow, found for
-            // all of them at once, when the first row needs one.
-            let lent = Lent::default();
             let held = focused
                 .and_then(|key| key.strip_prefix(ARTIST_KEY))
                 .and_then(|name| artists.iter().position(|artist| artist.name == name));
@@ -101,7 +98,7 @@ fn tab_list<'a>(
                 held,
             }
             .view(app, view, tokens, <[_]>::len, |artists, built| {
-                artist_block(app, artists.to_vec(), view, tokens, built, &lent)
+                artist_block(app, artists.to_vec(), view, tokens, built)
             })
         }
         MusicTab::Albums => {
@@ -291,27 +288,10 @@ pub fn artist_shows<'a>(app: &'a App, name: &str) -> ArtistShows<'a> {
     if let Some(file) = app.covers.artist_file(name) {
         return ArtistShows::Photo(file.url());
     }
-    music::library_covers(&app.repo.library().entries, name)
+    super::lent_covers(app, name)
         .into_iter()
         .find(|entry| app.artwork.cover(entry).is_some())
         .map_or(ArtistShows::Initials, ArtistShows::Cover)
-}
-
-/// The entries that lend their cover to the artists with no photo, for
-/// every artist of the library (`music::covers_by_artist`), made when
-/// the first row of a list asks.
-type Lent<'a> = std::cell::OnceCell<std::collections::HashMap<String, Vec<&'a Entry>>>;
-
-/// `artist_image` for a row of a list of artists, which looks a
-/// borrowed cover up in `lent` and not through the whole library.
-fn row_image<'a>(app: &'a App, name: &str, lent: &Lent<'a>) -> Option<iced::widget::image::Handle> {
-    if let Some(file) = app.covers.artist_file(name) {
-        return app.artwork.disc(&file.url());
-    }
-    lent.get_or_init(|| music::covers_by_artist(&app.repo.library().entries))
-        .get(&name.to_ascii_lowercase())?
-        .iter()
-        .find_map(|entry| app.artwork.cover(entry))
 }
 
 /// The image drawn for the artist, when there is one on this computer.
@@ -330,7 +310,7 @@ pub fn want_artist(app: &App, name: &str, wants: &mut crate::artwork::Wants) {
         wants.images.push(file.url());
         return;
     }
-    for entry in music::library_covers(&app.repo.library().entries, name) {
+    for entry in super::lent_covers(app, name) {
         wants.covers.push(entry.id.clone());
         if app.artwork.cover(entry).is_some() {
             break;
@@ -369,12 +349,11 @@ fn artist_block<'a>(
     view: View,
     tokens: &Tokens,
     built: Option<Built>,
-    lent: &Lent<'a>,
 ) -> Element<'a, AppMessage> {
     let rows = artists.into_iter().map(|artist| {
         let open = msg(Message::OpenArtist(artist.name.to_owned()));
         let summary = artist.summary();
-        let photo = row_image(app, artist.name, lent);
+        let photo = artist_image(app, artist.name);
         let marked = app.library.menu_on_artist(artist.name);
         let name = artist.name;
         let row = match view {
@@ -769,33 +748,34 @@ mod tests {
         assert!(scrolled, "the list went up to a song");
     }
 
-    /// A row's picture is the artist's, found in the index or not.
+    /// The covers lent to the artists come from an index of the library,
+    /// which follows every change to it.
     #[test]
-    fn a_row_of_artists_shows_what_the_artist_shows() {
+    fn the_covers_lent_to_an_artist_are_the_librarys_after_a_change_too() {
         let mut app = App::new(Screen::Library);
-        let names: Vec<String> = {
+        let same = |app: &App| {
             let entries = &app.repo.library().entries;
             let all: Vec<&Entry> = entries.iter().collect();
             let artists = music::artists(&all, Sort::TitleAz);
-            artists.iter().map(|a| a.name.to_owned()).collect()
+            assert!(artists.len() > 8);
+            for artist in &artists {
+                let whole = music::library_covers(entries, artist.name);
+                assert!(!whole.is_empty());
+                assert_eq!(super::super::lent_covers(app, artist.name), whole);
+            }
+            artists[0].lead.clone()
         };
-        assert!(names.len() > 8);
-        // One artist has a photo of their own; the others borrow a cover
-        // from the same entries, in the same order, either way.
-        let _ = app
-            .set_artist_photo(&names[0], b"jpeg", crate::covers::PhotoKind::Fetched, None)
-            .unwrap();
-        let lent = Lent::default();
-        let by_library = music::covers_by_artist(&app.repo.library().entries);
-        for name in &names {
-            assert_eq!(
-                row_image(&app, name, &lent),
-                artist_image(&app, name),
-                "{name}"
-            );
-            let whole = music::library_covers(&app.repo.library().entries, name);
-            assert_eq!(by_library[&name.to_ascii_lowercase()], whole, "{name}");
-        }
+        let first = same(&app);
+        assert!(super::super::lent_covers(&app, "Nobody").is_empty());
+        // Another album by the first artist, and then one fewer.
+        let mut album = first.clone();
+        album.id = "music/one-more".into();
+        app.apply(crate::repo::Operation::AddEntry(album.clone()));
+        same(&app);
+        let lent = super::super::lent_covers(&app, music::artist_of(&album));
+        assert!(lent.iter().any(|entry| entry.id == album.id));
+        app.apply(crate::repo::Operation::DeleteEntry { id: first.id });
+        same(&app);
     }
 
     /// Music on `tab` in `sort`, long, as the window draws it.
