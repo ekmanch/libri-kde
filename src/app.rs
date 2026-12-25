@@ -3635,14 +3635,21 @@ impl App {
 
     /// Holds the pictures the screens want kept decoded (`screens::kept`)
     /// and asks the renderer for the ones not held yet; with `beside` the
-    /// lists beside the one on show are worked out anew.
+    /// lists beside the one on show are worked out anew, and so is Home
+    /// while it shows.
     fn keep_pictures(&mut self, beside: bool) -> Task<Message> {
+        if beside && let Some(home) = screens::home(self) {
+            self.kept.home = home;
+        }
         let known = std::mem::take(&mut self.kept.beside);
         let (on_show, beside) = screens::kept(self, beside, &known);
-        let ask = self
-            .kept
-            .set(on_show.into_iter().chain(beside.iter().cloned()));
+        let home = std::mem::take(&mut self.kept.home);
+        let all = on_show
+            .into_iter()
+            .chain(beside.iter().chain(&home).cloned());
+        let ask = self.kept.set(all);
         self.kept.beside = beside;
+        self.kept.home = home;
         keep::allocate(ask).map(Message::Kept)
     }
 
@@ -6326,6 +6333,38 @@ mod tests {
         app.apply_all(vec![rate("movies/nope", Some(3))]);
         assert_eq!((app.repo.revision(), queue(&app).len()), (revision, before));
         assert!(app.save_due.is_none());
+    }
+
+    /// Home's covers are held on every other page, as it last showed them.
+    #[test]
+    fn homes_covers_are_kept_on_the_other_pages() {
+        let mut app = App::new(Screen::Library);
+        let id = screens::wanted(&app).covers[0].clone();
+        let mut entry = app.repo.library().entry(&id).unwrap().clone();
+        let url = covers::cover_from("movies/home.jpg");
+        entry.cover_from = Some(url.clone());
+        app.apply(Operation::UpdateEntry(entry));
+        app.artwork.set_image(&url, "/a/home.jpg".into());
+        let cover = iced::widget::image::Handle::from_path("/a/home.jpg").id();
+        assert!(!app.kept.wants(&cover));
+        let movies = library::Message::ShowType(Some(MediaType::Movies));
+        for away in [
+            Message::Library(library::Message::ShowType(None)),
+            Message::Library(movies),
+            Message::Library(library::Message::ShowSoon),
+            Message::Show(Screen::Plans),
+            Message::Show(Screen::Settings),
+        ] {
+            let _ = app.update(away.clone());
+            assert!(app.kept.wants(&cover), "{away:?}");
+            assert!(app.kept.home.len() < 40, "a screen of them");
+        }
+        // Home as text shows no covers, so none are held.
+        let _ = app.update(Message::Show(Screen::Library));
+        let _ = app.update(Message::Library(library::Message::ShowType(None)));
+        let text = library::Message::SetView(library::View::Text);
+        let _ = app.update(Message::Library(text));
+        assert!(!app.kept.wants(&cover));
     }
 
     fn queued_settings(app: &App) -> Vec<shared::Edit> {

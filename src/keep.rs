@@ -6,7 +6,8 @@
 //! memory and draws it on the very next frame; this holds one for every
 //! picture the screens say should be ready (`screens::kept`): the covers
 //! on screen, a screen either side of them, and what the tabs or slices
-//! beside the picked one show where they were left.
+//! beside the picked one show where they were left. Home's covers are held
+//! on every other page too, since the app comes back to it all the time.
 //!
 //! Only what is near the screen is held, never the library: a decoded
 //! cover takes about a megabyte of the graphics card's memory.
@@ -33,6 +34,9 @@ pub struct Kept {
     /// The pictures of the lists beside the one on show, as last worked
     /// out: they change with the list, not with its scrolling.
     pub beside: Vec<Handle>,
+    /// Home's pictures as it last showed them (`screens::home`), held
+    /// wherever the app is, so coming back to Home finds its tiles ready.
+    pub home: Vec<Handle>,
 }
 
 impl Kept {
@@ -77,6 +81,12 @@ impl Kept {
     #[cfg(debug_assertions)]
     pub fn waiting(&self) -> bool {
         !self.asked.is_empty()
+    }
+
+    /// Whether the picture is one to keep now.
+    #[cfg(test)]
+    pub fn wants(&self, id: &Id) -> bool {
+        self.wanted.contains(id)
     }
 
     /// How many pictures are held.

@@ -69,10 +69,24 @@ fn shelf_covers(app: &App) -> usize {
 /// so its covers are asked for up to the rows a window this tall could
 /// hold: a few more than are shown, never fewer.
 pub fn wanted(app: &App, view: View, wants: &mut crate::artwork::Wants) {
-    let overview = overview_of(app);
     if view != View::Text {
         super::released::wanted(app, wants);
     }
+    lists_wanted(app, view, wants);
+}
+
+/// The covers of `wanted` that Home shows when it is come back to, to keep
+/// decoded meanwhile (`keep`): one screen of them, whatever the size of
+/// the library.
+pub fn kept(app: &App, view: View, wants: &mut crate::artwork::Wants) {
+    if view != View::Text {
+        super::released::kept(app, wants);
+    }
+    lists_wanted(app, view, wants);
+}
+
+fn lists_wanted(app: &App, view: View, wants: &mut crate::artwork::Wants) {
+    let overview = overview_of(app);
     match view {
         View::Grid => {
             let covers = shelf_covers(app);

@@ -162,6 +162,14 @@ pub fn wanted(app: &App, wants: &mut crate::artwork::Wants) {
         .extend(titles.iter().take(shown).map(|t| t.entry.id.clone()));
 }
 
+/// The ones it shows when Home is come back to, which resets the panel.
+pub fn kept(app: &App, wants: &mut crate::artwork::Wants) {
+    let titles = titles(app);
+    wants
+        .covers
+        .extend(titles.iter().take(ROWS).map(|t| t.entry.id.clone()));
+}
+
 /// The link at the right of a header: "Dismiss all".
 fn dismiss_all<'a>(titles: &[Title<'_>], tokens: &Tokens) -> Element<'a, AppMessage> {
     let keys = titles.iter().map(Title::key).collect();

@@ -89,27 +89,38 @@ pub fn kept(app: &App, beside: bool, known: &[Handle]) -> (Vec<Handle>, Vec<Hand
     if app.screen != Screen::Library {
         return (Vec::new(), Vec::new());
     }
-    let handles = |wants: &Wants| -> Vec<Handle> {
-        let library = app.repo.library();
-        let covers = wants
-            .covers
-            .iter()
-            .filter_map(|id| library.entry(id))
-            .filter_map(|entry| app.artwork.cover(entry));
-        // An artist's photo as its disc draws it (`Artwork::disc`).
-        let images = wants.images.iter().filter_map(|url| app.artwork.disc(url));
-        covers.chain(images).collect()
-    };
     let mut on_show = Wants::default();
     library::kept(app, &mut on_show);
     let beside = if beside {
         let mut wants = Wants::default();
         library::kept_beside(app, &mut wants);
-        handles(&wants)
+        handles(app, &wants)
     } else {
         known.to_vec()
     };
-    (handles(&on_show), beside)
+    (handles(app, &on_show), beside)
+}
+
+/// Home's pictures as coming back to it shows them, while it is on show
+/// (`library::home`).
+pub fn home(app: &App) -> Option<Vec<Handle>> {
+    if app.screen != Screen::Library {
+        return None;
+    }
+    Some(handles(app, &library::home(app)?))
+}
+
+/// The pictures of `wants` that are on this computer.
+fn handles(app: &App, wants: &Wants) -> Vec<Handle> {
+    let library = app.repo.library();
+    let covers = wants
+        .covers
+        .iter()
+        .filter_map(|id| library.entry(id))
+        .filter_map(|entry| app.artwork.cover(entry));
+    // An artist's photo as its disc draws it (`Artwork::disc`).
+    let images = wants.images.iter().filter_map(|url| app.artwork.disc(url));
+    covers.chain(images).collect()
 }
 
 /// The inspector's wants for the entry it shows: its cover, its series'

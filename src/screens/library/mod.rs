@@ -676,9 +676,23 @@ fn list_covers(app: &App, state: &State, scroll: Scroll, limit: usize, wants: &m
     );
 }
 
+/// The covers Home shows when it is come back to, to keep decoded while
+/// another page is on show; none while Home is not on show itself, which
+/// is when they are known.
+pub fn home(app: &App) -> Option<Wants> {
+    let state = &app.library;
+    if state.page.is_some() || !state.is_overview() {
+        return None;
+    }
+    let mut wants = Wants::default();
+    overview::kept(app, state.view_mode(), &mut wants);
+    Some(wants)
+}
+
 /// The pictures to keep decoded for the list on show (`keep`), as covers
 /// and images: what is on screen with a screen either side, so scrolling
-/// finds them ready. A text view, a page and Home keep nothing.
+/// finds them ready. A text view and a page keep nothing, and Home's are
+/// kept wherever the app is (`home`).
 pub fn kept(app: &App, wants: &mut Wants) {
     let state = &app.library;
     if state.page.is_some() || state.is_overview() || state.view_mode() == View::Text {
