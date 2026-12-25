@@ -189,6 +189,30 @@ pub struct TracksState {
     source: String,
     pub loaded: Loaded<Vec<TrackInfo>>,
     loading: bool,
+    /// This computer has no list, or one from before discs: the album is
+    /// still to be asked for one.
+    ask: bool,
+}
+
+/// What this computer's files hold of an album's track list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredTracks {
+    id: String,
+    source: String,
+    /// The list, and whether its discs are known
+    /// (`Stores::read_track_list`).
+    list: Option<(Vec<TrackInfo>, bool)>,
+}
+
+impl StoredTracks {
+    fn read(stores: &Stores, albums: Vec<(String, String)>) -> Vec<StoredTracks> {
+        let read = |(id, source): (String, String)| StoredTracks {
+            list: stores.read_track_list(&source),
+            id,
+            source,
+        };
+        albums.into_iter().map(read).collect()
+    }
 }
 
 /// An album's track list as the details show it.
@@ -255,6 +279,8 @@ pub enum Message {
         source: String,
         outcome: Reply<Vec<TrackInfo>>,
     },
+    /// What this computer's files hold of many albums' track lists.
+    StoredTracks(Vec<StoredTracks>),
     Platforms(Reply<Vec<GamePlatform>>),
     /// An image's blurred copy for a poster frame, with how bright the
     /// image's edges are; none when it did not decode.
@@ -325,6 +351,9 @@ pub struct Artwork {
     series: HashMap<String, SeriesState>,
     episodes: HashMap<(String, u32), EpisodesState>,
     tracks: TrackLists,
+    /// The albums whose lists are being read from this computer's files,
+    /// with the `source` they are read for.
+    reading: HashMap<String, String>,
     pub forced_tracks: Option<ForcedTracks>,
     platforms: Option<Reply<Vec<GamePlatform>>>,
     platforms_loading: bool,
@@ -425,6 +454,7 @@ impl Artwork {
             series: HashMap::new(),
             episodes: HashMap::new(),
             tracks: TrackLists::default(),
+            reading: HashMap::new(),
             forced_tracks: None,
             platforms: None,
             platforms_loading: false,
@@ -507,6 +537,7 @@ impl Artwork {
             || self.series.values().any(|state| state.loading)
             || self.episodes.values().any(|state| state.loading)
             || self.tracks.values().any(|state| state.loading)
+            || !self.reading.is_empty()
     }
 
     // What the views read.
@@ -784,7 +815,15 @@ impl Artwork {
     /// forgotten, so the next refresh asks again.
     pub fn retry_tracks(&mut self, id: &str) {
         self.forced_tracks = None;
+        self.reading.remove(id);
         self.tracks.edit().remove(id);
+    }
+
+    /// What the background read of the albums' lists hands back.
+    #[cfg(test)]
+    pub fn read_stored(&self) -> Message {
+        let albums = self.reading.clone().into_iter().collect();
+        Message::StoredTracks(StoredTracks::read(&self.stores, albums))
     }
 
     /// An album's track list as if a lookup had just answered.
@@ -796,6 +835,7 @@ impl Artwork {
                 source: "test".into(),
                 loaded: Loaded::Ready(tracks),
                 loading: false,
+                ask: false,
             },
         );
     }
@@ -822,6 +862,7 @@ impl Artwork {
             self.mark_dirty();
         }
         self.series.remove(id);
+        self.reading.remove(id);
         self.tracks.edit().remove(id);
         self.episodes.retain(|(entry, _), _| entry != id);
     }
@@ -887,18 +928,49 @@ impl Artwork {
                 tasks.extend(self.want_episodes(entry, season, service));
             }
         }
-        // A Songs search wants every album's list: the ones not on this
-        // computer are fetched a few at a time, in the order wanted.
-        let mut fetching = self.tracks.values().filter(|s| s.loading).count();
-        for id in &wants.tracks {
-            if let Some(entry) = library.entry(id) {
-                let room = fetching < TRACK_LISTS_AT_ONCE;
-                if let Some(task) = self.want_tracks(entry, service, room) {
-                    fetching += 1;
-                    tasks.push(task);
-                }
-            }
+        // An album whose details open has its list read here, so it is in
+        // their first frame. A Songs search wants every album's, hundreds
+        // of files: those are read in the background, all in one answer.
+        let unread = self.unread_tracks(wants, library, service);
+        if unread.len() <= TRACK_LISTS_AT_ONCE {
+            let read = StoredTracks::read(&self.stores, unread);
+            self.take_stored(read);
+        } else {
+            let stores = self.stores.clone();
+            let albums = unread.clone();
+            tasks.push(Task::perform(
+                crate::app::blocking(move || Ok(StoredTracks::read(&stores, albums))),
+                move |read| {
+                    // The read broke off: every album is asked instead.
+                    Message::StoredTracks(read.unwrap_or_else(|_| {
+                        let none = |(id, source)| StoredTracks {
+                            id,
+                            source,
+                            list: None,
+                        };
+                        unread.clone().into_iter().map(none).collect()
+                    }))
+                },
+            ));
         }
+        // The ones not on this computer are fetched a few at a time, in
+        // the order wanted.
+        let fetching = self.tracks.values().filter(|s| s.loading).count();
+        let room = TRACK_LISTS_AT_ONCE.saturating_sub(fetching);
+        let ask = |id: &&String| {
+            self.tracks.get(*id).is_some_and(|state| state.ask)
+                && library
+                    .entry(id)
+                    .is_some_and(|e| !crate::music::has_own_list(e))
+        };
+        let ask: Vec<String> = wants
+            .tracks
+            .iter()
+            .filter(ask)
+            .take(room)
+            .cloned()
+            .collect();
+        tasks.extend(ask.iter().filter_map(|id| self.fetch_tracks(id, service)));
         if wants.platforms {
             tasks.extend(self.want_platforms(service));
         }
@@ -1215,67 +1287,93 @@ impl Artwork {
         )
     }
 
-    /// Asks for the album's track list unless it is here or on its way;
-    /// without `room` (enough lists are being fetched) it waits for a
-    /// later refresh.
-    fn want_tracks(
+    /// The albums of `wants` whose track lists this computer's files have
+    /// to be looked at for, each with its `source`: not here yet, not
+    /// being read. The fake's lists are here at once.
+    fn unread_tracks(
         &mut self,
-        entry: &Entry,
+        wants: &Wants,
+        library: &Library,
         service: &Arc<Service>,
-        room: bool,
-    ) -> Option<Task<Message>> {
-        if service.is_instant() {
-            if self.tracks.contains_key(&entry.id) {
-                return None;
+    ) -> Vec<(String, String)> {
+        let mut unread = Vec::new();
+        for entry in wants.tracks.iter().filter_map(|id| library.entry(id)) {
+            if service.is_instant() {
+                self.fake_tracks(entry);
+                continue;
             }
-            let tracks = lookup::fake::track_list(crate::music::artist_of(entry), &entry.title);
-            // The fixture's albums carry no `source`: one the fake
-            // has a list for stands for a linked album.
-            let source = if tracks.is_none() && entry.source.is_none() {
-                FAKE_UNLINKED
-            } else {
-                FAKE_MATCHED
+            // The album's own list, or no online match to ask.
+            if crate::music::has_own_list(entry) {
+                continue;
+            }
+            let Some(source) = &entry.source else {
+                continue;
             };
+            let state = self.tracks.get(&entry.id);
+            if state.is_some_and(|state| state.source == *source)
+                || self.reading.get(&entry.id) == Some(source)
+            {
+                continue;
+            }
+            if state.is_some() {
+                // The list of the match the album had before.
+                self.tracks.edit().remove(&entry.id);
+            }
+            self.reading.insert(entry.id.clone(), source.clone());
+            unread.push((entry.id.clone(), source.clone()));
+        }
+        unread
+    }
+
+    /// Takes in what this computer's files hold. A list from before discs
+    /// shows until its album is asked again.
+    fn take_stored(&mut self, read: Vec<StoredTracks>) {
+        for StoredTracks { id, source, list } in read {
+            if self.reading.get(&id) != Some(&source) {
+                continue;
+            }
+            self.reading.remove(&id);
+            let ask = list.as_ref().is_none_or(|(_, discs)| !discs);
             let state = TracksState {
-                source: source.into(),
-                loaded: tracks.map_or(Loaded::None, Loaded::Ready),
+                source,
+                loaded: list.map_or(Loaded::Loading, |(tracks, _)| Loaded::Ready(tracks)),
                 loading: false,
+                ask,
             };
-            self.tracks.edit().insert(entry.id.clone(), state);
-            return None;
+            self.tracks.edit().insert(id, state);
         }
-        // The album's own list, or no online match to ask.
-        if crate::music::has_own_list(entry) {
-            return None;
+    }
+
+    fn fake_tracks(&mut self, entry: &Entry) {
+        if self.tracks.contains_key(&entry.id) {
+            return;
         }
-        let source = entry.source.clone()?;
-        if let Some(state) = self.tracks.get(&entry.id)
-            && state.source == source
-            && (state.loading || state.loaded != Loaded::Loading)
-        {
-            return None;
-        }
-        if !room {
-            return None;
-        }
-        let stored = self.stores.read_track_list(&source);
-        // A list from before discs shows until its album is asked again.
-        let ask = stored.as_ref().is_none_or(|(_, discs)| !discs);
-        let stored = stored.map(|(tracks, _)| tracks);
-        self.tracks.edit().insert(
-            entry.id.clone(),
-            TracksState {
-                source: source.clone(),
-                loaded: stored.map_or(Loaded::Loading, Loaded::Ready),
-                loading: ask,
-            },
-        );
-        if !ask {
-            return None;
-        }
+        let tracks = lookup::fake::track_list(crate::music::artist_of(entry), &entry.title);
+        // The fixture's albums carry no `source`: one the fake
+        // has a list for stands for a linked album.
+        let source = if tracks.is_none() && entry.source.is_none() {
+            FAKE_UNLINKED
+        } else {
+            FAKE_MATCHED
+        };
+        let state = TracksState {
+            source: source.into(),
+            loaded: tracks.map_or(Loaded::None, Loaded::Ready),
+            loading: false,
+            ask: false,
+        };
+        self.tracks.edit().insert(entry.id.clone(), state);
+    }
+
+    /// Asks the album `id` for its track list.
+    fn fetch_tracks(&mut self, id: &str, service: &Arc<Service>) -> Option<Task<Message>> {
+        let state = self.tracks.edit().get_mut(id)?;
+        state.ask = false;
+        state.loading = true;
+        let source = state.source.clone();
         let service = service.clone();
         let stores = self.stores.clone();
-        let id = entry.id.clone();
+        let id = id.to_owned();
         let album = source.clone();
         Some(Task::perform(
             crate::app::blocking(move || {
@@ -1433,6 +1531,7 @@ impl Artwork {
                     }
                 }
             }
+            Message::StoredTracks(read) => self.take_stored(read),
             Message::Platforms(result) => {
                 self.platforms_loading = false;
                 self.platforms = Some(result);
@@ -1945,6 +2044,82 @@ mod tests {
         library.entries = vec![album];
         let _ = artwork.refresh(&wants, &library, &service);
         assert!(artwork.tracks.is_empty());
+    }
+
+    /// A Songs search wants every album's list: many are read in the
+    /// background in one answer, a few (the album whose details open) at
+    /// once, and only what this computer has no good list of is asked for.
+    #[test]
+    fn many_stored_track_lists_are_read_in_one_answer() {
+        let dir = crate::storage::TempDir::new("stored-tracks");
+        let mut library = Library::default();
+        let mut artwork = Artwork::at(Some(dir.0.clone()));
+        let service = Arc::new(Service::with(Vec::new(), false));
+        let track = |title: &str| TrackInfo {
+            id: format!("deezer:track:{title}"),
+            title: title.into(),
+            ..TrackInfo::default()
+        };
+        for n in 0..20 {
+            let source = format!("deezer:album:{n}");
+            let mut album = entry(&format!("music/{n}"), "Album", Some(&source));
+            album.media = MediaType::Music;
+            library.entries.push(album);
+            // The last eight have no list on this computer.
+            if n < 12 {
+                let stores = artwork.stores();
+                stores.write_tracks(&source, &[track(&format!("Song {n}"))]);
+            }
+        }
+        let wants = |albums: std::ops::Range<usize>| Wants {
+            tracks: albums.map(|n| format!("music/{n}")).collect(),
+            ..Wants::default()
+        };
+        let ready = |artwork: &Artwork, library: &Library| {
+            let lists = library.entries.iter().map(|e| artwork.track_list(e));
+            lists.filter(|l| matches!(l, TrackList::Ready(_))).count()
+        };
+        let fetching = |artwork: &Artwork| artwork.tracks.values().filter(|s| s.loading).count();
+
+        // One album: there at once, and nothing is asked.
+        let _ = artwork.refresh(&wants(3..4), &library, &service);
+        assert_eq!(
+            artwork.track_list(&library.entries[3]),
+            TrackList::Ready(&[track("Song 3")])
+        );
+        assert!(!artwork.busy());
+
+        // All of them: read elsewhere, asked for once.
+        let _ = artwork.refresh(&wants(0..20), &library, &service);
+        assert_eq!((ready(&artwork, &library), artwork.reading.len()), (1, 19));
+        assert!(artwork.busy() && fetching(&artwork) == 0);
+        let revision = artwork.tracks_revision();
+        let _ = artwork.refresh(&wants(0..20), &library, &service);
+        assert_eq!(artwork.tracks_revision(), revision, "nothing new");
+
+        // An album given another match meanwhile: the old one's list is
+        // dropped, and its own is read.
+        let read = artwork.read_stored();
+        library.entries[0].source = Some("deezer:album:5".into());
+        let _ = artwork.refresh(&wants(0..20), &library, &service);
+        let _ = artwork.update(read, &library);
+        assert_eq!(
+            artwork.track_list(&library.entries[0]),
+            TrackList::Ready(&[track("Song 5")])
+        );
+        assert_eq!(ready(&artwork, &library), 12);
+        assert!(artwork.reading.is_empty());
+
+        // The ones with no list are asked for, a few at a time.
+        let _ = artwork.refresh(&wants(0..20), &library, &service);
+        assert_eq!(fetching(&artwork), TRACK_LISTS_AT_ONCE);
+        let _ = artwork.refresh(&wants(0..20), &library, &service);
+        assert_eq!(fetching(&artwork), TRACK_LISTS_AT_ONCE);
+        assert_eq!(
+            artwork.track_list(&library.entries[19]),
+            TrackList::Loading,
+            "its turn comes"
+        );
     }
 
     #[test]
