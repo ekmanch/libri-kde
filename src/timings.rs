@@ -8,24 +8,40 @@
 //! of it is read); without it the page has the library's rows alone.
 //! `LIBRI_TIMINGS_TRACKS` names the cache folder whose `tracks/` hold the
 //! albums' track lists, which a search under Songs goes through (they are
-//! only read); without it a search finds the rated tracks alone.
+//! only read); without it a search finds the rated tracks alone, and the
+//! timings that need the covers and photos too are skipped:
+//! `timings_at_once` (what a frame waits for beside a scroll, on the
+//! library and on one three times as large) and `timings_back_to_home`
+//! (Home's tiles, on the graphics card). Those run on a folder of links to
+//! that cache's files.
 //!
 //! ```fish
 //! LIBRI_LIBRARY=~/.local/share/libri/library.json LIBRI_TIMINGS_DIR=~/.cache cargo test --release --lib timings -- --ignored --nocapture
 //! ```
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use iced::widget::image::{Allocation, Handle};
+
 use crate::app::{App, Message};
+use crate::artwork::Artwork;
+use crate::clock::Timestamp;
 use crate::connection::{Connection, Target};
+use crate::covers::Covers;
 use crate::github;
+use crate::lookup::Service;
 use crate::model::{Library, MediaType, codec};
 use crate::music;
 use crate::repo::{LibraryRepository, LocalLibraryRepository, Operation};
 use crate::screens::library::{self, MusicTab, Scroll, View};
 use crate::screens::{Screen, entry};
 use crate::sync::{Answer, Base, Engine, Kind};
+
+/// The timings run one after the other, whatever the test threads.
+static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The median and the longest of `runs` calls, in milliseconds.
 fn timed(runs: usize, mut call: impl FnMut(usize)) -> (f64, f64) {
@@ -499,6 +515,497 @@ fn soon(library: &Library, discover: &crate::discover::State, view: View, slice:
     );
 }
 
+/// A folder of its own under `LIBRI_TIMINGS_DIR`, removed at the end.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Folder {
+        let root = std::env::var_os("LIBRI_TIMINGS_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = root.join(format!("libri-timings-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("the timings folder");
+        Folder(dir)
+    }
+
+    /// The cache folder `cache` as the app reads it, and the owner's
+    /// covers beside the library: the pictures and the track lists under
+    /// second names (hard links), the records copied, so nothing done
+    /// here reaches the app's own files.
+    fn of_cache(cache: &Path, library: &Path) -> Folder {
+        let folder = Folder::new("cache");
+        let link = |from: PathBuf, to: PathBuf| {
+            let Ok(entries) = std::fs::read_dir(&from) else {
+                return;
+            };
+            std::fs::create_dir_all(&to).expect("a folder of the cache");
+            for file in entries.flatten().filter(|f| f.path().is_file()) {
+                let to = to.join(file.file_name());
+                std::fs::hard_link(file.path(), &to)
+                    .or_else(|_| std::fs::copy(file.path(), &to).map(|_| ()))
+                    .expect("a file of the cache");
+            }
+        };
+        for name in ["images", "tracks", "artists"] {
+            link(cache.join(name), folder.0.join(name));
+        }
+        for name in ["artwork.json", "covers.json"] {
+            let _ = std::fs::copy(cache.join(name), folder.0.join(name));
+        }
+        if let Some(beside) = library.parent() {
+            for media in std::fs::read_dir(beside.join("covers"))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let to = folder.0.join("covers").join(media.file_name());
+                link(media.path(), to);
+            }
+        }
+        folder
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The app on `library` with the covers, photos and track lists of
+/// `cache`. Its lookups have no provider, and what they come to is
+/// dropped with the tasks, so nothing is asked of anyone.
+fn app_on(library: &Library, cache: &Folder) -> App {
+    let mut app = App::new(Screen::Library);
+    app.repo.replace(library.clone());
+    app.lookups = Arc::new(Service::with(Vec::new(), false));
+    app.artwork = Artwork::at(Some(cache.0.clone()));
+    app.covers = Covers::at(Some(cache.0.join("covers")), Some(&cache.0));
+    app.today = Timestamp::now().local_date();
+    app.refresh_follows();
+    app
+}
+
+/// `library` with every entry `times` over, the copies by makers of
+/// their own: how the app takes a library that has grown.
+fn grown(library: &Library, times: usize) -> Library {
+    let mut grown = library.clone();
+    for n in 1..times {
+        grown.entries.extend(library.entries.iter().map(|entry| {
+            let mut entry = entry.clone();
+            entry.id = format!("{}-{n}", entry.id);
+            entry.title = format!("{} {n}", entry.title);
+            entry.creator = entry.creator.map(|creator| format!("{creator} {n}"));
+            entry
+        }));
+    }
+    grown
+}
+
+/// What the app does beside a scroll that a frame has to wait for: the
+/// daily check's changes with the files they write, the phone's change
+/// coming in, the first search under Songs, and the artists.
+fn at_once(library: &Library, cache: &Folder) {
+    println!("== {} entries", library.entries.len());
+    let text = codec::encode(library);
+    let sha = github::blob_sha(text.as_bytes());
+    let base = || Base {
+        target: target().key(),
+        etag: Some(format!("\"{sha}\"")),
+        remote_sha: sha.clone(),
+        canonical_sha: sha.clone(),
+        commit_sha: None,
+        last_synced: None,
+        last_checked: None,
+    };
+
+    let files = Folder::new("files");
+    let open = LocalLibraryRepository::open(files.0.join("library.json"), &text);
+    let mut app = app_on(library, cache);
+    app.repo = Box::new(open.expect("a copy"));
+    let mut engine = Engine::open(Some(&files.0), target());
+    engine.set_base(base());
+    app.engine = Some(engine);
+    app.connection = Some(Connection::new(target()));
+    crate::storage::tests::IN_BACKGROUND.store(true, std::sync::atomic::Ordering::Relaxed);
+    for changes in [1, 10] {
+        report(
+            &format!("a daily check that found {changes} changes"),
+            timed(12, |run| {
+                let entries = library.entries.iter().take(changes);
+                app.check_found(crate::discover::FoundChanges {
+                    operations: entries
+                        .map(|entry| Operation::SetRating {
+                            id: entry.id.clone(),
+                            rating: Some(1 + (run % 9) as u8),
+                        })
+                        .collect(),
+                    ..Default::default()
+                });
+            }),
+        );
+    }
+    crate::storage::settle();
+    crate::storage::tests::IN_BACKGROUND.store(false, std::sync::atomic::Ordering::Relaxed);
+
+    let mut app = app_on(library, cache);
+    let mut remote = library.clone();
+    remote.entries[0].rating = Some(3);
+    let changed = codec::encode(&remote).into_bytes();
+    report(
+        "a sync, the phone's change comes in",
+        timed(8, |_| {
+            let mut engine = Engine::open(None, target());
+            engine.set_base(base());
+            let _ = engine.begin(Kind::Sync);
+            let raw = github::RawFile::new(changed.clone(), Some("\"changed\"".into()));
+            let answer = Answer::Raw(Ok(Some(raw)));
+            let came = engine.answer_as(answer, app.repo.library(), &sha).library;
+            app.repo.replace(came.expect("the phone's change"));
+            app.artwork.library_changed();
+            app.refresh_follows();
+            drop(app.view());
+        }),
+    );
+
+    let music = |app: &mut App, tab: MusicTab, view: View| {
+        for message in [
+            library::Message::ShowType(Some(MediaType::Music)),
+            library::Message::MusicTab(tab),
+            library::Message::SetView(view),
+            library::Message::GroupsMeasured(crate::ui::Measure {
+                tops: Vec::new(),
+                height: 0.0,
+                viewport: 800.0,
+                width: 1100.0,
+            }),
+        ] {
+            let _ = app.update(lib(message));
+        }
+    };
+    let search = |app: &mut App| {
+        drop(app.update(lib(library::Message::Search("rock".into()))));
+    };
+    let mut apps: Vec<App> = (0..6)
+        .map(|_| {
+            let mut app = app_on(library, cache);
+            music(&mut app, MusicTab::Songs, View::Grid);
+            app
+        })
+        .collect();
+    report(
+        "the first search under Songs, its update",
+        timed(6, |run| search(&mut apps[run])),
+    );
+    let mut read = Vec::new();
+    report(
+        "  the lists read, in the background",
+        timed(6, |run| read.push(apps[run].artwork.read_stored())),
+    );
+    report(
+        "  the lists taken in, their update",
+        timed(6, |run| {
+            let read = Message::Lookup(read[run].clone());
+            drop(apps[run].update(read));
+        }),
+    );
+    drop(apps);
+
+    report(
+        "the artists left for a photo (every 5 s)",
+        timed(10, |_| {
+            let (today, tried) = (app.today, Default::default());
+            let library = app.repo.library();
+            drop(crate::covers::backfill::todo(
+                library,
+                &app.covers,
+                today,
+                &tried,
+                false,
+            ));
+        }),
+    );
+    for (name, view) in [("grid", View::Grid), ("list", View::List)] {
+        music(&mut app, MusicTab::Artists, view);
+        report(
+            &format!("Music, artists, {name}: a scroll step and its view"),
+            timed(60, |run| {
+                drop(app.update(scrolled(40.0 * run as f32)));
+                drop(app.view());
+            }),
+        );
+    }
+}
+
+#[test]
+#[ignore = "times the app on a library file; run with --ignored --nocapture"]
+fn timings_at_once() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((library, cache)) = library_and_cache() else {
+        return;
+    };
+    for times in [1, 3] {
+        at_once(&grown(&library, times), &cache);
+    }
+}
+
+/// The library of `LIBRI_LIBRARY` and a copy of the cache folder
+/// `LIBRI_TIMINGS_TRACKS` names.
+fn library_and_cache() -> Option<(Library, Folder)> {
+    let (Ok(path), Some(cache)) = (
+        std::env::var("LIBRI_LIBRARY"),
+        std::env::var_os("LIBRI_TIMINGS_TRACKS"),
+    ) else {
+        println!("LIBRI_LIBRARY or LIBRI_TIMINGS_TRACKS is not set, skipped");
+        return None;
+    };
+    let text = std::fs::read_to_string(&path).expect("the library file");
+    let library = codec::decode(&text).expect("a library");
+    let cache = Folder::of_cache(Path::new(&cache), Path::new(&path));
+    Some((library, cache))
+}
+
+/// The window as the app has it on the graphics card, at the size of the
+/// owner's screen, without a compositor: frames are drawn offscreen, and
+/// the pictures are decoded, kept and let go as in the app.
+struct Screened {
+    renderer: iced::Renderer,
+    cache: Option<iced_test::runtime::user_interface::Cache>,
+    held: HashMap<iced::advanced::image::Id, Allocation>,
+    came: std::sync::mpsc::Receiver<Allocation>,
+    comes: std::sync::mpsc::Sender<Allocation>,
+}
+
+impl Screened {
+    const SIZE: iced::Size = iced::Size::new(1920.0, 1080.0);
+    const SCALE: f32 = 2.0;
+
+    fn new() -> Option<Screened> {
+        use iced::advanced::renderer::Headless;
+        let renderer =
+            iced_test::futures::futures::executor::block_on(<iced::Renderer as Headless>::new(
+                crate::theme::font::REGULAR,
+                iced::Pixels(14.0),
+                Some("wgpu"),
+            ))?;
+        let (comes, came) = std::sync::mpsc::channel();
+        Some(Screened {
+            renderer,
+            cache: Some(Default::default()),
+            held: HashMap::new(),
+            came,
+            comes,
+        })
+    }
+
+    /// The view laid out and drawn; with `present` the frame is made,
+    /// after which the renderer lets go of the pictures not in it.
+    fn draw(&mut self, app: &App, present: bool) {
+        use iced::advanced::renderer::Headless;
+        let theme = app.tokens().iced_theme();
+        let mut ui = iced_test::runtime::user_interface::UserInterface::build(
+            app.view(),
+            Screened::SIZE,
+            self.cache.take().expect("the cache"),
+            &mut self.renderer,
+        );
+        ui.draw(
+            &mut self.renderer,
+            &theme,
+            &iced::advanced::renderer::Style {
+                text_color: iced::Color::WHITE,
+            },
+            iced::mouse::Cursor::Unavailable,
+        );
+        self.cache = Some(ui.into_cache());
+        if present {
+            let size = iced::Size::new(
+                (Screened::SIZE.width * Screened::SCALE) as u32,
+                (Screened::SIZE.height * Screened::SCALE) as u32,
+            );
+            let color = iced::Color::BLACK;
+            drop(self.renderer.screenshot(size, Screened::SCALE, color));
+        }
+    }
+
+    /// Keeps what the app keeps decoded (`App::keep_pictures`).
+    fn keep(&mut self, app: &App) {
+        use iced::advanced::Renderer;
+        let (on_show, beside) = crate::screens::kept(app, true, &[]);
+        let home = app.kept.home.iter().cloned();
+        let wanted: Vec<Handle> = on_show.into_iter().chain(beside).chain(home).collect();
+        let ids: std::collections::HashSet<_> = wanted.iter().map(Handle::id).collect();
+        self.held.retain(|id, _| ids.contains(id));
+        for handle in &wanted {
+            if !self.held.contains_key(&handle.id()) {
+                let comes = self.comes.clone();
+                self.renderer.allocate_image(handle, move |result| {
+                    if let Ok(allocation) = result {
+                        let _ = comes.send(allocation);
+                    }
+                });
+            }
+        }
+        self.take();
+    }
+
+    fn take(&mut self) {
+        for allocation in self.came.try_iter() {
+            self.held.insert(allocation.handle().id(), allocation);
+        }
+    }
+
+    /// How many of `handles` the renderer has ready to draw.
+    fn ready(&self, handles: &[Handle]) -> usize {
+        use iced::advanced::image::Renderer;
+        let ready = |handle: &&Handle| self.renderer.measure_image(handle).is_some();
+        handles.iter().filter(ready).count()
+    }
+
+    /// Frames until the pictures on show and the kept ones are here.
+    fn settle(&mut self, app: &App) {
+        let shown = covers_of(app);
+        for _ in 0..200 {
+            self.draw(app, true);
+            self.take();
+            if self.ready(&shown) == shown.len() {
+                break;
+            }
+        }
+        // And a few more, which let go of the ones of the page before.
+        for _ in 0..12 {
+            self.draw(app, true);
+            self.take();
+        }
+    }
+
+    /// The memory of `handles`, decoded, in MB.
+    fn size_of(&self, handles: &[Handle]) -> f64 {
+        use iced::advanced::image::Renderer;
+        let sizes = handles
+            .iter()
+            .filter_map(|h| self.renderer.measure_image(h));
+        sizes
+            .map(|size| f64::from(size.width) * f64::from(size.height) * 4.0)
+            .sum::<f64>()
+            / 1e6
+    }
+
+    /// The memory of the kept pictures, decoded, in MB.
+    fn megabytes(&self) -> f64 {
+        let bytes = |a: &Allocation| f64::from(a.size().width) * f64::from(a.size().height) * 4.0;
+        self.held.values().map(bytes).sum::<f64>() / 1e6
+    }
+}
+
+/// The covers the screen on show draws, each once.
+fn covers_of(app: &App) -> Vec<Handle> {
+    let wants = crate::screens::wanted(app);
+    let library = app.repo.library();
+    let entries = wants.covers.iter().filter_map(|id| library.entry(id));
+    let mut seen = std::collections::HashSet::new();
+    entries
+        .filter_map(|entry| app.artwork.cover(entry))
+        .filter(|handle| seen.insert(handle.id()))
+        .collect()
+}
+
+/// Coming back to Home from another page: how long its tiles stay empty
+/// while their covers are decoded, and what is kept decoded meanwhile.
+#[test]
+#[ignore = "times the app on the graphics card; run with --ignored --nocapture"]
+fn timings_back_to_home() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((library, cache)) = library_and_cache() else {
+        return;
+    };
+    let mut app = app_on(&library, &cache);
+    app.window = Screened::SIZE;
+    app.scale = Screened::SCALE;
+    let Some(mut window) = Screened::new() else {
+        println!("no graphics card, skipped");
+        return;
+    };
+    let home = || lib(library::Message::ShowType(None));
+    let _ = app.update(home());
+    window.keep(&app);
+    window.settle(&app);
+    let covers = covers_of(&app);
+    let (count, size) = (covers.len(), window.size_of(&covers));
+    println!("Home shows {count} covers, {size:.0} MB decoded");
+    let plan = library.plans.first().expect("a plan").id.clone();
+    let show = |media| lib(library::Message::ShowType(Some(media)));
+    for (name, page) in [
+        ("Movies", vec![show(MediaType::Movies)]),
+        ("Music", vec![show(MediaType::Music)]),
+        ("Coming soon", vec![lib(library::Message::ShowSoon)]),
+        (
+            "a plan",
+            vec![
+                Message::Show(Screen::Plans),
+                Message::Plans(crate::screens::plans::Message::ShowPlan(plan)),
+                Message::Plans(crate::screens::plans::Message::SetCovers(true)),
+            ],
+        ),
+        ("Settings", vec![Message::Show(Screen::Settings)]),
+    ] {
+        let (mut first, mut half, mut last) = (Vec::new(), Vec::new(), Vec::new());
+        let mut empty = 0;
+        let (mut kept, mut memory) = (0, 0.0);
+        for run in 0..7 {
+            // The page, scrolled a way down: the renderer lets go of
+            // pictures only when others come.
+            for message in &page {
+                let _ = app.update(message.clone());
+            }
+            window.keep(&app);
+            window.settle(&app);
+            for step in 1..=3 {
+                if app.screen == Screen::Library {
+                    let _ = app.update(scrolled((run * 3 + step) as f32 * 900.0));
+                    window.keep(&app);
+                    window.settle(&app);
+                }
+            }
+            (kept, memory) = (window.held.len(), window.megabytes());
+            let start = Instant::now();
+            if app.screen != Screen::Library {
+                let _ = app.update(Message::Show(Screen::Library));
+            }
+            let _ = app.update(home());
+            window.keep(&app);
+            window.draw(&app, false);
+            let ms = || start.elapsed().as_secs_f64() * 1000.0;
+            first.push(ms());
+            let shown = covers_of(&app);
+            empty = empty.max(shown.len() - window.ready(&shown));
+            let mut halfway = None;
+            loop {
+                let ready = window.ready(&shown);
+                if ready * 2 >= shown.len() {
+                    halfway.get_or_insert_with(ms);
+                }
+                if ready == shown.len() || start.elapsed() > Duration::from_secs(5) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            half.push(halfway.unwrap_or_default());
+            last.push(ms());
+            window.settle(&app);
+        }
+        let median = |times: &mut Vec<f64>| {
+            times.sort_by(f64::total_cmp);
+            (times[times.len() / 2], times[times.len() - 1])
+        };
+        println!("Back from {name}: up to {empty} covers missing in the first frame");
+        report("  the first frame laid out and drawn", median(&mut first));
+        report("  half of the covers there after", median(&mut half));
+        report("  every cover there after", median(&mut last));
+        println!("  kept decoded on {name}: {kept} pictures, {memory:.0} MB");
+    }
+}
+
 fn target() -> Target {
     Target {
         repository: "ekmanch/libri-scratch".into(),
@@ -510,6 +1017,7 @@ fn target() -> Target {
 #[test]
 #[ignore = "times the app on a library file; run with --ignored --nocapture"]
 fn timings() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let Ok(path) = std::env::var("LIBRI_LIBRARY") else {
         println!("LIBRI_LIBRARY is not set, skipped");
         return;
