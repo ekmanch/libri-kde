@@ -127,15 +127,22 @@ impl PendingQueue {
     }
 
     pub fn add(&mut self, operation: Operation, summary: String) -> &Pending {
-        let pending = Pending {
-            id: self.next,
-            operation,
-            summary,
-        };
-        self.next += 1;
-        self.operations.push(pending);
-        self.save();
+        self.add_all(vec![(operation, summary)]);
         self.operations.last().expect("just pushed")
+    }
+
+    /// Queues the changes of one edit, each under an id of its own, with
+    /// the file written once.
+    pub fn add_all(&mut self, changes: Vec<(Operation, String)>) {
+        for (operation, summary) in changes {
+            self.operations.push(Pending {
+                id: self.next,
+                operation,
+                summary,
+            });
+            self.next += 1;
+        }
+        self.save();
     }
 
     pub fn files(&self) -> &[PendingFile] {

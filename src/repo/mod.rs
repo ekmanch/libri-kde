@@ -292,6 +292,28 @@ impl Operation {
         }
     }
 
+    /// The entry the operation changes, for one that touches nothing else
+    /// of the library: not the tags, the plans or another entry.
+    fn only_entry(&self) -> Option<&str> {
+        match self {
+            Operation::SetStatus { id, .. }
+            | Operation::ConnectAlbum { id, .. }
+            | Operation::Relink { id, .. }
+            | Operation::SetRating { id, .. }
+            | Operation::SetNote { id, .. }
+            | Operation::SetSeasonStatus { id, .. }
+            | Operation::MarkSeasonsDone { id, .. }
+            | Operation::SetSeasons { id, .. }
+            | Operation::AddSeasons { id, .. }
+            | Operation::SetSeasonDates { id, .. }
+            | Operation::RefreshShowStatus { id, .. }
+            | Operation::SetSeasonsFrom { id, .. }
+            | Operation::RemoveSeason { id, .. }
+            | Operation::KeepSeason { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
     /// A one-line account of the change in the imperative, worded as on
     /// the phone ("Mark The Mummy as done", "Tick The Mummy in Halloween
     /// 2026"): the commit messages and `pending.json`.
@@ -851,6 +873,61 @@ impl Operation {
             }
         }
         Ok(())
+    }
+}
+
+/// A library with changes being made to it: copied once, by the first of
+/// them, however many there are.
+#[derive(Debug)]
+pub struct Draft<'a> {
+    from: &'a Library,
+    changed: Option<Library>,
+}
+
+impl<'a> Draft<'a> {
+    pub fn of(from: &'a Library) -> Draft<'a> {
+        Draft {
+            from,
+            changed: None,
+        }
+    }
+
+    /// The library with the changes made so far.
+    pub fn library(&self) -> &Library {
+        self.changed.as_ref().unwrap_or(self.from)
+    }
+
+    /// Makes one change and says whether it changed anything. One that
+    /// fails leaves the library as it was.
+    pub fn apply(&mut self, operation: Operation) -> Result<bool, RepoError> {
+        let place = |library: &Library, id: &str| library.entries.iter().position(|e| e.id == id);
+        // A change to one entry's own fields is told, and taken back, by
+        // that entry alone.
+        if let Some(at) = operation
+            .only_entry()
+            .and_then(|id| place(self.library(), id))
+        {
+            let library = self.changed.get_or_insert_with(|| self.from.clone());
+            let before = library.entries[at].clone();
+            let done = operation.apply_to(library);
+            if done.is_err() {
+                library.entries[at] = before;
+                return done.map(|()| false);
+            }
+            return Ok(library.entries[at] != before);
+        }
+        let mut next = self.library().clone();
+        operation.apply_to(&mut next)?;
+        let changed = next != *self.library();
+        if changed {
+            self.changed = Some(next);
+        }
+        Ok(changed)
+    }
+
+    /// The changed library.
+    pub fn finish(self) -> Library {
+        self.changed.unwrap_or_else(|| self.from.clone())
     }
 }
 

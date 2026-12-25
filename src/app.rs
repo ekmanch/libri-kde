@@ -32,7 +32,7 @@ use crate::movie_dates;
 use crate::preferences::{Preferences, PreferencesFile};
 use crate::public_rating;
 use crate::repo::Operation;
-use crate::repo::{FixtureLibraryRepository, LibraryRepository, LocalLibraryRepository};
+use crate::repo::{Draft, FixtureLibraryRepository, LibraryRepository, LocalLibraryRepository};
 use crate::screens::{self, Screen, entry, following, library, plans, setup, token};
 use crate::season_parts;
 use crate::settings::{Settings, Source, SyncState, ThemeChoice};
@@ -993,29 +993,35 @@ impl App {
         app
     }
 
-    /// After a change, in the same save: a deleted entry's rows leave
-    /// `matches.json`, and so does what it says of a link the entry (its
+    /// After changes, in the same save: a deleted entry's rows leave
+    /// `matches.json`, and so does what it says of a link an entry (its
     /// id, and the link it had) no longer has.
     fn matches_follow(
         &mut self,
-        deleted: Option<String>,
-        linked: Option<(String, Option<String>)>,
+        deleted: Vec<String>,
+        linked: std::collections::BTreeMap<String, Option<String>>,
     ) {
-        let entry = |id: &str| self.repo.library().entry(id);
-        let gone = deleted.filter(|id| entry(id).is_none());
-        let relinked = linked.and_then(|(id, before)| {
-            let now = entry(&id)?.source.as_ref();
-            let edit = match now {
-                Some(_) => matches::Edit::Connected { id: id.clone() },
-                None => matches::Edit::Mend { id: id.clone() },
-            };
-            (now != before.as_ref()).then_some(edit)
-        });
-        if let Some(id) = gone {
-            self.change_matches(matches::Edit::Forget { id }, None);
+        for id in deleted {
+            if self.repo.library().entry(&id).is_none() {
+                self.change_matches(matches::Edit::Forget { id }, None);
+            }
         }
-        if let Some(edit) = relinked {
+        let mut relinked = false;
+        for (id, before) in linked {
+            let Some(entry) = self.repo.library().entry(&id) else {
+                continue;
+            };
+            if entry.source == before {
+                continue;
+            }
+            let edit = match entry.source {
+                Some(_) => matches::Edit::Connected { id },
+                None => matches::Edit::Mend { id },
+            };
             self.change_matches(edit, None);
+            relinked = true;
+        }
+        if relinked {
             screens::library_data::broken::follow(self);
         }
     }
@@ -1031,17 +1037,12 @@ impl App {
         Some((old, self.links.snapshot(&entry.id, &row.to)?))
     }
 
-    /// Applies one change to the library. A change that cannot apply (an entry gone meanwhile) or
-    /// changes nothing leaves the library as it was and is not queued.
-    /// With a repository connected the change is queued for GitHub before
-    /// the local file applies it, and the gathered edits go out as one
-    /// commit after a short pause.
-    /// The change that writes the split the seasons of the entry `id`
-    /// were found to be in from their shape (by the daily check, else
-    /// when its episodes were read): for a show with seasons that names
-    /// no split, never one whose seasons are all set by hand.
-    fn found_split(&self, id: &str) -> Option<Operation> {
-        let entry = self.repo.library().entry(id)?;
+    /// The change that writes the split the seasons of the entry `id` of
+    /// `library` were found to be in from their shape (by the daily check,
+    /// else when its episodes were read): for a show with seasons that
+    /// names no split, never one whose seasons are all set by hand.
+    fn found_split(&self, library: &crate::model::Library, id: &str) -> Option<Operation> {
+        let entry = library.entry(id)?;
         if !crate::repo::lacks_split(entry) {
             return None;
         }
@@ -1053,62 +1054,85 @@ impl App {
         })
     }
 
+    /// Applies one change to the library (`apply_all`).
     pub fn apply(&mut self, operation: Operation) {
-        let summary = operation.summary(self.repo.library());
-        // With a repository the change is tried on a copy first, which
-        // then is the library: it is not applied a second time.
-        let mut changed = None;
-        if let Some(engine) = &mut self.engine {
-            let mut probe = self.repo.library().clone();
-            if let Err(error) = operation.clone().apply_to(&mut probe) {
-                eprintln!("libri: change not applied ({summary}): {error}");
-                return;
-            }
-            if probe == *self.repo.library() {
-                return;
-            }
-            engine.queue(operation.clone(), summary.clone());
-            changed = Some(probe);
-        }
-        // What is in a plan before the change, to see what it adds to one.
-        let waiting = !self.shared.settings.just_released().is_empty();
-        let planned = waiting.then(|| just_released::planned(self.repo.library()));
-        // The split the entry's seasons were found to be in from their
-        // shape is written with this change, so it is never guessed again.
-        let split = operation.entry_id().and_then(|id| self.found_split(id));
-        // The rows of `matches.json` that go with the change.
-        let deleted = match &operation {
-            Operation::DeleteEntry { id } => Some(id.clone()),
-            _ => None,
-        };
-        let linked = operation.entry_id().and_then(|id| {
-            let entry = self.repo.library().entry(id)?;
-            Some((entry.id.clone(), entry.source.clone()))
-        });
-        // An edit that moves a show into another split (or onto another
-        // TMDB show or lookup id): what is coming is numbered in the old
-        // one, so the show is asked again at once.
-        if let Operation::UpdateEntry(entry) = &operation
-            && entry.uses_seasons()
-            && self.repo.library().entry(&entry.id).is_some_and(|old| {
-                old.seasons_from != entry.seasons_from
-                    || old.tmdb != entry.tmdb
-                    || old.source != entry.source
-            })
-        {
-            self.resplit.insert(entry.id.clone());
-        }
-        match changed {
-            Some(library) => self.repo.replace(library),
-            None => {
-                if let Err(error) = self.repo.apply(operation) {
+        self.apply_all(vec![operation]);
+    }
+
+    /// Applies changes to the library, in their order, as one edit: the
+    /// library is copied, written and gone through for what follows from it
+    /// (the follows, the plans) once, however many there are. A change that
+    /// cannot apply (an entry gone meanwhile) or changes nothing leaves the
+    /// library as it was and is not queued; the others go on.
+    /// With a repository connected each change is queued for GitHub with a
+    /// summary of its own before the local file has any of them, and the
+    /// gathered edits go out as one commit after a short pause.
+    pub fn apply_all(&mut self, operations: Vec<Operation>) {
+        let mut draft = Draft::of(self.repo.library());
+        let mut queue = Vec::new();
+        let mut resplit = Vec::new();
+        // What goes with the changes in `matches.json`: the entries
+        // deleted, and the link each changed entry had before the first.
+        let mut deleted = Vec::new();
+        let mut linked: std::collections::BTreeMap<String, Option<String>> = Default::default();
+        for operation in operations {
+            let library = draft.library();
+            let summary = operation.summary(library);
+            let entry = operation.entry_id().and_then(|id| library.entry(id));
+            let link = entry.map(|entry| (entry.id.clone(), entry.source.clone()));
+            // The split the entry's seasons were found to be in from their
+            // shape is written with this change, so it is never guessed
+            // again.
+            let split = (operation.entry_id()).and_then(|id| self.found_split(library, id));
+            // An edit that moves a show into another split (or onto another
+            // TMDB show or lookup id): what is coming is numbered in the
+            // old one, so the show is asked again at once.
+            let moved = match (&operation, entry) {
+                (Operation::UpdateEntry(new), Some(old)) => {
+                    new.uses_seasons()
+                        && (old.seasons_from != new.seasons_from
+                            || old.tmdb != new.tmdb
+                            || old.source != new.source)
+                }
+                _ => false,
+            };
+            match draft.apply(operation.clone()) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
                     eprintln!("libri: change not applied ({summary}): {error}");
+                    continue;
+                }
+            }
+            if let Operation::DeleteEntry { id } = &operation {
+                deleted.push(id.clone());
+            }
+            if let Some((id, source)) = link {
+                if moved {
+                    resplit.push(id.clone());
+                }
+                linked.entry(id).or_insert(source);
+            }
+            queue.push((operation, summary));
+            if let Some(split) = split {
+                let summary = split.summary(draft.library());
+                if draft.apply(split.clone()) == Ok(true) {
+                    queue.push((split, summary));
                 }
             }
         }
-        if let Some(split) = split {
-            self.apply(split);
+        if queue.is_empty() {
+            return;
         }
+        let library = draft.finish();
+        self.resplit.extend(resplit);
+        if let Some(engine) = &mut self.engine {
+            engine.queue_all(queue);
+        }
+        // What is in a plan before the changes, to see what they add to one.
+        let waiting = !self.shared.settings.just_released().is_empty();
+        let planned = waiting.then(|| just_released::planned(self.repo.library()));
+        self.repo.replace(library);
         self.artwork.library_changed();
         self.refresh_follows();
         self.matches_follow(deleted, linked);
@@ -1356,13 +1380,16 @@ impl App {
     /// status), the later parts of seasons are taken, what turned out to
     /// be out already joins Just released, and the dropped seasons that
     /// have a status are asked about.
-    fn check_found(&mut self, found: discover::FoundChanges) {
+    pub(crate) fn check_found(&mut self, found: discover::FoundChanges) {
         let known = self.exact_out();
-        for operation in found.operations {
-            if !operation.entry_id().is_some_and(|id| self.awaits_split(id)) {
-                self.apply(operation);
-            }
-        }
+        // As one edit: ten seasons redated are one save, not ten.
+        let awaits = |operation: &Operation| {
+            let id = operation.entry_id();
+            id.is_some_and(|id| self.awaits_split(id))
+        };
+        let operations = found.operations.into_iter();
+        let operations = operations.filter(|operation| !awaits(operation)).collect();
+        self.apply_all(operations);
         if let Some(parts) = found.parts {
             self.season_parts = parts;
         }
@@ -6194,6 +6221,111 @@ mod tests {
         let _ = app.update(Message::Sync(SyncMessage::Tick));
         assert!(app.save_due.is_none());
         assert!(app.engine.as_ref().unwrap().running());
+    }
+
+    /// The daily check's changes go in as one edit, which comes to what
+    /// they come to one after the other: the same library, the same queue
+    /// with a summary each, the same answers about matches and the splits
+    /// told from the seasons' shape, without the changes that fail or
+    /// change nothing.
+    #[test]
+    fn changes_applied_as_one_edit_come_to_the_same_as_one_by_one() {
+        const SEVERANCE: &str = "shows/severance-2022";
+        const MUMMY: &str = "movies/the-mummy-1999";
+        let dir = crate::storage::TempDir::new("batch");
+        let record = serde_json::json!({
+            "version": 1,
+            "splits": {SEVERANCE: "tmdb"},
+        });
+        std::fs::write(dir.0.join("discover.json"), record.to_string()).unwrap();
+        let app = || {
+            let mut app = App::new(Screen::Library);
+            app.discover = discover::State::at(Some(&dir.0));
+            app.apply(Operation::AddEntry(lookup::fake::irish_pub_songs()));
+            connected(&mut app);
+            app.change_matches(
+                matches::Edit::Stop {
+                    id: IRISH.into(),
+                    date: None,
+                },
+                None,
+            );
+            app
+        };
+        let season = |season: u32, date: &str| crate::model::Season {
+            season,
+            released: crate::model::Released::parse(date),
+            status: None,
+            fresh: None,
+            manual: None,
+        };
+        let today = app().today;
+        let changes = vec![
+            Operation::SetSeasonDates {
+                id: SEVERANCE.into(),
+                dates: vec![season(2, "2025-01-18")],
+                today,
+            },
+            rate(MUMMY, Some(3)),
+            rate(MUMMY, Some(3)),
+            rate("movies/nope", Some(3)),
+            // Fails after it has touched the entry.
+            Operation::RemoveSeason {
+                id: MUMMY.into(),
+                season: 1,
+                today,
+            },
+            rate(MUMMY, Some(4)),
+            Operation::SetTags {
+                id: MUMMY.into(),
+                tags: vec!["horror".into()],
+                tag_categories: None,
+            },
+            Operation::RemoveSeason {
+                id: SEVERANCE.into(),
+                season: 1,
+                today,
+            },
+            Operation::DeleteEntry { id: IRISH.into() },
+        ];
+        let (mut one, mut each) = (app(), app());
+        let revision = one.repo.revision();
+        one.check_found(discover::FoundChanges {
+            operations: changes.clone(),
+            ..Default::default()
+        });
+        for change in changes {
+            each.apply(change);
+        }
+        assert_ne!(one.repo.revision(), revision);
+        assert_eq!(one.repo.library(), each.repo.library());
+        let mummy = one.repo.library().entry(MUMMY).unwrap();
+        assert_eq!((mummy.rating, &mummy.seasons), (Some(4), &None));
+        let severance = one.repo.library().entry(SEVERANCE).unwrap();
+        assert_eq!(severance.seasons_from.as_deref(), Some("tmdb"));
+        let queue = |app: &App| -> Vec<(Operation, String)> {
+            let pending = app.engine.as_ref().unwrap().pending();
+            let queued = pending.operations().iter();
+            queued
+                .map(|p| (p.operation.clone(), p.summary.clone()))
+                .collect()
+        };
+        assert_eq!(queue(&one), queue(&each));
+        // The dates, the split told, three of The Mummy's, the season
+        // removed and the album deleted.
+        assert_eq!(queue(&one).len(), 7, "{:?}", queue(&one));
+        assert_eq!(queued_matches(&one), queued_matches(&each));
+        assert_eq!(queued_matches(&one).len(), 2, "the album's rows go");
+        assert_eq!(one.follows, each.follows);
+        assert!(one.save_due.is_some());
+
+        // Nothing that changes anything: no edit, no save.
+        let mut app = app();
+        app.save_due = None;
+        let (revision, before) = (app.repo.revision(), queue(&app).len());
+        app.apply_all(vec![rate("movies/nope", Some(3))]);
+        assert_eq!((app.repo.revision(), queue(&app).len()), (revision, before));
+        assert!(app.save_due.is_none());
     }
 
     fn queued_settings(app: &App) -> Vec<shared::Edit> {

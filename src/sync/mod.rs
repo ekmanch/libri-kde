@@ -331,7 +331,12 @@ impl Engine {
     /// the two never leaves a change in the file that GitHub will not
     /// get.
     pub fn queue(&mut self, operation: Operation, summary: String) {
-        self.pending.add(operation, summary);
+        self.queue_all(vec![(operation, summary)]);
+    }
+
+    /// Queues the changes of one edit, in their order (`queue`).
+    pub fn queue_all(&mut self, changes: Vec<(Operation, String)>) {
+        self.pending.add_all(changes);
     }
 
     /// Queues a change to the cover files for the next commit. One with
