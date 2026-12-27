@@ -25,7 +25,7 @@ use crate::app::{App, Message as AppMessage};
 use crate::discs;
 use crate::model::{DiscNames, Entry, Track};
 use crate::repo::Operation;
-use crate::screens::plans::TOAST_TIME;
+use crate::screens::undo::TOAST_TIME;
 use crate::theme::{Tokens, font};
 use crate::track_paste::{self, Pasted};
 use crate::ui::context::{self, RowLook};

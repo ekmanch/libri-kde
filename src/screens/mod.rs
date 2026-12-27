@@ -11,6 +11,7 @@ pub mod setup;
 pub mod shell;
 pub mod splash;
 pub mod token;
+pub mod undo;
 pub mod your_covers;
 
 use iced::Element;
@@ -158,7 +159,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
     };
     // The conflict dialog and the token warning sit over every dialog.
     let screen = following::overlay(app, screen);
-    let screen = entry::overlay(app, plans::overlay(app, screen));
+    // The Undo toast is part of the screen, and over the plan dialog too:
+    // Finish plan there leaves the dialog open.
+    let toast = if app.plan_dialog.is_some() {
+        undo::view(app)
+    } else {
+        iced::widget::space().into()
+    };
+    let screen = iced::widget::stack![plans::overlay(app, screen), toast].into();
+    let screen = entry::overlay(app, screen);
     let screen = token::overlay(app, shell::conflict_overlay(app, screen));
     // No pointing hand over anything pressable (`ui::arrow`).
     crate::ui::arrow::Arrow::new(screen).into()

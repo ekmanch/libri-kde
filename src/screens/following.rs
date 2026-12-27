@@ -16,6 +16,7 @@ use iced::{Background, Border, Center, Element, Fill, Padding, Task};
 
 use crate::app::{App, Message as AppMessage};
 use crate::follows::{Follow, Kind};
+use crate::screens::undo::{self, Undo};
 use crate::shared::{self, Edit};
 use crate::theme::{Tokens, font};
 use crate::ui::{self, ButtonKind, FocusExt};
@@ -121,6 +122,24 @@ pub fn set(app: &mut App, kind: Kind, id: &str, on: bool) {
     };
     let summary = shared::summary(&edit, name.as_deref(), &app.shared.settings);
     app.change_shared(edit, summary);
+}
+
+/// Unfollows `name` from a menu, with the Undo toast: Undo follows it
+/// again, and what Discover found for it is listed as before. A tick in
+/// the window has no toast, since the tick itself is there to undo it.
+pub fn unfollow(app: &mut App, kind: Kind, id: &str, name: &str) {
+    let default_on = (app.follows.find(kind, id)).map_or(kind.default_on(), Follow::default_on);
+    set(app, kind, id, false);
+    let back = Undo::Setting {
+        edit: Edit::Follow {
+            kind,
+            ids: vec![id.to_owned()],
+            on: true,
+            default_on,
+        },
+        name: Some(name.to_owned()),
+    };
+    undo::show(app, format!("Unfollowed {name}"), back);
 }
 
 /// Esc closes the window; false when it was not open.

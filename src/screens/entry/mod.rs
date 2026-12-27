@@ -5214,7 +5214,7 @@ mod tests {
         let gone = tracks::disc_key(&app, 0);
         send(&mut app, Message::Tracks(T::RemoveDisc(gone)));
         assert!(tracks::can_undo(&app));
-        let later = app.now + crate::screens::plans::TOAST_TIME;
+        let later = app.now + crate::screens::undo::TOAST_TIME;
         tracks::settle(&mut app, later);
         assert!(!tracks::can_undo(&app));
         send(&mut app, Message::Tracks(T::Save));
