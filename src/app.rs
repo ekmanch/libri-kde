@@ -33,7 +33,7 @@ use crate::preferences::{Preferences, PreferencesFile};
 use crate::public_rating;
 use crate::repo::Operation;
 use crate::repo::{Draft, FixtureLibraryRepository, LibraryRepository, LocalLibraryRepository};
-use crate::screens::{self, Screen, entry, following, library, plans, setup, token};
+use crate::screens::{self, Screen, entry, following, library, plans, setup, token, undo};
 use crate::season_parts;
 use crate::settings::{Settings, Source, SyncState, ThemeChoice};
 use crate::shared;
@@ -197,6 +197,9 @@ pub struct App {
     /// The plan dialog open over the window: New or Edit plan, Delete
     /// plan, Remove from plan.
     pub plan_dialog: Option<plans::Dialog>,
+    /// The Undo toast, until it has had its time, Undo is pressed or
+    /// another takes its place.
+    pub toast: Option<undo::Toast>,
     pub setup: setup::State,
     pub settings_page: screens::settings::State,
     /// Where the splash's bar is in its sweep, 0 to 1.
@@ -384,6 +387,8 @@ pub enum Message {
     /// A title's public rating came back, or could not be had.
     PublicRating(Box<public_rating::Answer>),
     Following(following::Message),
+    /// The Undo toast's Undo (`screens::undo`), and Ctrl+Z while it shows.
+    Undo,
     /// The owner's own covers: GitHub's list of them, and a file fetched.
     Covers(CoversMessage),
     /// Apple's answer about an artist's photo (`photos_next`).
@@ -524,6 +529,7 @@ impl Message {
                     | L::SoonAllTypes
                     | L::ShowHidden
                     | L::RestoreFound(_)
+                    | L::HideReleased(_)
                     | L::OpenTypePop
                     | L::CloseTypePop
                     | L::Pointer(_)
@@ -622,7 +628,7 @@ pub enum KeyPress {
     Space,
     Delete,
     Insert,
-    /// Ctrl+Z while the plan screen's toast shows: its Undo.
+    /// Ctrl+Z while the Undo toast shows: its Undo.
     Undo,
 }
 
@@ -939,6 +945,7 @@ impl App {
             dialog: None,
             plans: plans::State::default(),
             plan_dialog: None,
+            toast: None,
             settings_page: screens::settings::State::default(),
             splash_phase: 0.0,
             ring_phase: 0.0,
@@ -3262,15 +3269,7 @@ impl App {
         self.library.released.settle(now);
         self.library.motion.settle(now);
         self.plans.motion.settle(now);
-        // The Undo toast has had its time.
-        if self
-            .plans
-            .toast
-            .as_ref()
-            .is_some_and(|toast| now >= toast.until)
-        {
-            self.plans.toast = None;
-        }
+        undo::settle(self, now);
         entry::tracks::settle(self, now);
         if self
             .plans
@@ -3461,6 +3460,9 @@ impl App {
         if coming.hidden != self.shared.settings.not_interested {
             coming.hidden = self.shared.settings.not_interested.clone();
         }
+        if coming.hidden_released != self.shared.settings.hidden_released {
+            coming.hidden_released = self.shared.settings.hidden_released.clone();
+        }
         let task = Task::batch([task, self.released_follows(pane)]);
         let task = Task::batch([task, plans::page_turned(self, plan_page, now)]);
         if self.library.selected != selected {
@@ -3552,7 +3554,7 @@ impl App {
             lookups,
             self.fetch_covers(),
             self.make_discs(),
-            self.ask_public_ratings(&wants.ratings),
+            self.ask_public_ratings(&wants),
             self.look_for_matches(&wants.ratings, &wants.covers),
         ])
     }
@@ -3593,17 +3595,17 @@ impl App {
         Task::batch(tasks)
     }
 
-    /// Asks for the public rating of each of `ids` (the entries whose
-    /// details show) that has none yet or an old one (`public_rating`):
-    /// at once on the fake, else on the blocking pool, so the details
-    /// never wait for it.
-    fn ask_public_ratings(&mut self, ids: &[String]) -> Task<Message> {
+    /// Asks for the public rating of each title whose details or preview
+    /// show (`Wants::ratings`, `Wants::found_ratings`) that has none yet
+    /// or an old one (`public_rating`): at once on the fake, else on the
+    /// blocking pool, so the panel never waits for it.
+    fn ask_public_ratings(&mut self, wants: &crate::artwork::Wants) -> Task<Message> {
+        let library = self.repo.library();
+        let entries = wants.ratings.iter().filter_map(|id| library.entry(id));
+        let mut asks: Vec<_> = entries.filter_map(public_rating::Ask::of).collect();
+        asks.extend(wants.found_ratings.iter().cloned());
         let mut tasks = Vec::new();
-        for id in ids {
-            let library = self.repo.library();
-            let Some(ask) = library.entry(id).and_then(public_rating::Ask::of) else {
-                continue;
-            };
+        for ask in asks {
             if !self.public_ratings.start(&ask, self.today) {
                 continue;
             }
@@ -3800,8 +3802,7 @@ impl App {
                 if modifiers == keyboard::Modifiers::CTRL
                     && c.eq_ignore_ascii_case("z")
                     && free
-                    && self.screen == Screen::Plans
-                    && self.plans.toast.is_some() =>
+                    && undo::is_shown(self) =>
             {
                 KeyPress::Undo
             }
@@ -4210,7 +4211,7 @@ impl App {
                 let undo = entry::tracks::Message::Undo;
                 return entry::update(self, entry::Message::Tracks(undo));
             }
-            Message::Key(KeyPress::Undo) => return plans::update(self, plans::Message::Undo),
+            Message::Key(KeyPress::Undo) | Message::Undo => undo::undo(self),
             Message::Key(KeyPress::Menu) if plans::row_keys_free(self) => {
                 return library::menu::open_for_plan_row(self);
             }
@@ -4235,7 +4236,9 @@ impl App {
                 || self.conflict_open
                 || self.screen
                     != match target {
-                        library::menu::Target::PlanRow { .. } => Screen::Plans,
+                        library::menu::Target::PlanRow { .. } | library::menu::Target::Plan(_) => {
+                            Screen::Plans
+                        }
                         _ => Screen::Library,
                     } => {}
             // A plan row's menu closes the plan page's popovers too.
@@ -4429,7 +4432,25 @@ impl App {
                 let edit = shared::Edit::Hide(key.clone());
                 let summary = shared::summary(&edit, title.as_deref(), &self.shared.settings);
                 self.change_shared(edit, summary);
+                let words = title.as_deref().unwrap_or("The title");
+                let back = undo::Undo::Setting {
+                    edit: shared::Edit::Restore(key.clone()),
+                    name: title.clone(),
+                };
+                undo::show(self, format!("{words} won't show again"), back);
                 self.library.update(library::Message::HideFound(key));
+            }
+            Message::Library(library::Message::HideReleased(key)) => {
+                let title = library::soon::released_title(self, &key);
+                let edit = shared::Edit::HideReleased(key.clone());
+                let summary = shared::summary(&edit, title.as_deref(), &self.shared.settings);
+                self.change_shared(edit, summary);
+                let words = title.as_deref().unwrap_or("The title");
+                let back = undo::Undo::Setting {
+                    edit: shared::Edit::ShowReleased(key),
+                    name: title.clone(),
+                };
+                undo::show(self, format!("{words} hidden from Coming soon"), back);
             }
             Message::Library(library::Message::RestoreFound(key)) => {
                 let title = self.coming_title(&key);
@@ -4715,7 +4736,7 @@ impl App {
             || entry::is_busy(self)
         {
             subscriptions.push(time::every(Duration::from_millis(16)).map(|_| Message::Tick));
-        } else if self.plans.toast.is_some() || entry::tracks::can_undo(self) {
+        } else if self.toast.is_some() || entry::tracks::can_undo(self) {
             // The clock that takes the Undo toast away (`updated_at`).
             subscriptions.push(time::every(Duration::from_millis(250)).map(|_| Message::Tick));
         }

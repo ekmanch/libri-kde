@@ -2425,6 +2425,64 @@ fn coming_soon(steps: &mut Steps) {
             }
         },
     );
+    for (name, about, hide) in [
+        (
+            "out-menu",
+            "The right-click menu on a wanted title that is out: Hide from Coming soon",
+            false,
+        ),
+        (
+            "out-hidden-toast",
+            "A wanted title hidden from Coming soon: the Undo toast",
+            true,
+        ),
+    ] {
+        steps.add("coming-soon", name, about, move |c| {
+            c.soon(Slice::Library);
+            let state = &c.app.library;
+            let (library, today) = (c.app.repo.library(), c.app.today);
+            let rows =
+                crate::upcoming::library_upcoming(library, today, &state.picked, &state.coming);
+            let first = rows.first().filter(|row| row.is_out(today));
+            match first.map(crate::upcoming::Upcoming::key) {
+                Some(key) if hide => c.lib(library::Message::HideReleased(key)),
+                Some(key) => c.menu(Target::Out(key), (640.0, 260.0), None),
+                None => c.fail("nothing wanted came out in the last thirty days"),
+            }
+        });
+    }
+    steps.add(
+        "coming-soon",
+        "unfollowed-toast",
+        "Someone unfollowed from a found title's menu: the Undo toast",
+        |c| {
+            c.soon(Slice::Discover);
+            let reason = c.found().and_then(|key| {
+                let reason = c.app.discover.item(&key)?.reasons.first()?.clone();
+                Some((key, reason))
+            });
+            match reason {
+                Some((key, reason)) => {
+                    c.menu(Target::Found(key), (640.0, 418.0), None);
+                    let unfollow = library::menu::Action::Unfollow(reason.kind, reason.id);
+                    c.lib(library::Message::Menu(unfollow));
+                }
+                None => c.fail("Discover has nothing to unfollow"),
+            }
+        },
+    );
+    steps.add(
+        "coming-soon",
+        "not-interested-toast",
+        "A title marked Not interested: the Undo toast",
+        |c| {
+            c.soon(Slice::Discover);
+            match c.found() {
+                Some(key) => c.lib(library::Message::HideFound(key)),
+                None => c.fail("Discover has nothing"),
+            }
+        },
+    );
     steps.add(
         "coming-soon",
         "selected",
@@ -2700,6 +2758,29 @@ fn plan_pages(steps: &mut Steps, picks: &Picks) {
         move |c, plan| {
             open(c, plan);
             c.plans(plans::Message::EditPlan);
+        },
+    );
+    steps.with(
+        "plans",
+        "plan-menu",
+        "The right-click menu on a plan in All plans",
+        &first,
+        move |c, plan| {
+            c.show(Screen::Plans);
+            c.plans(plans::Message::ShowOverview);
+            c.menu(Target::Plan(plan.clone()), (640.0, 330.0), None);
+        },
+    );
+    steps.with(
+        "plans",
+        "plan-finished-toast",
+        "A plan just finished, on its page: the Undo toast",
+        &first,
+        move |c, plan| {
+            // Finished already, it is reopened first.
+            open(c, plan);
+            c.plans(plans::Message::Finish(plan.clone(), false));
+            c.plans(plans::Message::Finish(plan.clone(), true));
         },
     );
     steps.with(

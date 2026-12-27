@@ -13,7 +13,12 @@
 //!
 //! A row of a plan page has the title's menu too (2026-12-22), under the
 //! plan's own section or, for a title outside the plan, "Add to <plan>";
-//! the plan screen draws this same layer over itself.
+//! the plan screen draws this same layer over itself. A plan in All plans
+//! has a menu of its own (2026-12-27): Open, Edit plan, Finish plan (or
+//! Reopen plan) and Delete plan.
+//!
+//! A wanted title that is out has "Hide from Coming soon" in its menu on
+//! Coming soon and in Home's Coming soon.
 
 use iced::{Element, Point, Task};
 
@@ -45,6 +50,13 @@ pub enum Target {
     /// ("id#season.part"): the title's own menu, with Not interested
     /// (or Restore).
     Part(String),
+    /// A wanted title that is out, on Coming soon or in Home's Coming
+    /// soon, by its row's key (the entry's id, "id#season" or
+    /// "id#season.part"): the title's own menu, with Hide from Coming
+    /// soon.
+    Out(String),
+    /// A plan in All plans, by its id.
+    Plan(String),
     /// A row of Home's Just released, by its item key (the entry's id,
     /// or "id#season"): the title's own menu, with Dismiss and Dismiss
     /// all.
@@ -65,7 +77,9 @@ impl Target {
     pub fn entry_id(&self) -> Option<&str> {
         match self {
             Target::Entry(id) | Target::PlanRow { entry: id, .. } => Some(id),
-            Target::Released(key) | Target::Part(key) => Some(key.split('#').next().unwrap_or(key)),
+            Target::Released(key) | Target::Part(key) | Target::Out(key) => {
+                Some(key.split('#').next().unwrap_or(key))
+            }
             _ => None,
         }
     }
@@ -137,6 +151,10 @@ pub enum Action {
     NotInterested,
     /// A hidden title's "Restore".
     Restore,
+    /// "Hide from Coming soon" on a wanted title that is out.
+    HideReleased,
+    /// A plan's "Finish plan", or "Reopen plan" with false.
+    FinishPlan(bool),
     /// A Just released row's "Dismiss" and "Dismiss all".
     Dismiss,
     DismissAll,
@@ -184,6 +202,18 @@ fn row(label: &str, hint: impl Into<String>, action: Action) -> Item {
         look: RowLook {
             label: label.to_owned(),
             hint: hint.into(),
+            ..RowLook::default()
+        },
+        does: Does::Run(action),
+    }
+}
+
+/// A row in red, at the foot of its menu.
+fn danger(label: &str, action: Action) -> Item {
+    Item::Row {
+        look: RowLook {
+            label: label.to_owned(),
+            danger: true,
             ..RowLook::default()
         },
         does: Does::Run(action),
@@ -265,15 +295,39 @@ pub fn items(app: &App, target: &Target) -> Option<(String, Vec<Item>)> {
             items.push(Item::Separator);
             items.push(row("Copy title", "", Action::Copy));
             items.push(Item::Separator);
-            items.push(Item::Row {
-                look: RowLook {
-                    label: "Delete…".into(),
-                    danger: true,
-                    ..RowLook::default()
-                },
-                does: Does::Run(Action::Delete),
-            });
+            items.push(danger("Delete…", Action::Delete));
             Some((entry.title.clone(), items))
+        }
+        Target::Out(key) => {
+            // The usual title menu, with the way off the page in its
+            // first group.
+            let entry = Target::Entry(target.entry_id()?.to_owned());
+            let (_, mut items) = items(app, &entry)?;
+            let title = super::soon::released_title(app, key)?;
+            let at = items.iter().position(|item| *item == Item::Separator)?;
+            let hide = row(
+                "Hide from Coming soon",
+                "Stays as Want",
+                Action::HideReleased,
+            );
+            items.insert(at, hide);
+            Some((title, items))
+        }
+        Target::Plan(id) => {
+            let plan = library.plan(id)?;
+            let finished = plan.finished.is_some();
+            let items = vec![
+                row("Open", "Click", Action::Open),
+                row("Edit plan…", "", Action::Edit),
+                row(
+                    crate::plans::finish_label(plan),
+                    "",
+                    Action::FinishPlan(!finished),
+                ),
+                Item::Separator,
+                danger("Delete plan…", Action::Delete),
+            ];
+            Some((plan.title(), items))
         }
         Target::Part(key) => {
             // The usual title menu, with the way to hide the row (or
@@ -423,14 +477,26 @@ pub fn items(app: &App, target: &Target) -> Option<(String, Vec<Item>)> {
                 }
                 _ => "Add to library…",
             };
+            let interest = if settings.not_interested.contains(key) {
+                row("Restore", "", Action::Restore)
+            } else {
+                row("Not interested", "Hides this title", Action::NotInterested)
+            };
+            // Not interested is about the title and stands with it;
+            // Unfollow is about whom it was found for, in a group of its
+            // own.
             let mut items = vec![
                 row("Preview", "Click", Action::Open),
                 row(add, "", Action::AddFound),
+                interest,
                 Item::Separator,
                 row("View cover", "Ctrl+click", Action::ViewCover),
-                Item::Separator,
             ];
-            match app.discover.live_reasons(settings, found).as_slice() {
+            let reasons = app.discover.live_reasons(settings, found);
+            if !reasons.is_empty() {
+                items.push(Item::Separator);
+            }
+            match reasons.as_slice() {
                 [] => {}
                 [only] => items.push(row(
                     &format!("Unfollow {}", only.name),
@@ -443,11 +509,6 @@ pub fn items(app: &App, target: &Target) -> Option<(String, Vec<Item>)> {
                     Sub::Unfollow,
                 )),
             }
-            items.push(if settings.not_interested.contains(key) {
-                row("Restore", "", Action::Restore)
-            } else {
-                row("Not interested", "Hides this title", Action::NotInterested)
-            });
             items.extend([Item::Separator, row("Copy title", "", Action::Copy)]);
             Some((found.full_title(), items))
         }
@@ -611,7 +672,12 @@ pub fn layer<'a>(app: &'a App) -> Element<'a, AppMessage> {
             }
         })
         .collect();
-    let panel = context::menu(Some(head), rows, context::WIDTH, &tokens);
+    // "Hide from Coming soon" and its hint need more room side by side.
+    let width = match menu.target {
+        Target::Out(_) => context::WIDE,
+        _ => context::WIDTH,
+    };
+    let panel = context::menu(Some(head), rows, width, &tokens);
     let mut layer = Layer::new(Some(panel), menu.at)
         .on_point(|point| msg(Message::Pointer(point)))
         .on_dismiss(msg(Message::CloseMenu));
@@ -649,6 +715,14 @@ pub fn run(app: &mut App, action: Action) -> Task<AppMessage> {
                 run_on_entry(app, id, action)
             }
         },
+        Target::Out(key) => match action {
+            Action::HideReleased => app.act(msg(Message::HideReleased(key))),
+            action => {
+                let id = key.split('#').next().unwrap_or(&key).to_owned();
+                run_on_entry(app, id, action)
+            }
+        },
+        Target::Plan(id) => run_on_plan(app, id, action),
         Target::PlanRow { plan, entry } => run_on_plan_row(app, plan, entry, action),
         Target::Released(key) => match action {
             Action::Dismiss => app.act(msg(Message::ReleasedDismiss(vec![key]))),
@@ -663,6 +737,18 @@ pub fn run(app: &mut App, action: Action) -> Task<AppMessage> {
             }
         },
     }
+}
+
+/// A plan's items in All plans.
+fn run_on_plan(app: &mut App, id: String, action: Action) -> Task<AppMessage> {
+    let message = match action {
+        Action::Open => plans::Message::ShowPlan(id),
+        Action::Edit => plans::Message::Edit(id),
+        Action::FinishPlan(on) => plans::Message::Finish(id, on),
+        Action::Delete => plans::Message::AskDelete(id),
+        _ => return Task::none(),
+    };
+    app.act(AppMessage::Plans(message))
 }
 
 /// A plan row's items: the plan's own, and the title's as they go on a
@@ -739,7 +825,15 @@ fn run_on_found(app: &mut App, key: String, action: Action) -> Task<AppMessage> 
         Action::AddFound => app.act(msg(Message::AddFound(key))),
         Action::ViewCover => app.act(AppMessage::Entry(entry::Message::ViewFoundCover(key))),
         Action::Unfollow(kind, id) => {
-            following::set(app, kind, &id, false);
+            let reasons = app
+                .discover
+                .item(&key)
+                .map(|found| found.reasons.as_slice());
+            let mut reasons = reasons.unwrap_or_default().iter();
+            let name = reasons
+                .find(|reason| reason.kind == kind && reason.id == id)
+                .map_or_else(|| id.clone(), |reason| reason.name.clone());
+            following::unfollow(app, kind, &id, &name);
             Task::none()
         }
         Action::NotInterested => app.act(msg(Message::HideFound(key))),
@@ -903,7 +997,12 @@ fn run_on_artist(app: &mut App, name: String, action: Action) -> Task<AppMessage
         }
         Action::Copy => iced::clipboard::write(name),
         Action::Follow(on) => {
-            following::set(app, Kind::Artists, &follows::artist_id(&name), on);
+            let id = follows::artist_id(&name);
+            if on {
+                following::set(app, Kind::Artists, &id, true);
+            } else {
+                following::unfollow(app, Kind::Artists, &id, &name);
+            }
             Task::none()
         }
         _ => Task::none(),
@@ -916,10 +1015,15 @@ pub fn open_for_selected(app: &App) -> Task<AppMessage> {
     let Some(id) = app.library.selected.clone() else {
         return Task::none();
     };
+    // On Coming soon the row may be that of a title that is out.
+    let target = (app.library.soon)
+        .then(|| super::soon::released_key(app, &id))
+        .flatten()
+        .map_or(Target::Entry(id.clone()), Target::Out);
     let locate = super::reveal::Locate::new(super::LIST_ID, &super::entries::row_id(&id));
     iced::advanced::widget::operate(locate).map(move |at: Option<Point>| {
         let at = at.map(|corner| Point::new(corner.x + KEY_INSET, corner.y + KEY_INSET));
-        msg(Message::OpenMenuAt(Target::Entry(id.clone()), at))
+        msg(Message::OpenMenuAt(target.clone(), at))
     })
 }
 
@@ -1635,11 +1739,11 @@ mod tests {
             [
                 "Preview",
                 "Add to library…",
+                "Not interested",
                 "-",
                 "View cover",
                 "-",
                 unfollow.as_str(),
-                "Not interested",
                 "-",
                 "Copy title"
             ]
@@ -1668,6 +1772,30 @@ mod tests {
         assert!(!listed(&app, KING));
         assert_eq!(app.library.found, None);
         assert!(app.shared.settings.not_interested.is_empty(), "not hidden");
+        // Undo follows them again and the title is straight back.
+        let toast = app.toast.clone().expect("the toast");
+        assert_eq!(toast.text, format!("Unfollowed {}", reason.name));
+        let _ = app.update(AppMessage::Undo);
+        let follow = app.follows.find(Kind::Authors, &reason.id).unwrap();
+        assert!(follow.followed);
+        assert!(listed(&app, KING));
+        assert_eq!(app.shared.settings, crate::shared::Settings::default());
+        assert_eq!(app.toast, None);
+    }
+
+    #[test]
+    fn unfollowing_an_artist_has_the_undo_toast_and_following_one_has_none() {
+        let mut app = app();
+        let target = Target::Artist("Metallica".into());
+        let id = follows::artist_id("Metallica");
+        run_item(&mut app, target.clone(), Action::Follow(false));
+        assert_eq!(app.toast.as_ref().unwrap().text, "Unfollowed Metallica");
+        let _ = app.update(AppMessage::Undo);
+        assert!(app.follows.find(Kind::Artists, &id).unwrap().followed);
+        run_item(&mut app, target.clone(), Action::Follow(false));
+        app.toast = None;
+        run_item(&mut app, target, Action::Follow(true));
+        assert_eq!(app.toast, None);
     }
 
     #[test]
@@ -1679,6 +1807,12 @@ mod tests {
         assert!(app.shared.settings.not_interested.contains(KING));
         assert!(!listed(&app, KING));
         assert_eq!(app.follows, follows, "nobody is unfollowed");
+        let title = app.discover.item(KING).unwrap().full_title();
+        let toast = app.toast.clone().expect("the toast");
+        assert_eq!(toast.text, format!("{title} won't show again"));
+        let _ = app.update(AppMessage::Undo);
+        assert!(listed(&app, KING));
+        run_item(&mut app, target.clone(), Action::NotInterested);
         // Under Hidden its menu offers Restore.
         let hidden = labels(&app, &target);
         assert!(hidden.contains(&"Restore".to_owned()), "{hidden:?}");
@@ -1708,11 +1842,11 @@ mod tests {
             [
                 "Preview",
                 "Add to library…",
+                "Not interested",
                 "-",
                 "View cover",
                 "-",
                 "Unfollow",
-                "Not interested",
                 "-",
                 "Copy title"
             ]
@@ -1759,7 +1893,7 @@ mod tests {
             );
         }
         assert!(!listed(&app, &found.key));
-        assert_eq!(items(&app, &target).map(|(_, items)| items.len()), Some(8));
+        assert_eq!(items(&app, &target).map(|(_, items)| items.len()), Some(7));
     }
 
     #[test]

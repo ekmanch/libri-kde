@@ -6,7 +6,7 @@ pub mod menu;
 pub mod music;
 mod overview;
 mod page;
-mod panel;
+pub(super) mod panel;
 mod rail;
 pub mod released;
 mod reveal;
@@ -518,6 +518,9 @@ pub enum Message {
     HideFound(String),
     /// "Restore": the item leaves the hidden list.
     RestoreFound(String),
+    /// "Hide from Coming soon" on a wanted title that is out, by its
+    /// row's key: gone from Coming soon and Home, still Want.
+    HideReleased(String),
     /// "Hidden · N ›" at the bottom of Discover and All.
     ShowHidden,
     /// The type panel's Coming soon › See all: the popover over the panel.
@@ -1015,7 +1018,10 @@ impl State {
                 }
             }
             // The app does the work; the page just redraws.
-            Message::AddFound(_) | Message::RestoreFound(_) | Message::Wheel(_) => {}
+            Message::AddFound(_)
+            | Message::RestoreFound(_)
+            | Message::HideReleased(_)
+            | Message::Wheel(_) => {}
             Message::ShowHidden => self.show_hidden = true,
             Message::PickTag(tag) => {
                 self.leave_soon();
@@ -1302,10 +1308,19 @@ impl State {
         matches!(&self.menu, Some(menu::Menu { target: menu::Target::PlanRow { entry, .. }, .. }) if entry == id)
     }
 
-    /// Whether the right-click menu is open on the Coming soon row of
-    /// the later part with this key.
-    pub fn menu_on_part(&self, key: &str) -> bool {
-        matches!(&self.menu, Some(menu::Menu { target: menu::Target::Part(on), .. }) if on == key)
+    /// Whether the right-click menu is open on the Coming soon row with
+    /// this key: a later part's, or a title's that is out.
+    pub fn menu_on_coming(&self, key: &str) -> bool {
+        matches!(
+            &self.menu,
+            Some(menu::Menu { target: menu::Target::Part(on) | menu::Target::Out(on), .. })
+                if on == key
+        )
+    }
+
+    /// Whether the right-click menu is open on the plan `id`.
+    pub fn menu_on_plan(&self, id: &str) -> bool {
+        matches!(&self.menu, Some(menu::Menu { target: menu::Target::Plan(on), .. }) if on == id)
     }
 
     /// Whether the right-click menu is open on the Just released row
@@ -2272,12 +2287,14 @@ pub fn view<'a>(app: &'a App) -> Element<'a, AppMessage> {
     };
     // The right-click menu's layer is over everything of the screen, and
     // there whether or not a menu is open.
-    let nudge = if state.is_overview() && state.page.is_none() && !state.soon {
+    let toast = if app.toast.is_some() {
+        super::undo::view(app)
+    } else if state.is_overview() && state.page.is_none() && !state.soon {
         super::library_data::nudge(app)
     } else {
         iced::widget::space().into()
     };
-    let page = iced::widget::stack![shell(app, main), nudge];
+    let page = iced::widget::stack![shell(app, main), toast];
     iced::widget::stack![ui::modal(page, picker, close, &tokens), menu::layer(app)].into()
 }
 

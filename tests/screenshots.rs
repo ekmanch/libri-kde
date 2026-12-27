@@ -486,6 +486,26 @@ fn just_out(app: &mut App) {
     measure(app);
 }
 
+/// Two of the wanted titles just out, for "Out now" in the library's own
+/// list.
+fn wanted_out(app: &mut App) {
+    for (id, days) in [("movies/the-mummy-1999", 3), ("games/elden-ring-2022", 12)] {
+        let Some(mut entry) = app.repo.library().entry(id).cloned() else {
+            panic!("{id} is in the fixture");
+        };
+        entry.status = EntryStatus::Want;
+        entry.released = Released::parse(&app.today.add_days(-days).to_string());
+        app.apply(Operation::UpdateEntry(entry));
+    }
+    measure(app);
+}
+
+/// Christmas 2026 on All plans, finished, with its toast.
+fn finish_christmas(app: &mut App) {
+    let finish = plans::Message::Finish("christmas-2026".into(), true);
+    let _ = app.update(Message::Plans(finish));
+}
+
 fn following(app: &mut App, message: following::Message) {
     let _ = app.update(Message::Following(message));
 }
@@ -1518,6 +1538,66 @@ fn capture_every_screen() {
             ("coming-soon-discover", |app| {
                 soon(app, library::Slice::Discover);
                 hide(app, "fake:album:alice-in-chains");
+            }),
+        ),
+        // Wanted titles that are out: first, under "Out now", the menu
+        // with Hide from Coming soon and the toast after it; Home too.
+        (
+            Screen::Library,
+            ("coming-soon-library-out", |app| {
+                soon(app, library::Slice::Library);
+                wanted_out(app);
+            }),
+        ),
+        (
+            Screen::Library,
+            ("coming-soon-menu-out", |app| {
+                soon(app, library::Slice::Library);
+                wanted_out(app);
+                let target = MenuTarget::Out("movies/the-mummy-1999".into());
+                menu(app, target, (560.0, 250.0), None);
+            }),
+        ),
+        (
+            Screen::Library,
+            ("coming-soon-hidden-toast", |app| {
+                soon(app, library::Slice::Library);
+                wanted_out(app);
+                let hide = library::Message::HideReleased("movies/the-mummy-1999".into());
+                let _ = app.update(Message::Library(hide));
+            }),
+        ),
+        (
+            Screen::Library,
+            ("home-coming-soon-out", |app| wanted_out(app)),
+        ),
+        // The toasts after Unfollow and after Not interested.
+        (
+            Screen::Library,
+            ("coming-soon-unfollowed-toast", |app| {
+                soon(app, library::Slice::Discover);
+                found_menu(app, "fake:book:king-2027", iced::Point::new(640.0, 418.0));
+                let reason = library::menu::Action::Unfollow(Kind::Authors, "stephen-king".into());
+                let _ = app.update(Message::Library(library::Message::Menu(reason)));
+            }),
+        ),
+        (
+            Screen::Library,
+            ("coming-soon-not-interested-toast", |app| {
+                soon(app, library::Slice::Discover);
+                hide(app, "fake:book:king-2027");
+            }),
+        ),
+        // A movie that is out: the public rating under its date.
+        (
+            Screen::Library,
+            ("coming-soon-out-rating", |app| {
+                soon(app, library::Slice::Discover);
+                app.today = Date::parse("2027-12-28").unwrap();
+                let _ = app.update(Message::Library(library::Message::SelectFound(
+                    "fake:movie:hunt-for-gollum".into(),
+                )));
+                measure(app);
             }),
         ),
         // What came out within the last month, marked as out.
@@ -2644,6 +2724,32 @@ fn capture_every_screen() {
                 let _ = app.update(Message::Plans(plans::Message::ItemNote(
                     "Christmas Eve, with the family".into(),
                 )));
+            }),
+        ),
+        // A plan's right-click menu in All plans, the plan finished with
+        // its toast, and a finished plan's page and dialog.
+        (
+            Screen::Plans,
+            ("plan-menu", |app| {
+                let target = MenuTarget::Plan("christmas-2026".into());
+                menu(app, target, (760.0, 330.0), None);
+            }),
+        ),
+        (Screen::Plans, ("plan-finished-toast", finish_christmas)),
+        (
+            Screen::Plans,
+            ("plan-finished", |app| {
+                let _ = app.update(Message::Plans(plans::Message::ShowPlan(
+                    "halloween-2025".into(),
+                )));
+            }),
+        ),
+        (
+            Screen::Plans,
+            ("plan-finished-edit", |app| {
+                let edit = plans::Message::Edit("christmas-2026".into());
+                let _ = app.update(Message::Plans(edit));
+                finish_christmas(app);
             }),
         ),
         // A plan row's right-click menu, on This plan and (for a title

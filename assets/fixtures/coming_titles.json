@@ -1,5 +1,5 @@
 {
-  "about": "Test cases for what counts as coming, shared by Libri desktop (src/upcoming.rs, src/discover.rs, src/lookup/announced.rs, src/lookup/evidence.rs, src/model/entry.rs) and the phone (lib/features/library/upcoming.dart, lib/data/lookup/announced.dart, lib/data/upcoming/series_evidence.dart, lib/data/models/season.dart). 'library' with its 'parts' of seasons, the titles 'found' by the daily check and the 'not_interested' keys give 'coming_soon' (the page, Home and the type pages) and 'discover', in order and each key once; 'out' are the rows of 'discover' marked as out already, listed for a month after their release; 'unfollowed' is as in settings.json. 'pick' is what Pick something may suggest, which only the desktop has. 'standing', 'show_status', 'tmdb_seasons', 'stages', 'series_parts' and 'evidence' (whether a title named after a followed series is of it) are the rules behind them. The rules are in both apps' docs/DESIGN.md, 'Coming and unreleased titles'. Keep both copies byte-identical.",
+  "about": "Test cases for what counts as coming, shared by Libri desktop (src/upcoming.rs, src/discover.rs, src/lookup/announced.rs, src/lookup/evidence.rs, src/model/entry.rs) and the phone (lib/features/library/upcoming.dart, lib/data/lookup/announced.dart, lib/data/upcoming/series_evidence.dart, lib/data/models/season.dart). 'library' with its 'parts' of seasons, the titles 'found' by the daily check, the 'not_interested' keys and the 'hidden_released' ones (Hide from Coming soon on a title that is out) give 'coming_soon' (the page, Home and the type pages) and 'discover', in order and each key once; 'coming_soon_out' are the rows of 'coming_soon' under Out now, wanted titles listed for thirty days after their release, and 'out' those of 'discover', listed for a month after it, both with the newest release first; 'unfollowed' is as in settings.json. 'pick' is what Pick something may suggest, which only the desktop has. 'standing', 'show_status', 'tmdb_seasons', 'stages', 'series_parts' and 'evidence' (whether a title named after a followed series is of it) are the rules behind them. The rules are in both apps' docs/DESIGN.md, 'Coming and unreleased titles'. Keep both copies byte-identical.",
   "today": "2026-12-23",
   "library": [
     {"id":"movies/out","title":"Out","status":"want","released":"2026-12-18"},
@@ -34,13 +34,28 @@
     {"id":"shows/season-out-wanted","title":"Season out, wanted","status":"want","seasons":[{"season":1,"released":"2026-12-10","status":null}]},
     {"id":"shows/season-out-dropped","title":"Season out, dropped","status":"dnf","seasons":[{"season":1,"released":"2024-01-01","status":"dnf"},{"season":2,"released":"2026-12-10","status":null}]},
     {"id":"shows/season-out-dismissed","title":"Season out, dismissed","status":"done","seasons":[{"season":1,"released":"2024-01-01","status":"done"},{"season":2,"released":"2026-12-10","status":null}]},
-    {"id":"shows/season-unfollowed","title":"Season unfollowed","status":"done","seasons":[{"season":1,"released":"2024-01-01","status":"done"},{"season":2,"released":"2027-02-01","status":null}]}
+    {"id":"shows/season-unfollowed","title":"Season unfollowed","status":"done","seasons":[{"season":1,"released":"2024-01-01","status":"done"},{"season":2,"released":"2027-02-01","status":null}]},
+    {"id":"movies/out-29-days","title":"Out for 29 days","status":"want","released":"2026-11-24"},
+    {"id":"movies/out-30-days","title":"Out for 30 days","status":"want","released":"2026-11-23"},
+    {"id":"books/out-in-november","title":"Out in November alone","status":"want","released":"2026-11"},
+    {"id":"games/out-started","title":"Out, started","status":"in_progress","released":"2026-12-12"},
+    {"id":"games/out-dropped","title":"Out, dropped","status":"dnf","released":"2026-12-12"},
+    {"id":"books/out-dismissed","title":"Out, dismissed, then wanted","status":"want","released":"2026-12-16"},
+    {"id":"movies/out-hidden","title":"Out, hidden","status":"want","released":"2026-12-15"},
+    {"id":"movies/hidden-then-moved","title":"Hidden, then moved","status":"want","released":"2027-03-01"},
+    {"id":"shows/next-season-out","title":"Next season out","status":"done","seasons":[{"season":1,"released":"2024-01-01","status":"done"},{"season":2,"released":"2026-12-14","status":"want"}]},
+    {"id":"shows/next-season-started","title":"Next season started","status":"in_progress","seasons":[{"season":1,"released":"2024-01-01","status":"done"},{"season":2,"released":"2026-12-14","status":"in_progress"}]},
+    {"id":"shows/next-season-hidden","title":"Next season hidden","status":"done","seasons":[{"season":1,"released":"2024-01-01","status":"done"},{"season":2,"released":"2026-12-13","status":"want"}]},
+    {"id":"anime/part-out","title":"Part out","status":"done","seasons":[{"season":1,"released":"2023-09-29","status":"done"},{"season":2,"released":"2026-10-01","status":"want"}]}
   ],
   "parts": [
     {"entry":"anime/part","season":2,"part":2,"released":"2027-01-10"},
     {"entry":"anime/part-of-want","season":2,"part":2,"released":"2027-01-11"},
     {"entry":"anime/part-dropped","season":2,"part":2,"released":"2027-01-12"},
-    {"entry":"anime/part-dismissed","season":2,"part":2,"released":"2027-01-13"}
+    {"entry":"anime/part-dismissed","season":2,"part":2,"released":"2027-01-13"},
+    {"entry":"anime/part-out","season":1,"part":2,"released":"2026-12-08"},
+    {"entry":"anime/part-out","season":2,"part":2,"released":"2026-12-09"},
+    {"entry":"anime/part-out","season":2,"part":3,"released":"2026-11-20"}
   ],
   "found": [
     {"via":"person","type":"movies","title":"In production","source":"tmdb:movie:1","released":null},
@@ -67,6 +82,7 @@
   "not_interested": [
     "books/dismissed",
     "books/dismissed-then-wanted",
+    "books/out-dismissed",
     "shows/season-dismissed#2",
     "anime/part-dismissed#2.2",
     "tmdb:movie:4",
@@ -74,10 +90,23 @@
     "shows/season-out-dismissed#2",
     "igdb:3"
   ],
+  "hidden_released": [
+    "movies/hidden-then-moved",
+    "movies/out-hidden",
+    "shows/next-season-hidden#2"
+  ],
   "coming_soon": [
+    "movies/out",
+    "books/out-dismissed",
+    "shows/next-season-out#2",
+    "shows/season-out-wanted#1",
+    "anime/part-out#2.2",
+    "books/out-in-november",
+    "movies/out-29-days",
     "shows/wanted#2",
     "anime/part#2.2",
     "anime/part-of-want#2.2",
+    "movies/hidden-then-moved",
     "books/dismissed-then-wanted",
     "movies/dated",
     "shows/two-announced#2",
@@ -88,13 +117,22 @@
     "movies/undated",
     "shows/wanted#3"
   ],
+  "coming_soon_out": [
+    "movies/out",
+    "books/out-dismissed",
+    "shows/next-season-out#2",
+    "shows/season-out-wanted#1",
+    "anime/part-out#2.2",
+    "books/out-in-november",
+    "movies/out-29-days"
+  ],
   "discover": [
-    "tmdb:movie:8",
-    "tmdb:tv:1",
+    "shows/season-out#2",
+    "igdb:4",
     "tmdb:movie:7",
     "openlibrary:OL1W",
-    "igdb:4",
-    "shows/season-out#2",
+    "tmdb:tv:1",
+    "tmdb:movie:8",
     "games/early-access",
     "movies/seen-early",
     "tmdb:movie:6",
@@ -105,19 +143,24 @@
     "shows/watched#3"
   ],
   "out": [
-    "tmdb:movie:8",
-    "tmdb:tv:1",
+    "shows/season-out#2",
+    "igdb:4",
     "tmdb:movie:7",
     "openlibrary:OL1W",
-    "igdb:4",
-    "shows/season-out#2"
+    "tmdb:tv:1",
+    "tmdb:movie:8"
   ],
   "pick": [
     "movies/out",
     "shows/wanted",
     "shows/date-missing",
     "anime/part-of-want",
-    "shows/season-out-wanted"
+    "shows/season-out-wanted",
+    "movies/out-29-days",
+    "movies/out-30-days",
+    "books/out-in-november",
+    "books/out-dismissed",
+    "movies/out-hidden"
   ],
   "standing": [
     {"name":"by the date","seasons":[{"season":1,"released":"2026-12-23","status":null},{"season":2,"released":"2026-12-24","status":null},{"season":3,"released":"2026","status":null},{"season":4,"released":"2026-11","status":null}],"standing":["out","ahead","ahead","out"]},

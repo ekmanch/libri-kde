@@ -4581,7 +4581,7 @@ mod tests {
         let coming_soon = |library: &Library, parts: &[ComingPart], today: Date| {
             let coming = Coming {
                 parts: parts.to_vec(),
-                hidden: BTreeSet::new(),
+                ..Coming::default()
             };
             let rows = upcoming::library_upcoming(library, today, &Picked::default(), &coming);
             let rows = rows.iter().filter(|row| row.entry.id == SHOW);
@@ -4739,7 +4739,7 @@ mod tests {
         }
         let mut rows = state.visible(&library, &settings);
         rows.sort_by(|a, b| {
-            let key = |found: &Found| SortKey::of(found.date());
+            let key = |found: &Found| SortKey::of(found.date(), today);
             compare(key(a), &a.title, key(b), &b.title)
         });
         let keys: Vec<&str> = rows.iter().map(|found| found.key.as_str()).collect();

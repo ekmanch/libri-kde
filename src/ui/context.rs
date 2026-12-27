@@ -33,8 +33,9 @@ pub const PADDING: f32 = 6.0;
 pub const HEADER: f32 = 28.0;
 pub const ROW: f32 = 32.0;
 pub const SEPARATOR: f32 = 9.0;
-/// How wide a menu and a submenu are.
+/// How wide a menu and a submenu are, and a menu whose hints need more room.
 pub const WIDTH: f32 = 256.0;
+pub const WIDE: f32 = 280.0;
 pub const SUB_WIDTH: f32 = 268.0;
 
 pub struct Layer<'a, Message, Theme = iced::Theme, Renderer = iced::Renderer> {

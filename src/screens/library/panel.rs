@@ -466,7 +466,8 @@ pub fn rows(
 struct Soon<'a> {
     entry: &'a Entry,
     sub: String,
-    meta: String,
+    /// The date and its color.
+    meta: (String, Color),
 }
 
 /// What the list at a glance has to show, before the fit.
@@ -559,7 +560,7 @@ fn gather<'a>(app: &'a App, listing: &Listing<'a>) -> Glance<'a> {
             .map(|row| Soon {
                 entry: row.entry,
                 sub: row.sub().unwrap_or_else(|| row.line()),
-                meta: crate::upcoming::date_label(row.released, today),
+                meta: super::soon::date_of(row.released, today, &app.tokens()),
             })
             .collect();
     let now: Vec<&Entry> = shown
@@ -747,7 +748,7 @@ fn glance<'a>(app: &'a App, height: f32) -> Element<'a, AppMessage> {
                 .map(|s| s.name())
                 .or_else(|| entry.creator.clone())
                 .unwrap_or_else(|| browse::kind_label(entry).to_owned());
-            glance_row(app, entry, &sub, String::new(), covers, &tokens)
+            glance_row(app, entry, &sub, (String::new(), t.sub), covers, &tokens)
         }));
         items = items.push(
             column![
@@ -783,7 +784,7 @@ fn glance<'a>(app: &'a App, height: f32) -> Element<'a, AppMessage> {
                 Some(years) => format!("{} · {years}", browse::kind_label(entry)),
                 None => browse::kind_label(entry).to_owned(),
             };
-            glance_row(app, entry, &sub, String::new(), covers, &tokens)
+            glance_row(app, entry, &sub, (String::new(), t.sub), covers, &tokens)
         }));
         items = items.push(
             column![
@@ -887,7 +888,7 @@ fn glance_row<'a>(
     app: &'a App,
     entry: &'a Entry,
     sub: &str,
-    meta: String,
+    (meta, meta_color): (String, Color),
     cover: bool,
     tokens: &Tokens,
 ) -> Element<'a, AppMessage> {
@@ -923,7 +924,7 @@ fn glance_row<'a>(
             .push(ui::dot(color, 8.0, 3.0))
             .push(container(title).width(Fill).clip(true))
     };
-    content = content.push(ui::figure(meta, 12.0, tokens.sub));
+    content = content.push(ui::figure(meta, 12.0, meta_color));
     let height = if cover { COVER_ROW_H } else { TEXT_ROW_H };
     let line = tokens.line;
     let row_button = button(content.height(Fill))

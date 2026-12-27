@@ -5,10 +5,11 @@
 //! (`lib/features/library/upcoming.dart` and `home_sections.dart`;
 //! owner's decision, 2026-11-07, after the mockup's order put every
 //! year-only date after every month; both apps run `coming_titles.json`).
-//! Listed is everything set Want that is not out (2026-12-23): every
+//! Listed is everything set Want that is not out, or came out within the
+//! last thirty days (2026-12-27, [`stays_listed`]): every
 //! season of a show or an anime series still to come, dated or only
 //! announced ("Title · Season N"), when the season is Want, or not set in
-//! a show that is; any other entry until its release; and, as a "Date not
+//! a show that is; any other entry; and, as a "Date not
 //! set" row, an entry nothing says is out ([`Standing`]). Seasonal-only
 //! entries stay out, as in every main list. The order is by the first day
 //! the release counts as out (`Released::available_from`: a month's exact
@@ -22,14 +23,19 @@
 //! no season for are such a row too, "Title · New episodes" under the key
 //! `anime/one-punch-man#new`, wanted when a season of the show is
 //! (2026-12-05; `season_parts`). The order is as before:
-//! undated rows last, then by title; the page groups that order under the
+//! undated rows last, then by title, with what is out before all of it,
+//! the newest release first; the page groups that order under the
 //! month ("November", "January 2027" outside this year), the year alone
 //! ("2027") and "Date not set", consecutive rows only, as the phone does.
-//! Discover also lists what came out within the last month, first, under
-//! "Out now" (2026-12-24, `is_recently_out`).
+//! What is out stands under "Out now". A wanted title leaves by itself
+//! thirty days after its release, or when it is started, done or dropped,
+//! or by "Hide from Coming soon" (`upcoming.hidden_released` in
+//! `settings.json`, under the row's key), which hides nothing that is
+//! still ahead. Discover lists what came out within the last month
+//! (2026-12-24, `is_recently_out`).
 
 use crate::movie_dates::Picked;
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::BTreeSet;
 
 use crate::model::{Date, Entry, EntryStatus, Library, MediaType, Released, Season, Standing};
@@ -37,12 +43,14 @@ use crate::season_parts::{self, ComingPart};
 use crate::shared;
 
 /// What the lists of what is coming read beside the library: the later
-/// parts of seasons the daily check recorded, and the keys Not interested
-/// hides. The app keeps it up to date (`screens::library::State::coming`).
+/// parts of seasons the daily check recorded, the keys Not interested
+/// hides, and those of the titles hidden once they were out. The app keeps
+/// it up to date (`screens::library::State::coming`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Coming {
     pub parts: Vec<ComingPart>,
     pub hidden: BTreeSet<String>,
+    pub hidden_released: BTreeSet<String>,
 }
 
 /// One row on its way: an entry, one of its seasons, or a later part of
@@ -93,8 +101,14 @@ impl<'a> Upcoming<'a> {
     }
 
     /// The order the lists use.
-    pub fn sort_key(&self) -> SortKey {
-        SortKey::of(self.released)
+    pub fn sort_key(&self, today: Date) -> SortKey {
+        SortKey::of(self.released, today)
+    }
+
+    /// Whether it is out: under "Out now", and what "Hide from Coming
+    /// soon" is for.
+    pub fn is_out(&self, today: Date) -> bool {
+        is_out(self.released, today)
     }
 }
 
@@ -103,31 +117,43 @@ pub fn key_of(id: &str, season: Option<u32>) -> String {
     crate::shared::item_key(id, season)
 }
 
-/// Where a release sorts: the first day it counts as out, with no date
-/// after every date (the phone's `compareUpcoming`).
+/// Where a release sorts: what is out first, the newest before the older,
+/// then by the first day a release counts as out, with no date last (the
+/// phone's `compareUpcoming`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct SortKey {
-    undated: bool,
-    from: Date,
+pub enum SortKey {
+    Out(Reverse<Date>),
+    Ahead(Date),
+    Undated,
 }
 
 impl SortKey {
-    pub fn of(released: Option<Released>) -> SortKey {
+    pub fn of(released: Option<Released>, today: Date) -> SortKey {
         match released {
-            Some(released) => SortKey {
-                undated: false,
-                from: released.available_from(),
-            },
-            None => SortKey {
-                undated: true,
-                from: Date {
-                    year: 0,
-                    month: 1,
-                    day: 1,
-                },
-            },
+            Some(released) if released.is_released_on(today) => {
+                SortKey::Out(Reverse(released.available_from()))
+            }
+            Some(released) => SortKey::Ahead(released.available_from()),
+            None => SortKey::Undated,
         }
     }
+}
+
+/// Whether a release has come by `today`.
+pub fn is_out(released: Option<Released>, today: Date) -> bool {
+    released.is_some_and(|released| released.is_released_on(today))
+}
+
+/// How long a wanted title stays in Coming soon after its release.
+pub const DAYS_AFTER_RELEASE: i64 = 30;
+
+/// Whether a wanted title that is out is still listed: for thirty days
+/// from its release (2026-12-27, the phone's `staysListed`). A month alone
+/// counts from its end; a year alone says nothing of how recent it is.
+pub fn stays_listed(released: Released, today: Date) -> bool {
+    released.month.is_some()
+        && released.is_released_on(today)
+        && released.available_from() > today.add_days(-DAYS_AFTER_RELEASE)
 }
 
 /// Whether `released` came out within the last month (`shared::month_before`,
@@ -265,7 +291,8 @@ fn wants_episodes(entry: &Entry) -> bool {
 
 /// The rows of the recorded parts: each part whose show and season are
 /// still in `library`, whose date is still ahead and whose season is
-/// wanted, those Not interested hides apart (`hidden` picks them).
+/// wanted, those Not interested hides apart (`hidden` picks them). A part
+/// that is out stays with a season that is Want, as a season does.
 fn part_rows<'a>(
     library: &'a Library,
     today: Date,
@@ -278,7 +305,15 @@ fn part_rows<'a>(
             continue;
         };
         let seasons = entry.season_list();
-        let wanted = if part.is_unplaced() {
+        let out = part.released.is_released_on(today);
+        let wanted = if out {
+            let mut seasons = seasons.iter();
+            !part.is_unplaced()
+                && stays_listed(part.released, today)
+                && seasons.find(|s| s.season == part.season).is_some_and(|s| {
+                    entry.status_of(s).unwrap_or(entry.status) == EntryStatus::Want
+                })
+        } else if part.is_unplaced() {
             // New episodes the split has no season for: wanted when the
             // show or a season of it is, unless the show has a season of its
             // own coming on that date by now (the phone's
@@ -295,11 +330,7 @@ fn part_rows<'a>(
                 .find(|s| s.season == part.season)
                 .is_some_and(|s| wants_part_of(entry, s))
         };
-        if !wanted
-            || entry.seasonal_only
-            || part.released.is_released_on(today)
-            || coming.hidden.contains(&part.key()) != hidden
-        {
+        if !wanted || entry.seasonal_only || coming.hidden.contains(&part.key()) != hidden {
             continue;
         }
         rows.push(Upcoming {
@@ -315,12 +346,13 @@ fn part_rows<'a>(
 /// The later parts Not interested hides, for the page's Hidden group.
 pub fn hidden_parts<'a>(library: &'a Library, today: Date, coming: &Coming) -> Vec<Upcoming<'a>> {
     let mut rows = part_rows(library, today, coming, true);
-    sort(&mut rows);
+    sort(&mut rows, today);
     rows
 }
 
 /// Everything the owner has on the way in `library`, in the lists'
-/// order: the phone's `upcomingItems` kept to its wanted rows.
+/// order: the phone's `upcomingItems` kept to its wanted rows. What was
+/// hidden once it was out is left out while it is.
 pub fn library_upcoming<'a>(
     library: &'a Library,
     today: Date,
@@ -333,14 +365,16 @@ pub fn library_upcoming<'a>(
             rows.extend(entry_rows(entry, today, picked));
         }
     }
-    sort(&mut rows);
+    rows.retain(|row| !row.is_out(today) || !coming.hidden_released.contains(&row.key()));
+    sort(&mut rows, today);
     rows
 }
 
-/// What of `entry` is wanted and not out: a row for each such season of a
-/// show or an anime series, else one for the entry itself. A season's own
-/// status decides, else its show's; one nothing is known of (typed in
-/// without a date) only when it is set Want itself.
+/// What of `entry` is wanted and not out, or only just ([`stays_listed`]):
+/// a row for each such season of a show or an anime series, else one for
+/// the entry itself. A season's own status decides, else its show's; one
+/// nothing is known of (typed in without a date) only when it is set Want
+/// itself.
 fn entry_rows<'a>(entry: &'a Entry, today: Date, picked: &Picked) -> Vec<Upcoming<'a>> {
     let wanted = entry.status == EntryStatus::Want;
     let mut rows = Vec::new();
@@ -349,12 +383,13 @@ fn entry_rows<'a>(entry: &'a Entry, today: Date, picked: &Picked) -> Vec<Upcomin
         let mut out = false;
         for season in seasons {
             let own = entry.status_of(season);
+            let asked = own.map_or(wanted, |s| s == EntryStatus::Want);
             let listed = match season.standing(seasons, today) {
                 Standing::Out => {
                     out = true;
-                    false
+                    asked && season.released.is_some_and(|r| stays_listed(r, today))
                 }
-                Standing::Ahead => own.map_or(wanted, |s| s == EntryStatus::Want),
+                Standing::Ahead => asked,
                 Standing::Unknown => own == Some(EntryStatus::Want),
             };
             if listed {
@@ -372,7 +407,9 @@ fn entry_rows<'a>(entry: &'a Entry, today: Date, picked: &Picked) -> Vec<Upcomin
     }
     // A movie by the date Settings › Movies › Release dates picks.
     let released = picked.released(entry);
-    if wanted && entry.standing_by(released, today) != Standing::Out {
+    let listed = entry.standing_by(released, today) != Standing::Out
+        || released.is_some_and(|r| stays_listed(r, today));
+    if wanted && listed {
         rows.push(Upcoming {
             entry,
             season: None,
@@ -384,9 +421,11 @@ fn entry_rows<'a>(entry: &'a Entry, today: Date, picked: &Picked) -> Vec<Upcomin
 }
 
 /// Whether something of `entry` is wanted and not out: the filter "Not
-/// released yet", which finds what the lists above hold.
+/// released yet", which finds what the lists above hold that is still
+/// ahead.
 pub fn is_coming(entry: &Entry, today: Date, picked: &Picked) -> bool {
-    !entry_rows(entry, today, picked).is_empty()
+    let rows = entry_rows(entry, today, picked);
+    rows.iter().any(|row| !row.is_out(today))
 }
 
 /// Whether there is something of `entry` to start today, for Pick
@@ -413,8 +452,11 @@ pub fn of_type<'a>(rows: &[Upcoming<'a>], media: MediaType) -> Vec<Upcoming<'a>>
 }
 
 /// In the lists' order: the sort key, then the title.
-pub fn sort(rows: &mut [Upcoming<'_>]) {
-    rows.sort_by(|a, b| compare(a.sort_key(), &a.entry.title, b.sort_key(), &b.entry.title));
+pub fn sort(rows: &mut [Upcoming<'_>], today: Date) {
+    rows.sort_by(|a, b| {
+        let (first, second) = (a.sort_key(today), b.sort_key(today));
+        compare(first, &a.entry.title, second, &b.entry.title)
+    });
 }
 
 /// The order two rows with these keys and titles go in (the phone's
@@ -440,7 +482,7 @@ mod tests {
 
     #[test]
     fn the_order_is_the_phones_by_the_first_day_a_release_counts_as_out() {
-        let key = |text: Option<&str>| SortKey::of(text.and_then(Released::parse));
+        let key = |text: Option<&str>| SortKey::of(text.and_then(Released::parse), today());
         let mut keys = vec![
             key(Some("2027")),
             key(None),
@@ -450,11 +492,16 @@ mod tests {
             key(Some("2026-12-18")),
             key(Some("2027-03-12")),
             key(Some("2026-11-19")),
+            key(Some("2026-10-20")),
+            key(Some("2026-11-07")),
         ];
         keys.sort();
         assert_eq!(
             keys,
             [
+                // What is out, the newest first.
+                key(Some("2026-11-07")),
+                key(Some("2026-10-20")),
                 key(Some("2026-11-19")),
                 key(Some("2026-11")),
                 key(Some("2026-12-18")),
@@ -575,7 +622,7 @@ mod tests {
         let released = Released::parse("2027-01-09").unwrap();
         let mut coming = Coming {
             parts: vec![ComingPart::new_episodes(ANIME, released)],
-            hidden: BTreeSet::new(),
+            ..Coming::default()
         };
         let key = format!("{ANIME}#new");
         let rows = library_upcoming(&library, today(), &Picked::default(), &coming);
@@ -641,7 +688,7 @@ mod tests {
                     ..part(1, "2026-12-03")
                 },
             ],
-            hidden: BTreeSet::new(),
+            ..Coming::default()
         };
         let keys = |library: &Library, coming: &Coming, today: Date| -> Vec<String> {
             let rows = library_upcoming(library, today, &Picked::default(), coming);
@@ -701,6 +748,12 @@ mod tests {
         let rows = library_upcoming(&library, today, &picked, &coming);
         let keys: Vec<String> = rows.iter().map(Upcoming::key).collect();
         assert_eq!(serde_json::json!(keys), json["coming_soon"]);
+        let out: Vec<String> = rows
+            .iter()
+            .filter(|row| GroupKey::of(row.released, today) == GroupKey::Out)
+            .map(Upcoming::key)
+            .collect();
+        assert_eq!(serde_json::json!(out), json["coming_soon_out"]);
         let ids = |test: &dyn Fn(&Entry) -> bool| -> Vec<&str> {
             let entries = library.entries.iter().filter(|e| test(e));
             entries.map(|e| e.id.as_str()).collect()
@@ -710,7 +763,7 @@ mod tests {
         for entry in library.entries.iter().filter(|e| !e.seasonal_only) {
             let listed = rows
                 .iter()
-                .any(|r| r.entry.id == entry.id && r.part.is_none());
+                .any(|r| r.entry.id == entry.id && r.part.is_none() && !r.is_out(today));
             assert_eq!(is_coming(entry, today, &picked), listed, "{}", entry.id);
         }
     }

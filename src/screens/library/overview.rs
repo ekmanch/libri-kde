@@ -410,7 +410,7 @@ fn shelf_cover<'a>(
         .height(ui::cover::height_for(COVER_WIDTH, all_square));
     let content = column![
         cover,
-        ui::figure(meta, 12.0, tokens.sub).wrapping(text::Wrapping::None)
+        ui::figure(meta, 12.0, meta_color(app, listed, tokens)).wrapping(text::Wrapping::None)
     ]
     .spacing(6)
     .width(100);
@@ -434,16 +434,16 @@ fn shelf_cover<'a>(
 }
 
 /// The right-click menu of a listed title, and whether it is open: the
-/// title's own, for a later part of a season with Not interested, as on
-/// the Coming soon page.
+/// title's own, in Coming soon with what the row's menu has on the
+/// Coming soon page.
 fn menu_of(app: &App, listed: Listed<'_>) -> (super::menu::Target, bool) {
     match listed.coming {
-        Some(coming) if coming.part.is_some() => {
-            let key = coming.key();
-            let open = app.library.menu_on_part(&key);
-            (super::menu::Target::Part(key), open)
+        Some(coming) => {
+            let open = app.library.menu_on_coming(&coming.key())
+                || app.library.menu_on_entry(&coming.entry.id);
+            (super::soon::library_target(&coming, app.today), open)
         }
-        _ => {
+        None => {
             let id = &listed.entry.id;
             let open = app.library.menu_on_entry(id);
             (super::menu::Target::Entry(id.clone()), open)
@@ -627,7 +627,7 @@ pub(super) fn overview_row<'a>(
                 )
         }
     };
-    content = content.push(ui::figure(meta, 12.0, tokens.sub));
+    content = content.push(ui::figure(meta, 12.0, meta_color(app, listed, tokens)));
     let line = tokens.line;
     let row_button = button(content.height(Fill))
         .width(Fill)
@@ -739,6 +739,15 @@ fn meta(listed: Listed<'_>, section: Section, app: &App) -> String {
             .unwrap_or_default(),
         Section::RecentlyAdded => short_day(entry.added, today),
         Section::TopRated => entry.rating.map(|r| format!("{r}/10")).unwrap_or_default(),
+    }
+}
+
+/// The detail's color: green for the date of a title in Coming soon that
+/// is out.
+fn meta_color(app: &App, listed: Listed<'_>, tokens: &Tokens) -> Color {
+    match listed.coming {
+        Some(coming) if coming.is_out(app.today) => tokens.success,
+        _ => tokens.sub,
     }
 }
 

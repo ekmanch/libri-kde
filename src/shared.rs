@@ -73,6 +73,7 @@ pub mod names {
     pub const UNFOLLOWED: &str = "unfollowed";
     pub const FOLLOWED: &str = "followed";
     pub const NOT_INTERESTED: &str = "not_interested";
+    pub const HIDDEN_RELEASED: &str = "hidden_released";
     pub const LAST_OPENED: &str = "last_opened";
     pub const JUST_RELEASED: &str = "just_released";
     /// The fields of a `just_released` item.
@@ -417,6 +418,11 @@ pub struct Settings {
     followed: BTreeMap<Kind, BTreeSet<String>>,
     /// The keys of the Coming soon rows marked Not interested.
     pub not_interested: BTreeSet<String>,
+    /// The keys of the wanted titles taken off Coming soon and Home once
+    /// they were out (Hide from Coming soon; `upcoming.hidden_released`):
+    /// an entry's id, "id#season", or "id#season.part". It hides nothing
+    /// that is still ahead (`upcoming::library_upcoming`).
+    pub hidden_released: BTreeSet<String>,
     /// The local day Libri was last opened on either app, which Just
     /// released counts from; `None` until the first open that records it.
     pub last_opened: Option<Date>,
@@ -444,6 +450,7 @@ impl Default for Settings {
             unfollowed: BTreeMap::new(),
             followed: BTreeMap::new(),
             not_interested: BTreeSet::new(),
+            hidden_released: BTreeSet::new(),
             last_opened: None,
             just_released: Vec::new(),
             extra: Vec::new(),
@@ -545,6 +552,12 @@ impl Settings {
             Edit::Restore(key) => {
                 self.not_interested.remove(key);
             }
+            Edit::HideReleased(key) => {
+                self.hidden_released.insert(key.clone());
+            }
+            Edit::ShowReleased(key) => {
+                self.hidden_released.remove(key);
+            }
             Edit::Open {
                 today,
                 candidates,
@@ -615,6 +628,10 @@ pub enum Edit {
     /// Not interested, by the row's key.
     Hide(String),
     Restore(String),
+    /// Hide from Coming soon on a title that is out, by the row's key, and
+    /// its Undo.
+    HideReleased(String),
+    ShowReleased(String),
     /// Libri was opened on `today` (the phone's `OpenLibri`): takes out of
     /// `just_released` what has waited its seven days and what is `gone`
     /// (started, dropped or deleted since; item keys), adds the
@@ -676,6 +693,8 @@ impl Edit {
             }),
             Edit::Hide(key) => json!({"set": "hide", "key": key}),
             Edit::Restore(key) => json!({"set": "restore", "key": key}),
+            Edit::HideReleased(key) => json!({"set": "hide_released", "key": key}),
+            Edit::ShowReleased(key) => json!({"set": "show_released", "key": key}),
             Edit::Open {
                 today,
                 candidates: list,
@@ -732,6 +751,8 @@ impl Edit {
             },
             "hide" => Edit::Hide(key()?),
             "restore" => Edit::Restore(key()?),
+            "hide_released" => Edit::HideReleased(key()?),
+            "show_released" => Edit::ShowReleased(key()?),
             "open" => Edit::Open {
                 today: today()?,
                 candidates: candidates(),
@@ -913,6 +934,7 @@ const GROUPS: [(&str, &[&str]); 5] = [
             names::UNFOLLOWED,
             names::FOLLOWED,
             names::NOT_INTERESTED,
+            names::HIDDEN_RELEASED,
         ],
     ),
 ];
@@ -986,6 +1008,12 @@ pub fn encode(settings: &Settings) -> String {
             texts(&settings.not_interested),
         ));
     }
+    if !settings.hidden_released.is_empty() {
+        upcoming.push(field(
+            names::HIDDEN_RELEASED,
+            texts(&settings.hidden_released),
+        ));
+    }
 
     let mut known: Vec<(&str, Json)> = vec![(names::VERSION, Json::Number(VERSION.into()))];
     if settings.timeline != defaults.timeline {
@@ -1044,6 +1072,12 @@ pub(crate) fn to_text(json: &Json) -> String {
     let mut text = String::from_utf8(bytes).expect("serde_json writes UTF-8");
     text.push('\n');
     text
+}
+
+/// The texts of a list, the ones that are texts.
+fn keys_of(value: Option<&Json>) -> BTreeSet<String> {
+    let list = value.map(Json::items).unwrap_or_default().iter();
+    list.filter_map(Json::as_str).map(str::to_owned).collect()
 }
 
 fn ids_of(value: Option<&Json>) -> BTreeMap<Kind, BTreeSet<String>> {
@@ -1162,13 +1196,8 @@ pub fn decode(text: &str) -> Result<Settings, String> {
             .unwrap_or(defaults.enabled),
         unfollowed: ids_of(at(names::UPCOMING, names::UNFOLLOWED)),
         followed: ids_of(at(names::UPCOMING, names::FOLLOWED)),
-        not_interested: at(names::UPCOMING, names::NOT_INTERESTED)
-            .map(Json::items)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(Json::as_str)
-            .map(str::to_owned)
-            .collect(),
+        not_interested: keys_of(at(names::UPCOMING, names::NOT_INTERESTED)),
+        hidden_released: keys_of(at(names::UPCOMING, names::HIDDEN_RELEASED)),
         last_opened: json
             .get(names::LAST_OPENED)
             .and_then(Json::as_str)
@@ -1250,6 +1279,12 @@ pub fn summary(edit: &Edit, name: Option<&str>, before: &Settings) -> String {
         }
         Edit::Hide(key) => format!("Hide {} from Coming soon", name.unwrap_or(key.as_str())),
         Edit::Restore(key) => format!("Restore {} to Coming soon", name.unwrap_or(key.as_str())),
+        Edit::HideReleased(key) => {
+            format!("Take {} off Coming soon", name.unwrap_or(key.as_str()))
+        }
+        Edit::ShowReleased(key) => {
+            format!("Put {} back in Coming soon", name.unwrap_or(key.as_str()))
+        }
         Edit::Open {
             today, candidates, ..
         } => {
@@ -2158,6 +2193,40 @@ mod tests {
         assert!(text.contains("\"a\",\n      \"b\""), "{text}");
     }
 
+    /// Hide from Coming soon has a list of its own, after Not interested's.
+    #[test]
+    fn a_released_title_hidden_from_coming_soon_is_listed_on_its_own() {
+        let mut settings = Settings::default();
+        settings.apply(&Edit::Hide("tmdb:movie:1".into()));
+        for key in ["movies/werwulf-2026", "anime/frieren#3.1"] {
+            settings.apply(&Edit::HideReleased(key.into()));
+        }
+        let text = encode(&settings);
+        assert!(
+            text.contains(
+                "    \"not_interested\": [\n      \"tmdb:movie:1\"\n    ],\n    \
+                 \"hidden_released\": [\n      \"anime/frieren#3.1\",\n      \
+                 \"movies/werwulf-2026\"\n    ]"
+            ),
+            "{text}"
+        );
+        assert_eq!(decode(&text).unwrap(), settings);
+        let title = Some("Werwulf");
+        let hide = Edit::HideReleased("movies/werwulf-2026".into());
+        let show = Edit::ShowReleased("movies/werwulf-2026".into());
+        assert_eq!(
+            summary(&hide, title, &settings),
+            "Take Werwulf off Coming soon"
+        );
+        assert_eq!(
+            summary(&show, title, &settings),
+            "Put Werwulf back in Coming soon"
+        );
+        settings.apply(&show);
+        settings.apply(&Edit::ShowReleased("anime/frieren#3.1".into()));
+        assert!(!encode(&settings).contains("hidden_released"));
+    }
+
     #[test]
     fn a_follow_is_kept_as_the_exception_to_its_default() {
         let mut settings = Settings::default();
@@ -2212,6 +2281,8 @@ mod tests {
             follow(Kind::Series, "movies/halo", false, true),
             Edit::Hide("shows/severance-2022#3".into()),
             Edit::Restore("tmdb:movie:1".into()),
+            Edit::HideReleased("movies/werwulf-2026".into()),
+            Edit::ShowReleased("shows/severance-2022#3".into()),
             Edit::ReleaseDates(ReleaseDates::Cinema),
             Edit::Composers(true),
             Edit::Composers(false),

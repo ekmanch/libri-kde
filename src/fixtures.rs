@@ -53,6 +53,7 @@ pub fn coming_library() -> (crate::model::Library, crate::upcoming::Coming) {
     let coming = crate::upcoming::Coming {
         parts: parts.collect(),
         hidden: serde_json::from_value(json["not_interested"].clone()).unwrap(),
+        hidden_released: serde_json::from_value(json["hidden_released"].clone()).unwrap(),
     };
     (library, coming)
 }
