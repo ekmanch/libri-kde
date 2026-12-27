@@ -33,11 +33,12 @@ pub mod base;
 pub mod commit;
 pub mod pending;
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::clock::Timestamp;
 use crate::connection::Target;
-use crate::covers::Change;
+use crate::covers::{Change, Covers};
 use crate::github::{CommitInfo, Failure, FailureKind, PutResult, RawFile, RepoInfo, blob_sha};
 use crate::model::{Library, codec};
 use crate::repo::Operation;
@@ -85,12 +86,14 @@ pub enum Request {
     },
     /// One commit through the Git Data API: the library file when it
     /// changed, and the queued cover file changes. `sha` is the blob the
-    /// library file must still be, as for `Put`.
+    /// library file must still be, as for `Put`; `used` are the cover
+    /// files the library shows, which no change deletes.
     Commit {
         library: Option<Vec<u8>>,
         message: String,
         sha: Option<String>,
         files: Vec<Change>,
+        used: BTreeSet<String>,
     },
     /// The newest commits that touched the file.
     Commits { limit: usize },
@@ -249,13 +252,15 @@ impl Engine {
     /// The engine for `target`, with its queue and base from `dir`
     /// (`pending.json` and `sync.json`), or in memory alone without one.
     pub fn open(dir: Option<&Path>, target: Target) -> Engine {
-        let (pending, base_file) = match dir {
-            Some(dir) => (
-                PendingQueue::open(dir.join("pending.json")),
-                BaseFile::at(dir.join("sync.json")),
-            ),
-            None => (PendingQueue::in_memory(), BaseFile::default()),
-        };
+        Engine::with_queue(dir, target, PendingQueue::in_dir(dir))
+    }
+
+    /// `open` with the queue read already: the one that gathered the
+    /// changes to the files beside the library while no repository was
+    /// connected (`disconnect`).
+    pub fn with_queue(dir: Option<&Path>, target: Target, pending: PendingQueue) -> Engine {
+        let base_file =
+            dir.map_or_else(BaseFile::default, |dir| BaseFile::at(dir.join("sync.json")));
         let base = base_file.load(&target.key());
         Engine {
             target,
@@ -359,16 +364,23 @@ impl Engine {
         self.push = true;
     }
 
-    /// Disconnect: the queue goes; the base too unless the library is
-    /// kept on this computer, for the comparison on a reconnect.
-    pub fn discard(&mut self, keep_library: bool) {
+    /// Disconnect with the library kept on this computer: its base stays
+    /// in `sync.json` for the comparison on a reconnect, which finds the
+    /// library's own changes, so their operations go. The changes to
+    /// `settings.json` and `matches.json` stay queued, in the queue given
+    /// back: those files have no base, and GitHub's copy, taken on a
+    /// reconnect, would undo a change that is not in the queue.
+    pub fn disconnect(self) -> PendingQueue {
+        let mut pending = self.pending;
+        pending.keep_beside();
+        pending
+    }
+
+    /// Disconnect with the library deleted from this computer: the queue
+    /// and the base go with it.
+    pub fn discard(mut self) {
         self.pending.delete();
-        if !keep_library {
-            self.base_file.delete();
-            self.base = None;
-        }
-        self.step = None;
-        self.queued = None;
+        self.base_file.delete();
     }
 
     /// Starts a round, or queues it behind the one running.
@@ -783,6 +795,7 @@ impl Engine {
             message,
             sha: Some(base.remote_sha),
             files: changes,
+            used: used_covers(library),
         })
     }
 
@@ -822,6 +835,7 @@ impl Engine {
             message,
             sha: Some(current.blob_sha.clone()),
             files: changes,
+            used: used_covers(library),
         })
     }
 
@@ -883,6 +897,12 @@ fn phase_for(failure: &Failure) -> Phase {
         FailureKind::Offline => Phase::Offline,
         _ => Phase::Failed,
     }
+}
+
+/// The cover files `library` shows (`Covers::used`).
+fn used_covers(library: &Library) -> BTreeSet<String> {
+    let used = Covers::used(library).into_iter();
+    used.map(str::to_owned).collect()
 }
 
 /// The blob sha of a library in the canonical form.
@@ -1152,6 +1172,7 @@ mod tests {
             message,
             sha,
             files,
+            ..
         }) = outcome.request
         else {
             panic!("one commit for both was expected");
@@ -1220,6 +1241,27 @@ mod tests {
                 etag: raw(&library).etag
             })
         );
+    }
+
+    /// A cover file whose delete waits here, taken up by another title on
+    /// the phone meanwhile: the phone's change is pulled first, and the
+    /// commit is told that the file is shown.
+    #[test]
+    fn a_delete_waiting_here_spares_a_file_the_phone_uses_since() {
+        let (mut engine, library) = synced();
+        let path = "movies/the-mummy-1999.a3f9c2e.jpg";
+        engine.queue_file(Change::Delete { path: path.into() }, None);
+        let mut theirs = library.clone();
+        let other = theirs.entries.iter_mut().find(|e| e.id == DIE_HARD);
+        other.unwrap().cover_from = Some(format!("repo:{path}"));
+        let _ = engine.begin(Kind::Sync);
+        let outcome = engine.answer(Answer::Raw(Ok(Some(raw(&theirs)))), &library);
+        assert_eq!(outcome.library.as_ref(), Some(&theirs), "pulled");
+        let Some(Request::Commit { files, used, .. }) = outcome.request else {
+            panic!("a commit of the files was expected");
+        };
+        assert_eq!(files.len(), 1);
+        assert!(used.contains(path));
     }
 
     #[test]
@@ -1585,13 +1627,35 @@ mod tests {
     }
 
     #[test]
-    fn discard_drops_the_queue_and_keeps_the_base_only_with_the_library() {
-        let (mut engine, _) = synced();
-        engine.queue(status(MUMMY, EntryStatus::Want), "x".into());
-        engine.discard(true);
-        assert_eq!(engine.status().pending, 0);
-        assert!(engine.has_base());
-        engine.discard(false);
+    fn a_disconnect_keeps_the_base_and_the_changes_beside_a_kept_library() {
+        use crate::shared::Edit;
+        let dir = crate::storage::TempDir::new("disconnect");
+        let (first, library) = synced();
+        let base = first.base.clone().unwrap();
+        let mut engine = Engine::open(Some(&dir.0), target());
+        engine.set_base(base);
+        engine.queue(flip(&library, MUMMY), "x".into());
+        engine.queue_file(upload("movies/a.jpg"), None);
+        engine.queue_file(Change::Settings(Edit::Timeline(true)), Some("T".into()));
+        let mut waiting = engine.disconnect();
+        waiting.add_file(Change::Settings(Edit::Seasonal(false)), Some("S".into()));
+        drop(waiting);
+        // Libri is closed and opened again before the reconnect.
+        let waiting = PendingQueue::in_dir(Some(&dir.0));
+        let engine = Engine::with_queue(Some(&dir.0), target(), waiting);
+        assert!(engine.has_base(), "for the comparison");
+        assert!(engine.pending().is_empty(), "the library tells its changes");
+        assert_eq!(
+            engine.pending().changes(),
+            [
+                Change::Settings(Edit::Timeline(true)),
+                Change::Settings(Edit::Seasonal(false)),
+            ]
+        );
+        // Deleted from this computer, nothing stays.
+        engine.discard();
+        let engine = Engine::open(Some(&dir.0), target());
         assert!(!engine.has_base());
+        assert!(engine.pending().files().is_empty());
     }
 }

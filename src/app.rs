@@ -38,7 +38,7 @@ use crate::season_parts;
 use crate::settings::{Settings, Source, SyncState, ThemeChoice};
 use crate::shared;
 use crate::storage;
-use crate::sync::{self, Answer, Base, Engine, Kind, Outcome, Phase, Request};
+use crate::sync::{self, Answer, Base, Engine, Kind, Outcome, PendingQueue, Phase, Request};
 use crate::tags::{self, PickerState};
 use crate::theme::{Accent, Theme, Tokens, font};
 use crate::wallet;
@@ -169,6 +169,10 @@ pub struct App {
     /// Disconnected with the library kept on this computer: browsing and
     /// editing go on without a sync until a repo is connected again.
     pub kept_locally: bool,
+    /// The changes to `settings.json` and `matches.json` made while the
+    /// library is kept on this computer (`pending.json`), queued for the
+    /// repo connected next.
+    beside_queue: Option<PendingQueue>,
     pub sync: SyncState,
     /// "Keep which copy?", over everything.
     pub conflict_open: bool,
@@ -902,6 +906,7 @@ impl App {
             Some(connection) if connection.local => {
                 self.source = None;
                 self.kept_locally = true;
+                self.beside_queue = Some(PendingQueue::in_dir(self.data_dir().as_deref()));
                 Task::none()
             }
             Some(connection) => {
@@ -931,6 +936,7 @@ impl App {
             setup: setup::State::at(setup::Step::Welcome, Some(&source)),
             source: Some(source),
             kept_locally: false,
+            beside_queue: None,
             sync: SyncState::default(),
             conflict_open: false,
             token_warning: false,
@@ -1511,10 +1517,19 @@ impl App {
             return;
         }
         self.shared_changed();
+        self.queue_beside(covers::Change::Settings(edit), Some(summary));
+    }
+
+    /// Queues a change to a file beside the library for the next commit.
+    /// With the library kept on this computer it waits for the next
+    /// connection, or GitHub's copy would undo it then.
+    fn queue_beside(&mut self, change: covers::Change, summary: Option<String>) {
         if let Some(engine) = &mut self.engine {
-            engine.queue_file(covers::Change::Settings(edit), Some(summary));
+            engine.queue_file(change, summary);
             self.save_due = Some(Instant::now() + sync::DEBOUNCE);
             self.refresh_sync_state();
+        } else if let Some(queue) = &mut self.beside_queue {
+            queue.add_file(change, summary);
         }
     }
 
@@ -1618,11 +1633,7 @@ impl App {
         if !self.matches.apply(&edit) {
             return;
         }
-        if let Some(engine) = &mut self.engine {
-            engine.queue_file(covers::Change::Matches(edit), summary);
-            self.save_due = Some(Instant::now() + sync::DEBOUNCE);
-            self.refresh_sync_state();
-        }
+        self.queue_beside(covers::Change::Matches(edit), summary);
     }
 
     /// Asks GitHub for `matches.json`, conditionally, whenever
@@ -2115,7 +2126,9 @@ impl App {
     /// out as before once it is back. For another file the queue goes:
     /// its edits are in the library this computer uploaded over the file
     /// ("Which library?" › This computer's) or gave up (The one on
-    /// GitHub), as on the phone.
+    /// GitHub), as on the phone. The changes to `settings.json` and
+    /// `matches.json` stay in it either way, those made while no
+    /// repository was connected too, and are merged into GitHub's copies.
     pub fn connect(
         &mut self,
         target: Target,
@@ -2131,16 +2144,16 @@ impl App {
         self.kept_locally = false;
         self.github = Some(client);
         let store = self.store_token(token);
-        let mut engine = match self.engine.take() {
-            Some(mut engine) if *engine.target() == target => {
+        let waiting = self.beside_queue.take();
+        let dir = self.data_dir();
+        let mut engine = match (self.engine.take(), waiting) {
+            (Some(mut engine), _) if *engine.target() == target => {
                 engine.restart();
                 engine
             }
-            Some(mut engine) => {
-                engine.discard(true);
-                Engine::open(self.data_dir().as_deref(), target)
-            }
-            None => Engine::open(self.data_dir().as_deref(), target),
+            (Some(engine), _) => Engine::with_queue(dir.as_deref(), target, engine.disconnect()),
+            (None, Some(waiting)) => Engine::with_queue(dir.as_deref(), target, waiting),
+            (None, None) => Engine::open(dir.as_deref(), target),
         };
         self.engine_generation += 1;
         if let Some(base) = base {
@@ -2229,10 +2242,18 @@ impl App {
     /// Disconnect: the sync stops, the queue and the token leave this
     /// computer, and GitHub is never touched. With `keep` the library and
     /// its base stay for use without a sync and for the comparison on a
-    /// reconnect; otherwise the file goes too.
+    /// reconnect, and so do the changes to `settings.json` and
+    /// `matches.json` not on GitHub yet; otherwise the file goes too.
     pub fn disconnect(&mut self, keep: bool) -> Task<Message> {
-        if let Some(mut engine) = self.engine.take() {
-            engine.discard(keep);
+        match (self.engine.take(), keep) {
+            (Some(engine), true) => self.beside_queue = Some(engine.disconnect()),
+            (Some(engine), false) => engine.discard(),
+            (None, true) => {}
+            (None, false) => {
+                if let Some(mut waiting) = self.beside_queue.take() {
+                    waiting.delete();
+                }
+            }
         }
         self.github = None;
         self.token = None;
@@ -5179,15 +5200,19 @@ fn perform(
             message,
             sha,
             files,
+            used,
         } => Answer::Put(
             sync::commit::run(
                 client,
                 target,
-                covers_dir,
                 library.as_deref(),
                 &message,
                 sha.as_deref(),
-                &files,
+                &sync::commit::Files {
+                    changes: &files,
+                    covers_dir,
+                    used: &used,
+                },
             )
             .map(|committed| {
                 dropped = committed.dropped;
@@ -6817,6 +6842,44 @@ mod tests {
         let _ = app.disconnect(false);
         assert!(app.connection.is_none());
         assert!(app.repo.library().entries.is_empty());
+    }
+
+    /// The settings and the answers about online matches changed before a
+    /// disconnect and while disconnected are on top of GitHub's copies
+    /// after the reconnect, to the same file or another, and go up.
+    #[test]
+    fn settings_and_answers_changed_while_disconnected_survive_a_reconnect() {
+        use screens::settings::Message as S;
+        for file in [target().file.as_str(), "other/library.json"] {
+            let mut app = App::new(Screen::Settings);
+            app.apply(Operation::AddEntry(lookup::fake::irish_pub_songs()));
+            connected(&mut app);
+            let _ = app.update(Message::Settings(S::Timeline(true)));
+            let _ = app.disconnect(true);
+            app.kept_locally = true;
+            let _ = app.update(Message::Settings(S::Seasonal(false)));
+            review(&mut app, entry::review::Message::Stop(IRISH.into()));
+            assert!(app.save_due.is_none(), "nothing to send it to yet");
+
+            let _ = app.connect(scratch(file), "token".into(), client(), None);
+            let theirs = "{\"version\": 1, \"games\": {\"default_platform\": \"Steam Deck\"}}";
+            fetched(&mut app, Some(theirs));
+            assert_eq!(app.settings.platform.as_deref(), Some("Steam Deck"));
+            assert!(app.settings.timeline, "changed before the disconnect");
+            assert!(!app.settings.seasonal, "changed while disconnected");
+            let theirs = "{\"version\": 1, \"declined\": {\"music/a-b\": [\"deezer:album:1\"]}}";
+            let raw = github::RawFile::new(theirs.as_bytes().to_vec(), None);
+            let (generation, epoch) = (app.engine_generation, app.matches.epoch);
+            let reply = Box::new(Ok(Some(raw)));
+            let _ = app.update(Message::MatchesFetched(reply, generation, epoch));
+            assert_eq!(app.matches.matches.declined("music/a-b").len(), 1);
+            assert!(app.matches.matches.is_stopped(IRISH));
+            // Queued for the first commit, each once.
+            let settings = queued_settings(&app);
+            assert!(settings.contains(&shared::Edit::Timeline(true)));
+            assert!(settings.contains(&shared::Edit::Seasonal(false)));
+            assert_eq!(queued_matches(&app).len(), 1);
+        }
     }
 
     fn scratch(file: &str) -> Target {

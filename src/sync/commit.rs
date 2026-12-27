@@ -87,7 +87,7 @@ pub struct Committed {
 /// what happens to each, in path order. Deletes of files that are not
 /// there and blobs already in place are left out.
 pub fn plan(tree: &[TreeFile], root: &str, changes: &[Change]) -> Vec<(String, Edit)> {
-    plan_guarded(tree, root, changes, &|_| None).edits
+    plan_guarded(tree, root, changes, &BTreeSet::new(), &|_| None).edits
 }
 
 /// `plan` with the fixed-name files: the last `Put` or `Remove` of a
@@ -95,10 +95,16 @@ pub fn plan(tree: &[TreeFile], root: &str, changes: &[Change]) -> Vec<(String, E
 /// (`None` being no file), or holds this computer's file already
 /// (`local_sha`, the blob of the copy here: the commit landed and its
 /// answer was lost); else it is dropped.
+///
+/// `used` are the files the library shows as this commit leaves it
+/// (`Covers::used`): a title that took one up after the delete was queued,
+/// on this computer or on the phone, keeps it, as the phone's
+/// `pushRemovals` does. A move then leaves the file at its old place too.
 pub fn plan_guarded(
     tree: &[TreeFile],
     root: &str,
     changes: &[Change],
+    used: &BTreeSet<String>,
     local_sha: &dyn Fn(&str) -> Option<String>,
 ) -> Plan {
     let there: HashMap<&str, &str> = tree
@@ -133,6 +139,9 @@ pub fn plan_guarded(
             Change::Upload { path } => {
                 ends.insert(full(path), Some(Edit::Upload(path.clone())));
             }
+            Change::Delete { path } if used.contains(path) => {
+                eprintln!("libri: sync: {path} is kept, a title still shows it");
+            }
             Change::Delete { path } => {
                 ends.insert(full(path), None);
             }
@@ -151,8 +160,14 @@ pub fn plan_guarded(
                 // Nothing at the old path: the move has happened, or the
                 // file is gone.
                 if let Some(edit) = moved {
+                    // An upload has only the copy here, which has moved.
+                    let kept = used.contains(from) && matches!(edit, Edit::Blob(_));
                     ends.insert(new, Some(edit));
-                    ends.insert(old, None);
+                    if kept {
+                        eprintln!("libri: sync: {from} is kept, a title still shows it");
+                    } else {
+                        ends.insert(old, None);
+                    }
                 }
             }
         }
@@ -301,20 +316,34 @@ pub fn adds_photo(root: &str, edits: &[(String, Edit)]) -> bool {
 /// repo has: the new text, or none when they change nothing.
 type Merge<'a> = dyn Fn(Option<&str>) -> Result<Option<String>, String> + 'a;
 
+/// The changes a commit makes to the files beside the library.
+pub struct Files<'a> {
+    pub changes: &'a [Change],
+    /// Where the uploads among them are read from.
+    pub covers_dir: Option<&'a Path>,
+    /// The cover files the library's titles show, none of which is
+    /// deleted.
+    pub used: &'a BTreeSet<String>,
+}
+
 /// Makes the commit on `target`'s branch: `library` as the library file
-/// when it changed, and `changes` to the cover files, whose uploads are
-/// read from `covers_dir`. `expected` is the blob the library file must
-/// still be. Gives the library file's blob and the commit; with nothing
-/// to change no commit is made and the head is given.
+/// when it changed, and the changes to the `files` beside it. `expected`
+/// is the blob the library file must still be. Gives the library file's
+/// blob and the commit; with nothing to change no commit is made and the
+/// head is given.
 pub fn run(
     client: &Client,
     target: &Target,
-    covers_dir: Option<&Path>,
     library: Option<&[u8]>,
     message: &str,
     expected: Option<&str>,
-    changes: &[Change],
+    files: &Files<'_>,
 ) -> Reply<Committed> {
+    let &Files {
+        changes,
+        covers_dir,
+        used,
+    } = files;
     let head = client.head(&target.branch)?;
     let tree = client.tree(&head.tree)?;
     let current = tree
@@ -338,7 +367,7 @@ pub fn run(
         let bytes = std::fs::read(covers_dir?.join(path)).ok()?;
         Some(blob_sha(&bytes))
     };
-    let mut plan = plan_guarded(&tree, &root, changes, &local_sha);
+    let mut plan = plan_guarded(&tree, &root, changes, used, &local_sha);
     let at = format!("{root}/{}", artists::missing_path());
     let listed = tree.iter().any(|file| file.path == at);
     if !plan.missing.is_empty() || (listed && adds_photo(&root, &plan.edits)) {
@@ -516,6 +545,38 @@ mod tests {
         assert_eq!(edits[0].0, "data/covers/books/b.jpg");
     }
 
+    #[test]
+    fn a_file_a_title_shows_is_never_deleted() {
+        let tree = tree(&[
+            ("covers/movies/a.jpg", "aaa"),
+            ("covers/movies/b.jpg", "bbb"),
+            ("covers/movies/c.jpg", "ccc"),
+        ]);
+        let changes = [
+            delete("movies/a.jpg"),
+            delete("movies/b.jpg"),
+            moved("movies/c.jpg", "shows/c.jpg"),
+            upload("movies/d.jpg"),
+            moved("movies/d.jpg", "shows/d.jpg"),
+        ];
+        let used = ["movies/a.jpg", "movies/c.jpg", "movies/d.jpg"];
+        let used = used.into_iter().map(str::to_owned).collect();
+        let made = plan_guarded(&tree, "covers", &changes, &used, &|_| None);
+        assert_eq!(
+            made.edits,
+            [
+                ("covers/movies/b.jpg".to_owned(), Edit::Delete),
+                // Copied to its new place, with the old one left.
+                ("covers/shows/c.jpg".to_owned(), Edit::Blob("ccc".into())),
+                // Never on GitHub, and the copy here has moved.
+                (
+                    "covers/shows/d.jpg".to_owned(),
+                    Edit::Upload("shows/d.jpg".into())
+                ),
+            ]
+        );
+    }
+
     fn put(path: &str, seen: &[Option<&str>], picked: bool) -> Change {
         Change::Put {
             path: path.into(),
@@ -536,7 +597,7 @@ mod tests {
     #[test]
     fn a_photo_is_created_only_where_there_is_none() {
         let fetched = [put("artists/adele.jpg", &[None], false)];
-        let made = plan_guarded(&[], "covers", &fetched, &|_| None);
+        let made = plan_guarded(&[], "covers", &fetched, &BTreeSet::new(), &|_| None);
         assert_eq!(
             made.edits,
             [(ADELE.to_owned(), Edit::Upload("artists/adele.jpg".into()))]
@@ -544,7 +605,9 @@ mod tests {
         assert!(made.dropped.is_empty());
         // Another device put one there first: GitHub's stands.
         let theirs = tree(&[(ADELE, "theirs")]);
-        let refused = plan_guarded(&theirs, "covers", &fetched, &|_| Some("mine".into()));
+        let refused = plan_guarded(&theirs, "covers", &fetched, &BTreeSet::new(), &|_| {
+            Some("mine".into())
+        });
         assert!(refused.edits.is_empty(), "{refused:?}");
         assert_eq!(
             refused.dropped,
@@ -555,7 +618,9 @@ mod tests {
         );
         // The commit landed and its answer was lost: the file there is
         // this computer's, so nothing is dropped.
-        let landed = plan_guarded(&theirs, "covers", &fetched, &|_| Some("theirs".into()));
+        let landed = plan_guarded(&theirs, "covers", &fetched, &BTreeSet::new(), &|_| {
+            Some("theirs".into())
+        });
         assert!(landed.dropped.is_empty(), "{landed:?}");
     }
 
@@ -563,12 +628,16 @@ mod tests {
     fn a_photo_is_replaced_only_over_the_one_seen() {
         let there = tree(&[(ADELE, "old")]);
         let pick = [put("artists/adele.jpg", &[Some("old")], true)];
-        let made = plan_guarded(&there, "covers", &pick, &|_| Some("new".into()));
+        let made = plan_guarded(&there, "covers", &pick, &BTreeSet::new(), &|_| {
+            Some("new".into())
+        });
         assert_eq!(made.edits.len(), 1);
         assert!(made.dropped.is_empty());
         // Replaced on another device before this one synced.
         let moved_on = tree(&[(ADELE, "other")]);
-        let refused = plan_guarded(&moved_on, "covers", &pick, &|_| Some("new".into()));
+        let refused = plan_guarded(&moved_on, "covers", &pick, &BTreeSet::new(), &|_| {
+            Some("new".into())
+        });
         assert!(refused.edits.is_empty());
         assert_eq!(
             refused.dropped,
@@ -584,7 +653,9 @@ mod tests {
             put("artists/adele.jpg", &[None], true),
             put("artists/adele.jpg", &[None, Some("first")], true),
         ];
-        let made = plan_guarded(&first_landed, "covers", &picks, &|_| Some("second".into()));
+        let made = plan_guarded(&first_landed, "covers", &picks, &BTreeSet::new(), &|_| {
+            Some("second".into())
+        });
         assert_eq!(made.edits.len(), 1);
         assert!(made.dropped.is_empty());
     }
@@ -593,13 +664,19 @@ mod tests {
     fn use_automatic_deletes_only_the_photo_seen() {
         let there = tree(&[(ADELE, "old")]);
         let gone = [remove("artists/adele.jpg", &[Some("old")])];
-        let made = plan_guarded(&there, "covers", &gone, &|_| None);
+        let made = plan_guarded(&there, "covers", &gone, &BTreeSet::new(), &|_| None);
         assert_eq!(made.edits, [(ADELE.to_owned(), Edit::Delete)]);
         // Gone already: nothing to do and nothing dropped.
-        let made = plan_guarded(&[], "covers", &gone, &|_| None);
+        let made = plan_guarded(&[], "covers", &gone, &BTreeSet::new(), &|_| None);
         assert_eq!(made, Plan::default());
         // Replaced elsewhere meanwhile: it stays.
-        let made = plan_guarded(&tree(&[(ADELE, "other")]), "covers", &gone, &|_| None);
+        let made = plan_guarded(
+            &tree(&[(ADELE, "other")]),
+            "covers",
+            &gone,
+            &BTreeSet::new(),
+            &|_| None,
+        );
         assert!(made.edits.is_empty());
         assert_eq!(made.dropped.len(), 1);
         // A pick taken back before it was pushed.
@@ -608,7 +685,7 @@ mod tests {
             remove("artists/adele.jpg", &[None]),
         ];
         assert_eq!(
-            plan_guarded(&[], "covers", &undone, &|_| None),
+            plan_guarded(&[], "covers", &undone, &BTreeSet::new(), &|_| None),
             Plan::default()
         );
     }
@@ -635,7 +712,9 @@ mod tests {
             sharpen("artists/can.jpg", &[Some("c1")]),
             sharpen("artists/dido.jpg", &[Some("old")]),
         ];
-        let plan = plan_guarded(&there, "covers", &changes, &|_| Some("mine".into()));
+        let plan = plan_guarded(&there, "covers", &changes, &BTreeSet::new(), &|_| {
+            Some("mine".into())
+        });
         assert_eq!(
             plan.sharper,
             ["covers/artists/adele.jpg", "covers/artists/burial.jpg"]
@@ -692,7 +771,9 @@ mod tests {
         ];
         // Another device put a photo of Adele there first.
         let there = tree(&[(ADELE, "theirs")]);
-        let plan = plan_guarded(&there, "covers", &changes, &|_| Some("mine".into()));
+        let plan = plan_guarded(&there, "covers", &changes, &BTreeSet::new(), &|_| {
+            Some("mine".into())
+        });
         assert_eq!(plan.dropped.len(), 1);
         assert_eq!(
             plan.missing,
@@ -710,6 +791,7 @@ mod tests {
             &[],
             "covers",
             &[put("artists/can.jpg", &[None], true)],
+            &BTreeSet::new(),
             &|_| None,
         );
         assert!(made.missing.is_empty());
@@ -752,7 +834,7 @@ mod tests {
             Change::Missing(tried("burial", "Burial")),
         ];
         let theirs = "{\n  \"version\": 1,\n  \"artists\": {\n    \"can\": {\"name\": \"Can\", \"tried\": \"2026-11-14\", \"reason\": \"no-photo\"}\n  }\n}\n";
-        let made = plan_guarded(&[], "covers", &changes, &|_| None);
+        let made = plan_guarded(&[], "covers", &changes, &BTreeSet::new(), &|_| None);
         let all = |_: &str| true;
         let text = missing_text(
             &[],
@@ -798,7 +880,7 @@ mod tests {
             Change::Settings(shared::Edit::Timeline(true)),
             Change::Settings(hide.clone()),
         ];
-        let plan = plan_guarded(&tree(&[]), "covers", &changes, &|_| None);
+        let plan = plan_guarded(&tree(&[]), "covers", &changes, &BTreeSet::new(), &|_| None);
         assert_eq!(plan.settings, [shared::Edit::Timeline(true), hide]);
         assert_eq!(plan.edits.len(), 1, "the upload alone");
         // The file is written from the repo's copy as it is then.
@@ -822,7 +904,7 @@ mod tests {
             Change::Matches(decline.clone()),
             Change::Settings(shared::Edit::Timeline(true)),
         ];
-        let plan = plan_guarded(&tree(&[]), "covers", &changes, &|_| None);
+        let plan = plan_guarded(&tree(&[]), "covers", &changes, &BTreeSet::new(), &|_| None);
         assert_eq!(plan.matches, [decline]);
         assert_eq!(plan.settings, [shared::Edit::Timeline(true)]);
         assert!(plan.edits.is_empty());

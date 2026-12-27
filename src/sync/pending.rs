@@ -6,7 +6,7 @@
 //! so the commit message names what the user saw.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -106,6 +106,13 @@ impl PendingQueue {
         queue
     }
 
+    /// The queue of the files in `dir`, or one in memory without it.
+    pub fn in_dir(dir: Option<&Path>) -> PendingQueue {
+        dir.map_or_else(PendingQueue::in_memory, |dir| {
+            PendingQueue::open(dir.join("pending.json"))
+        })
+    }
+
     pub fn operations(&self) -> &[Pending] {
         &self.operations
     }
@@ -200,6 +207,20 @@ impl PendingQueue {
         {
             self.in_flight = None;
         }
+        self.save();
+    }
+
+    /// Drops everything but the changes to the files beside the library
+    /// (`settings.json`, `matches.json`), which wait here for the next
+    /// connection (Disconnect with the library kept).
+    pub fn keep_beside(&mut self) {
+        self.files.retain(|f| !f.change.is_cover());
+        if self.files.is_empty() {
+            self.delete();
+            return;
+        }
+        self.operations.clear();
+        self.in_flight = None;
         self.save();
     }
 

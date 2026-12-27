@@ -25,7 +25,7 @@ pub mod backfill;
 pub mod picture;
 pub mod source;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -1003,15 +1003,21 @@ impl Covers {
             .collect()
     }
 
+    /// The files some title of `library` shows, by their path under
+    /// `covers/`.
+    pub fn used(library: &Library) -> BTreeSet<&str> {
+        library
+            .entries
+            .iter()
+            .filter_map(|entry| entry.cover_from.as_deref().and_then(repo_path))
+            .collect()
+    }
+
     /// The files no title uses as its cover and whose name matches no
     /// title.
     pub fn unused(&self, library: &Library) -> Vec<&File> {
         let titles = Covers::titles(library);
-        let used: HashSet<&str> = library
-            .entries
-            .iter()
-            .filter_map(|entry| entry.cover_from.as_deref().and_then(repo_path))
-            .collect();
+        let used = Covers::used(library);
         self.files
             .iter()
             .filter(|file| {
