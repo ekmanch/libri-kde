@@ -316,6 +316,9 @@ pub fn is_tag_like(subject: &str) -> bool {
 /// How many subjects or genres become tag suggestions.
 pub const MAX_BOOK_TAGS: usize = 6;
 
+/// How many of a lookup's genres the form ticks or offers.
+pub const MAX_GENRE_SUGGESTIONS: usize = 6;
+
 /// Spellings a lookup uses for a tag the library spells otherwise, so a
 /// synonym is never offered as a new tag beside the one that is there.
 const TAG_ALIASES: [(&str, &str); 31] = [
@@ -358,18 +361,11 @@ const TAG_ALIASES: [(&str, &str); 31] = [
 /// A lookup's genre as the library's tag: normalized with any brackets
 /// dropped ("Role-playing (RPG)"), then the library's spelling when the
 /// alias table has one. A typed tag keeps its accents; a lookup's genre
-/// is folded to ASCII first, as it always was ("Animé" is `anime`), and
-/// a letter the fold leaves alone parts the words like any other sign.
+/// is folded first, as it always was ("Animé" is `anime`). Letters of
+/// another script stay, as in a typed tag (2026-12-27, as on the phone).
 pub fn canonical_tag(raw: &str) -> String {
-    let ascii: String = text::fold_to_ascii(raw)
-        .chars()
-        .map(|c| match c {
-            '(' | ')' | '[' | ']' => ' ',
-            c if c.is_ascii() => c,
-            _ => ' ',
-        })
-        .collect();
-    aliased(text::normalize_tag(&ascii))
+    let bare = raw.replace(['(', ')', '[', ']'], " ");
+    aliased(text::normalize_tag(&text::fold_to_ascii(&bare)))
 }
 
 /// The library's spelling of a normalized name, when the alias table has
@@ -383,15 +379,20 @@ fn aliased(name: String) -> String {
         .map_or(name, |(_, tag)| (*tag).to_owned())
 }
 
-/// A lookup's genre as the tags to offer for it: [`canonical_tag`], or,
-/// when the library (`has`) lacks that tag but has every tag the name is
-/// made of, those instead: "Indie Pop" is #indie and #pop, "Indie
-/// Rock/Rock pop" is #indie, #rock and #pop. A name with a word the
+/// A lookup's genre as the tags to offer for it: the existing tag that is
+/// [`canonical_tag`] or the same word in another form
+/// ([`text::same_word_tag`]), or, when the library has none but has every
+/// tag the name is made of, those instead: "Indie Pop" is #indie and #pop,
+/// "Indie Rock/Rock pop" is #indie, #rock and #pop. A name with a word the
 /// library has no tag for stays whole.
-pub fn library_tags(raw: &str, has: impl Fn(&str) -> bool) -> Vec<String> {
+pub fn library_tags(raw: &str, existing: &[&str]) -> Vec<String> {
+    let has = |tag: &str| existing.contains(&tag);
     let name = canonical_tag(raw);
     if has(&name) {
         return vec![name];
+    }
+    if let Some(same) = text::same_word_tag(&name, existing.iter().copied()) {
+        return vec![same.to_owned()];
     }
     // Where each word starts and ends in the name; a run of them is cut
     // from the name, so it keeps its own hyphens and "&".
@@ -953,13 +954,13 @@ mod tests {
         assert_eq!(canonical_tag("Animé"), "anime");
         assert_eq!(canonical_tag("Comédie dramatique"), "comedie-dramatique");
         assert_eq!(canonical_tag("#Rock’n’Roll"), "rocknroll");
-        assert_eq!(canonical_tag("Аниме rock"), "rock");
+        assert_eq!(canonical_tag("Аниме rock"), "аниме-rock");
     }
 
     #[test]
     fn a_genre_made_of_the_librarys_tags_becomes_those_tags() {
         let library = ["indie", "pop", "rock", "electronic", "hack-and-slash"];
-        let tags = |raw: &str| library_tags(raw, |tag| library.contains(&tag));
+        let tags = |raw: &str| library_tags(raw, &library);
         assert_eq!(tags("Indie Pop"), ["indie", "pop"]);
         assert_eq!(tags("Indie Rock/Rock pop"), ["indie", "rock", "pop"]);
         assert_eq!(tags("Electro Pop"), ["electronic", "pop"]);
@@ -973,7 +974,7 @@ mod tests {
     #[test]
     fn a_genre_with_an_ampersand_is_its_tag_or_the_tags_either_side() {
         let library = ["r&b", "soul", "action", "adventure", "scifi", "hiphop"];
-        let tags = |raw: &str| library_tags(raw, |tag| library.contains(&tag));
+        let tags = |raw: &str| library_tags(raw, &library);
         assert_eq!(canonical_tag("R&B"), "r&b");
         assert_eq!(canonical_tag("Rap & Hip Hop"), "hiphop");
         assert_eq!(tags("R&B"), ["r&b"]);

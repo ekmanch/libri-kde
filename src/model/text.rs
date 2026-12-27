@@ -213,6 +213,122 @@ fn similarity_rank(a: &str, b: &str) -> Option<usize> {
     (distance <= limit).then_some(1 + distance)
 }
 
+/// The existing tag that is the same word as `name` in another form, or
+/// none: the only near miss a lookup's genre is ticked for (owner's
+/// decision, 2026-12-27; the cases shared with the phone are in
+/// `assets/fixtures/tag_suggestions.json`). Another form is
+///
+/// - other joining: hyphens, dots, an "&" beside "and", "n" or nothing
+///   ("hip-hop" and "hiphop", "rnb" and "r&b");
+/// - British beside American spelling, word by word (`spelled`);
+/// - the plural of the other ("superheroes" and "superhero").
+///
+/// Never a word that only looks alike: "indie-rock" is not "indie-folk"
+/// and "rap" is not "trap". Of several the closest kind wins, then the
+/// first by name. `find_similar_tag` is looser, since it only asks.
+pub fn same_word_tag<'a>(
+    name: &str,
+    existing: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let forms = word_forms(name);
+    existing
+        .into_iter()
+        .filter_map(|other| {
+            let others = word_forms(other);
+            let any =
+                |is: fn(&str, &str) -> bool| forms.iter().any(|a| others.iter().any(|b| is(a, b)));
+            if any(|a, b| a == b) {
+                Some((false, other))
+            } else {
+                any(|a, b| is_plural_form(a, b) || is_plural_form(b, a)).then_some((true, other))
+            }
+        })
+        .min()
+        .map(|(_, other)| other)
+}
+
+/// The ways a tag reads in one piece, each word in one spelling: its "&"
+/// (or "and" or "n" between two words) left out, spelled "and" and spelled
+/// "n".
+fn word_forms(tag: &str) -> [String; 3] {
+    let plain = fold_to_ascii(tag).replace('.', "");
+    let mut joined = String::with_capacity(plain.len());
+    for piece in plain.split_inclusive(['-', '&']) {
+        let word = piece.trim_end_matches(['-', '&']);
+        joined.push_str(&spelled(word));
+        joined.push_str(&piece[word.len()..]);
+    }
+    let joined = joined
+        .replace("-and-", "&")
+        .replace("-n-", "&")
+        .replace('-', "");
+    ["", "and", "n"].map(|and| joined.replace('&', and))
+}
+
+/// `word` in the American spelling where the British differs by rule or is
+/// listed. Words it does not know come back as they are, and a word folded
+/// without need ("noise") is folded on both sides.
+fn spelled(word: &str) -> String {
+    const WHOLE: [(&str, &str); 6] = [
+        ("grey", "gray"),
+        ("cosy", "cozy"),
+        ("defence", "defense"),
+        ("offence", "offense"),
+        ("programme", "program"),
+        ("programmes", "programs"),
+    ];
+    // In this order, the first that fits: the longer end before the shorter.
+    const ENDS: [(&str, &str); 21] = [
+        ("isations", "izations"),
+        ("isation", "ization"),
+        ("ourites", "orites"),
+        ("ourite", "orite"),
+        ("ouring", "oring"),
+        ("oured", "ored"),
+        ("ours", "ors"),
+        ("our", "or"),
+        ("ising", "izing"),
+        ("ised", "ized"),
+        ("iser", "izer"),
+        ("ises", "izes"),
+        ("ise", "ize"),
+        ("tres", "ters"),
+        ("tre", "ter"),
+        ("ogues", "ogs"),
+        ("ogue", "og"),
+        ("lling", "ling"),
+        ("lled", "led"),
+        ("llers", "lers"),
+        ("ller", "ler"),
+    ];
+    if let Some((_, american)) = WHOLE.iter().find(|(british, _)| *british == word) {
+        return (*american).to_owned();
+    }
+    let word = if word.chars().count() >= 6 {
+        word.replace("ae", "e")
+    } else {
+        word.to_owned()
+    };
+    let american = ENDS.iter().find_map(|(british, american)| {
+        let stem = word.strip_suffix(british)?;
+        (stem.chars().count() >= 3).then(|| format!("{stem}{american}"))
+    });
+    american.unwrap_or(word)
+}
+
+/// Whether `plural` is `singular` in the plural: "s", "es", "ies" for "y",
+/// "ves" for "f" or "fe", "men" for "man".
+fn is_plural_form(plural: &str, singular: &str) -> bool {
+    is_plural_of(plural, singular)
+        || [("f", "ves"), ("fe", "ves"), ("man", "men")]
+            .iter()
+            .any(|(one, many)| {
+                singular
+                    .strip_suffix(one)
+                    .is_some_and(|stem| stem.len() > 1 && plural == format!("{stem}{many}"))
+            })
+}
+
 fn is_plural_of(plural: &str, singular: &str) -> bool {
     plural == format!("{singular}s")
         || plural == format!("{singular}es")
@@ -559,6 +675,22 @@ mod tests {
             Some("drum&bass")
         );
         assert_eq!(find_similar_tag("rock&roll", ["rock", "pop"]), None);
+    }
+
+    /// The cases the phone runs too.
+    #[test]
+    fn the_same_word_in_another_form_is_the_tag_there_is() {
+        let cases = crate::fixtures::shared_cases("tag_suggestions.json");
+        for case in cases["words"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let existing = case["existing"].as_array().unwrap();
+            let existing = existing.iter().map(|tag| tag.as_str().unwrap());
+            assert_eq!(
+                same_word_tag(name, existing),
+                case["tag"].as_str(),
+                "{case}"
+            );
+        }
     }
 
     #[test]

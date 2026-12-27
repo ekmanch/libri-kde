@@ -2166,8 +2166,9 @@ fn tags<'a>(
             if new {
                 notes.push("new".to_owned());
             }
-            if let Some(category) = suggestion.category {
-                notes.push(category.role_label().to_owned());
+            if !suggestion.categories.is_empty() {
+                let roles = suggestion.categories.iter().map(|c| c.role_label());
+                notes.push(roles.collect::<Vec<_>>().join(", "));
             }
             let label = if notes.is_empty() {
                 format!("+ #{tag}")
@@ -2177,7 +2178,7 @@ fn tags<'a>(
             suggested = suggested.push(ui::add_chip(
                 label,
                 tokens,
-                msg(Message::AddSuggested(tag.clone())),
+                msg(Message::AddSuggested(suggestion.clone())),
             ));
         }
         column = column.push(suggested.wrap().vertical_spacing(6));

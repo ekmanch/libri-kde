@@ -604,14 +604,14 @@ impl Replace {
     }
 }
 
-/// A tag the lookup suggests: the tag, and the category it would go in
+/// A tag the lookup suggests: the tag, and the categories it would go in
 /// when it is a person, a language or a platform, or a genre the library
-/// has in several categories but not the type's genre one (`None` for a
-/// genre the library has no tag for).
+/// has in several categories but not the type's genre one. None for a genre
+/// the library has no tag for; two for a new director who also stars.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Suggestion {
     pub tag: String,
-    pub category: Option<TagCategory>,
+    pub categories: Vec<TagCategory>,
 }
 
 /// One season in the form: its number, the date as typed, and its
@@ -880,7 +880,7 @@ pub enum Message {
     /// A tag's chip in the Tags box: the whole tag, or one role of a tag
     /// in several categories.
     RemoveTag(String, Option<TagCategory>),
-    AddSuggested(String),
+    AddSuggested(Suggestion),
     Description(text_editor::Action),
     Note(String),
     ToggleSeasonalOnly,
@@ -2138,58 +2138,47 @@ impl Form {
     /// tag).
     fn suggest(&mut self, found: &Match, library: &Library) {
         self.suggested.clear();
-        let offer = |form: &mut Form, tag: String, category: Option<TagCategory>| {
-            if tag.is_empty()
-                || form.tags.contains(&tag)
-                || form.suggested.iter().any(|s| s.tag == tag)
-            {
-                return;
-            }
-            let categories = library.categories_of(&tag);
-            match category {
-                Some(category) if categories.contains(&category) => {
-                    form.tick(&tag, Some(category), library);
-                }
-                // The library has it under other categories only: offered
-                // with the role, as a known director in the cast always
-                // was.
-                Some(category) if category.can_join(&categories) => {
-                    form.suggested.push(Suggestion {
-                        tag,
-                        category: Some(category),
-                    });
-                }
-                // A season tag, which takes no other category, goes on as
-                // it is.
-                _ if !categories.is_empty() => form.tick(&tag, None, library),
-                _ => form.suggested.push(Suggestion { tag, category }),
-            }
-        };
         // A genre the library has in one category is ticked as it is,
         // whatever the category. For a tag in several, a genre means the
         // genre category of the entry's type: #spanish the music genre on
         // an album, never #spanish the language.
         let genres = TagCategory::default_for(self.media);
-        for tag in found.tags.iter().take(lookup::text::MAX_BOOK_TAGS) {
-            let known = |tag: &str| !library.categories_of(tag).is_empty();
-            for tag in lookup::text::library_tags(tag, known) {
+        let existing: Vec<&str> = library.all_tags().collect();
+        let mut seen: Vec<String> = Vec::new();
+        'genres: for tag in &found.tags {
+            for tag in lookup::text::library_tags(tag, &existing) {
+                if tag.is_empty() || seen.contains(&tag) {
+                    continue;
+                }
                 let category = library.is_multi_category(&tag).then_some(genres);
-                offer(self, tag, category);
+                self.suggest_tag(&tag, category, library);
+                seen.push(tag);
+                if seen.len() == lookup::text::MAX_GENRE_SUGGESTIONS {
+                    break 'genres;
+                }
             }
         }
-        if matches!(self.media, MediaType::Movies | MediaType::Shows) {
-            for name in found.cast.iter().take(MAX_ACTOR_TAGS) {
-                offer(self, text::slugify(name), Some(TagCategory::Actors));
-            }
-        }
+        // The creators before the cast, so a new director who also stars
+        // is a director first.
         for (tag, category) in creator_tags(self.media, found.creator.as_deref(), &found.companies)
         {
-            offer(self, tag, Some(category));
+            self.suggest_tag(&tag, Some(category), library);
+        }
+        if matches!(self.media, MediaType::Movies | MediaType::Shows) {
+            let mut cast: Vec<String> = Vec::new();
+            for tag in found.cast.iter().map(|name| text::slugify(name)) {
+                if !tag.is_empty() && !cast.contains(&tag) {
+                    cast.push(tag);
+                }
+            }
+            for tag in cast.iter().take(MAX_ACTOR_TAGS) {
+                self.suggest_tag(tag, Some(TagCategory::Actors), library);
+            }
         }
         if let Some(language) =
             lookup::text::language_suggestion(self.media, found.language.as_deref())
         {
-            offer(self, language.to_owned(), Some(TagCategory::Languages));
+            self.suggest_tag(language, Some(TagCategory::Languages), library);
         }
         if TagCategory::Streaming.used_for(self.media) {
             let streaming = library
@@ -2210,12 +2199,53 @@ impl Form {
                 _ => None,
             };
             if let Some(tag) = tag {
-                if streaming.contains(&tag) {
-                    self.tick(&tag, Some(TagCategory::Streaming), library);
-                } else {
-                    offer(self, tag, Some(TagCategory::Streaming));
-                }
+                self.suggest_tag(&tag, Some(TagCategory::Streaming), library);
             }
+        }
+    }
+
+    /// Ticks or offers `tag` in the role the lookup gave it. The library's
+    /// own tag goes on at once, as it is when it is not in that category,
+    /// unless it is in another one of the same sort (a known director in
+    /// the cast): then it is offered with the new role. A name no tag has
+    /// is offered as a new one, in every role it was given.
+    fn suggest_tag(&mut self, tag: &str, category: Option<TagCategory>, library: &Library) {
+        if tag.is_empty() {
+            return;
+        }
+        let categories = library.categories_of(tag);
+        if categories.is_empty() {
+            if self.tags.iter().any(|t| t == tag) {
+                return;
+            }
+            match self.suggested.iter_mut().find(|s| s.tag == tag) {
+                Some(there) => {
+                    if let Some(category) = category
+                        && !there.categories.is_empty()
+                        && !there.categories.contains(&category)
+                    {
+                        there.categories.push(category);
+                    }
+                }
+                None => self.suggested.push(Suggestion {
+                    tag: tag.to_owned(),
+                    categories: category.into_iter().collect(),
+                }),
+            }
+            return;
+        }
+        let Some(role) = category.filter(|role| {
+            !categories.contains(role) && role.kin().iter().any(|kin| categories.contains(kin))
+        }) else {
+            self.tick(tag, category.filter(|c| categories.contains(c)), library);
+            return;
+        };
+        let suggestion = Suggestion {
+            tag: tag.to_owned(),
+            categories: vec![role],
+        };
+        if !self.has_tag_as(tag, Some(role), library) && !self.suggested.contains(&suggestion) {
+            self.suggested.push(suggestion);
         }
     }
 
@@ -3936,27 +3966,20 @@ fn update_form(form: &mut Form, message: Message, ctx: &Context) -> Option<Vec<O
             form.rating_open = false;
         }
         Message::RemoveTag(tag, category) => form.untick(&tag, category, library),
-        Message::AddSuggested(tag) => {
-            let category = form
-                .suggested
-                .iter()
-                .find(|s| s.tag == tag)
-                .and_then(|s| s.category);
-            form.suggested.retain(|s| s.tag != tag);
+        Message::AddSuggested(suggestion) => {
+            form.suggested.retain(|s| *s != suggestion);
+            let Suggestion { tag, categories } = suggestion;
             if library.all_tags().any(|t| t == tag) {
-                // A tag in one category takes the suggested one only
-                // among people or among genres, as it always did; any
-                // other goes on as it is. A tag in several takes it.
-                let categories = form.categories_of(&tag, library);
-                let category =
-                    category.filter(|c| categories.len() != 1 || c.kin().contains(&categories[0]));
-                form.tick(&tag, category, library);
+                form.tick(&tag, categories.first().copied(), library);
             } else {
                 // A new tag still goes through the confirmation, on the
-                // category the suggestion names.
+                // categories the suggestion names.
                 form.new_tag = Some(NewTag {
                     name: tag,
-                    categories: vec![category.unwrap_or(TagCategory::default_for(form.media))],
+                    categories: match categories.is_empty() {
+                        true => vec![TagCategory::default_for(form.media)],
+                        false => categories,
+                    },
                 });
             }
         }
@@ -5889,6 +5912,87 @@ mod tests {
         );
     }
 
+    /// The cases the phone runs too: which tags a lookup ticks, offers
+    /// and creates.
+    #[test]
+    fn a_lookup_suggests_the_tags_the_phone_does() {
+        let cases = crate::fixtures::shared_cases("tag_suggestions.json");
+        let mut library = Library::default();
+        library.tags = serde_json::from_value(cases["library"].clone()).unwrap();
+        let named = |tag: &str, roles: &[TagCategory]| {
+            let mut parts = vec![tag];
+            parts.extend(roles.iter().map(|role| role.name()));
+            parts.join(" · ")
+        };
+        for case in cases["suggestions"].as_array().unwrap() {
+            let lookup = &case["lookup"];
+            let text = |key: &str| lookup[key].as_str().map(str::to_owned);
+            let list = |json: &serde_json::Value| -> Vec<String> {
+                let items = json.as_array().into_iter().flatten();
+                items.map(|v| v.as_str().unwrap().to_owned()).collect()
+            };
+            let media = MediaType::ALL
+                .into_iter()
+                .find(|m| Some(m.key()) == lookup["type"].as_str())
+                .unwrap();
+            let mut found = Match::new(media, "Case", "tmdb:movie:1");
+            found.tags = list(&lookup["genres"]);
+            found.creator = text("creator");
+            found.cast = list(&lookup["cast"]);
+            found.companies = list(&lookup["companies"]);
+            found.language = text("language");
+            found.network = text("network");
+            let mut form = Form::add(media);
+            form.suggest(&found, &library);
+            // Each tag with the roles it is ticked in, one by one.
+            let ticked: Vec<String> = form
+                .tags
+                .iter()
+                .flat_map(|tag| match library.is_multi_category(tag) {
+                    false => vec![named(tag, &[])],
+                    true => {
+                        let roles = form.roles_on(tag, &library);
+                        roles.iter().map(|role| named(tag, &[*role])).collect()
+                    }
+                })
+                .collect();
+            let name = &case["name"];
+            assert_eq!(ticked, list(&case["ticked"]), "ticked: {name}");
+            let (offered, new): (Vec<&Suggestion>, Vec<&Suggestion>) = form
+                .suggested
+                .iter()
+                .partition(|s| library.all_tags().any(|t| t == s.tag));
+            let named = |s: &&Suggestion| named(&s.tag, &s.categories);
+            let offered: Vec<String> = offered.iter().map(named).collect();
+            assert_eq!(offered, list(&case["offered"]), "offered: {name}");
+            let new: Vec<String> = new.iter().map(named).collect();
+            assert_eq!(new, list(&case["new"]), "new: {name}");
+        }
+    }
+
+    /// A new director who also stars is one suggestion, and the dialog for
+    /// the new tag starts on both groups.
+    #[test]
+    fn a_new_director_who_also_stars_starts_in_both_groups() {
+        let mut app = app();
+        send(&mut app, Message::Add);
+        send(&mut app, Message::Type(MediaType::Movies));
+        let both = Suggestion {
+            tag: "orson-welles".into(),
+            categories: vec![TagCategory::Directors, TagCategory::Actors],
+        };
+        let library = app.repo.library().clone();
+        let mut found = Match::new(MediaType::Movies, "Citizen Kane", "tmdb:movie:15");
+        found.creator = Some("Orson Welles".into());
+        found.cast = vec!["Orson Welles".into()];
+        let mut filled = Form::add(MediaType::Movies);
+        filled.suggest(&found, &library);
+        assert_eq!(filled.suggested, std::slice::from_ref(&both));
+        send(&mut app, Message::AddSuggested(both.clone()));
+        let new = form(&app).new_tag.as_ref().unwrap();
+        assert_eq!(new.categories, both.categories);
+    }
+
     /// A tag in one category is ticked as it is, whatever the lookup
     /// named it as. For a tag in several the source decides: a genre ticks
     /// the genre category of the entry's type, the language Languages, and
@@ -5942,7 +6046,7 @@ mod tests {
             form.suggested,
             [Suggestion {
                 tag: "spanish".into(),
-                category: Some(TagCategory::Genres),
+                categories: vec![TagCategory::Genres],
             }]
         );
     }
@@ -6419,13 +6523,18 @@ mod tests {
             .suggested
             .iter()
             .find(|s| s.tag == "stephen-graham")
-            .unwrap();
-        assert_eq!(graham.category, Some(TagCategory::Actors));
-        send(&mut app, Message::AddSuggested("stephen-graham".into()));
+            .unwrap()
+            .clone();
+        assert_eq!(
+            graham.categories,
+            [TagCategory::Directors, TagCategory::Actors],
+            "they made the show and star in it"
+        );
+        send(&mut app, Message::AddSuggested(graham));
         assert_eq!(
             form(&app).new_tag.as_ref().unwrap().categories,
-            [TagCategory::Actors],
-            "a new actor starts on Actors"
+            [TagCategory::Directors, TagCategory::Actors],
+            "the new tag starts on both"
         );
         send(&mut app, Message::CancelNewTag);
 
@@ -6437,7 +6546,7 @@ mod tests {
             .iter()
             .find(|s| s.tag == "korean")
             .unwrap();
-        assert_eq!(korean.category, Some(TagCategory::Languages));
+        assert_eq!(korean.categories, [TagCategory::Languages]);
 
         // A person the library has under another people category is
         // offered with the new role and not as new.

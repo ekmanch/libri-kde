@@ -542,6 +542,7 @@ Artist photos from Apple Music, kept in the library repo (owner's decisions of 2
 - [x] Changes to `settings.json` and `matches.json` made while disconnected with the library kept, or not on GitHub yet at the disconnect, survive the reconnect: they wait in `pending.json` and are merged into GitHub's copies (`App::queue_beside`). GitHub's copy undid them. Done 2026-12-27
 - [x] A cover file another title shows is never deleted, one the phone gave it after the delete was queued here included (`sync::commit::plan_guarded`, `Covers::used`). Done 2026-12-27
 - [x] The rules both apps follow have their cases in both repos, compared byte for byte, with a clear line when the other repo is not there (`fixtures::SHARED`). Done 2026-12-27
+- [x] Suggested tags tick a tag only when it is the same word in another form, and a director who also stars gets both roles, the same on the phone (owner's decision, 2026-12-27; `tag_suggestions.json`). Done 2026-12-27
 
 ### Speed and resources
 
