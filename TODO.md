@@ -541,6 +541,7 @@ Artist photos from Apple Music, kept in the library repo (owner's decisions of 2
 - [x] One status for a show or anime series and its only season (owner's request, 2026-12-23, the same in the phone app): a show added from the Add dialog or Discover was Want over a season that was "Not set", a status picked before the match was lost, and a plan's tick passed over a season not out yet. `Season::settle` is the one rule, behind the operations and the form; the only season's menu has no "Not set", and a second season announced leaves the first as it was. The cases are in `assets/fixtures/season_status.json`, shared with the phone. Done 2026-12-23
 - [x] Changes to `settings.json` and `matches.json` made while disconnected with the library kept, or not on GitHub yet at the disconnect, survive the reconnect: they wait in `pending.json` and are merged into GitHub's copies (`App::queue_beside`). GitHub's copy undid them. Done 2026-12-27
 - [x] A cover file another title shows is never deleted, one the phone gave it after the delete was queued here included (`sync::commit::plan_guarded`, `Covers::used`). Done 2026-12-27
+- [x] The rules both apps follow have their cases in both repos, compared byte for byte, with a clear line when the other repo is not there (`fixtures::SHARED`). Done 2026-12-27
 
 ### Speed and resources
 

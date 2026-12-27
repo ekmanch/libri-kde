@@ -58,24 +58,59 @@ pub fn coming_library() -> (crate::model::Library, crate::upcoming::Coming) {
     (library, coming)
 }
 
+/// A file of cases both apps run their tests on, read from
+/// `assets/fixtures`.
+#[cfg(test)]
+pub fn shared_cases(name: &str) -> serde_json::Value {
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = here.join("assets/fixtures").join(name);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
-    /// The files both apps run their tests on are the same in both, when
-    /// the phone's repo is beside this one.
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+
+    /// The files both apps run their tests on, with the folder each is in
+    /// in the phone's repo (here all are in `assets/fixtures`).
+    const SHARED: [(&str, &str); 9] = [
+        ("artist_photos.json", "test/fixtures"),
+        ("coming_titles.json", "test/fixtures"),
+        ("discogs_28162270.txt", "test/fixtures"),
+        ("library.json", "assets/fixtures"),
+        ("library_edges.json", "test/fixtures"),
+        ("plans.json", "test/fixtures"),
+        ("season_status.json", "test/fixtures"),
+        ("tag_suggestions.json", "test/fixtures"),
+        ("tracks.json", "test/fixtures"),
+    ];
+
+    /// The shared files are the same in both repos. Without the phone's
+    /// beside this one nothing is compared, and the run says so: past the
+    /// test harness, which only shows what a failed test prints.
     #[test]
     fn the_shared_fixtures_are_the_phones_byte_for_byte() {
-        let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let phone = here.join("../library-app/test/fixtures");
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let phone = here.with_file_name("library-app");
         if !phone.exists() {
+            let _ = writeln!(
+                std::io::stderr(),
+                "\nSKIPPED: the shared fixtures were NOT COMPARED with the phone app's copies, \
+                 there is no {} on this computer",
+                phone.display()
+            );
             return;
         }
-        for name in ["coming_titles.json", "season_status.json"] {
-            let read = |path: std::path::PathBuf| {
-                std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-            };
+        let read = |path: PathBuf| {
+            std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        };
+        for (name, folder) in SHARED {
             assert!(
-                read(here.join("assets/fixtures").join(name)) == read(phone.join(name)),
-                "{name} differs from the phone's copy"
+                read(here.join("assets/fixtures").join(name))
+                    == read(phone.join(folder).join(name)),
+                "{name} differs from the phone's copy: change both"
             );
         }
     }

@@ -50,7 +50,7 @@ Desktop front end (KDE Plasma on CachyOS) for my personal media library: movies,
 - `wallet`: the token in KDE Wallet over kwalletd's D-Bus interface.
 - `clock`: timestamps as GitHub and the sync files write them, local dates, "5 minutes ago".
 - `animation`: Plasma's animation speed (`AnimationDurationFactor` in `kdeglobals`, 0 is instant) and the timing of a slide; `ui::slide` moves a widget sideways for the details drawer.
-- `fixtures`: the bundled fixture library.
+- `fixtures`: the bundled fixture library, and `SHARED`, the case files both apps run, compared byte for byte with the phone's copies.
 - `tour` (debug builds only): the screenshot tour, `LIBRI_SHOT_TOUR`: the run on a read-only copy of the real files, the settle-and-capture loop and the checklist (`tour`), and every state as the messages that show it (`tour::steps`). A new screen, dialog or state gets a step there.
 
 ## Git rules

@@ -1,0 +1,132 @@
+{
+  "about": "How both apps read a library.json another program wrote (library-app: lib/data/library_codec.dart; libri-kde: src/model/codec.rs). 'reads': null is a missing key and 8.0 is 8; 'saved' is what the app writes back. 'refuses': a date that does not exist, half a number or anything else that cannot be right is never changed silently: the file is refused with a message that holds every text in 'names', the entry's or the plan's name among them. Kept byte-identical in ekmanch/library-app (test/fixtures/library_edges.json) and ekmanch/libri-kde (assets/fixtures/library_edges.json).",
+  "reads": [
+    {
+      "name": "only the keys that must be there",
+      "file": {"entries":[{"id":"movies/x-2000","type":"movies","title":"X","status":"want","added":"2026-10-01"}]},
+      "saved": {"version":2,"tags":{},"entries":[{"id":"movies/x-2000","type":"movies","title":"X","released":null,"creator":null,"status":"want","rating":null,"tags":[],"note":"","description":"","seasonal_only":false,"added":"2026-10-01","source":null}],"plans":[]}
+    },
+    {
+      "name": "null at the top is a missing key",
+      "file": {"version":null,"tags":null,"entries":null,"plans":null},
+      "saved": {"version":2,"tags":{},"entries":[],"plans":[]}
+    },
+    {
+      "name": "null in an entry is a missing key",
+      "file": {"version":2,"entries":[{"id":"movies/x-2000","type":"movies","title":"X","status":"want","added":"2026-10-01","released":null,"creator":null,"rating":null,"tags":null,"tag_categories":null,"note":null,"description":null,"seasonal_only":null,"source":null,"tmdb":null,"cover_from":null,"cover_keep_mine":null,"platform":null,"formats":null,"pages":null,"series":null,"kind":null,"album":null,"disc_names":null,"tracks":null,"seasons_from":null,"seasons":null}]},
+      "saved": {"version":2,"tags":{},"entries":[{"id":"movies/x-2000","type":"movies","title":"X","released":null,"creator":null,"status":"want","rating":null,"tags":[],"note":"","description":"","seasonal_only":false,"added":"2026-10-01","source":null}],"plans":[]}
+    },
+    {
+      "name": "null in a plan and its items is a missing key",
+      "file": {"version":2,"entries":[],"plans":[{"id":"p","name":"P","year":null,"tags":null,"timeline":null,"seasonal_theme":null,"started":null,"when":null,"finished":null,"items":[{"entry":"movies/x-2000","done":null,"repeat":null,"note":null,"when":null}]},{"id":"q","name":"Q","items":null}]},
+      "saved": {"version":2,"tags":{},"entries":[],"plans":[{"id":"p","name":"P","year":null,"tags":[],"timeline":false,"seasonal_theme":false,"started":false,"items":[{"entry":"movies/x-2000","done":false,"repeat":false,"note":"","when":null}]},{"id":"q","name":"Q","year":null,"tags":[],"timeline":false,"seasonal_theme":false,"started":false,"items":[]}]}
+    },
+    {
+      "name": "8.0 is 8, wherever a number is",
+      "file": {"version":2.0,"entries":[{"id":"movies/x-2000","type":"movies","title":"X","status":"want","added":"2026-10-01","rating":8.0,"pages":320.0,"series":{"name":"Y","number":2.0}},{"id":"music/a-b","type":"music","title":"A","status":"done","added":"2026-10-01","kind":"album","tracks":[{"disc":1.0,"n":3.0,"title":"One","rating":9.0}]},{"id":"shows/s-2020","type":"shows","title":"S","status":"done","added":"2026-10-01","seasons":[{"season":1.0,"released":"2020","status":"done"}]}],"plans":[{"id":"p-2026","name":"P","year":2026.0}]},
+      "saved": {"version":2,"tags":{},"entries":[{"id":"movies/x-2000","type":"movies","title":"X","released":null,"creator":null,"status":"want","rating":8,"tags":[],"note":"","description":"","seasonal_only":false,"added":"2026-10-01","source":null,"pages":320,"series":{"name":"Y","number":2}},{"id":"music/a-b","type":"music","title":"A","released":null,"creator":null,"status":"done","rating":null,"tags":[],"note":"","description":"","seasonal_only":false,"added":"2026-10-01","source":null,"kind":"album","tracks":[{"disc":1,"n":3,"title":"One","rating":9}]},{"id":"shows/s-2020","type":"shows","title":"S","released":null,"creator":null,"status":"done","rating":null,"tags":[],"note":"","description":"","seasonal_only":false,"added":"2026-10-01","source":null,"seasons":[{"season":1,"released":"2020","status":"done"}]}],"plans":[{"id":"p-2026","name":"P","year":2026,"tags":[],"timeline":false,"seasonal_theme":false,"started":false,"items":[]}]}
+    },
+    {
+      "name": "a leap day, and dates without a day or a month",
+      "file": {"version":2,"entries":[{"id":"movies/x-2000","type":"movies","title":"X","status":"want","added":"2024-02-29","released":"2024-02-29"},{"id":"movies/y-2026","type":"movies","title":"Y","status":"want","added":"2026-10-01","released":"2026-12"},{"id":"movies/z-1999","type":"movies","title":"Z","status":"want","added":"2026-10-01","released":"1999"}]},
+      "saved": {"version":2,"tags":{},"entries":[{"id":"movies/x-2000","type":"movies","title":"X","released":"2024-02-29","creator":null,"status":"want","rating":null,"tags":[],"note":"","description":"","seasonal_only":false,"added":"2024-02-29","source":null},{"id":"movies/y-2026","type":"movies","title":"Y","released":"2026-12","creator":null,"status":"want","rating":null,"tags":[],"note":"","description":"","seasonal_only":false,"added":"2026-10-01","source":null},{"id":"movies/z-1999","type":"movies","title":"Z","released":"1999","creator":null,"status":"want","rating":null,"tags":[],"note":"","description":"","seasonal_only":false,"added":"2026-10-01","source":null}],"plans":[]}
+    },
+    {
+      "name": "tag categories in another order",
+      "file": {"version":2,"tags":{"Other":["b"],"Genres":["a"]},"entries":[{"id":"movies/x-2000","type":"movies","title":"X","status":"want","added":"2026-10-01","tags":["a","b"]}]},
+      "saved": {"version":2,"tags":{"Genres":["a"],"Other":["b"]},"entries":[{"id":"movies/x-2000","type":"movies","title":"X","released":null,"creator":null,"status":"want","rating":null,"tags":["a","b"],"note":"","description":"","seasonal_only":false,"added":"2026-10-01","source":null}],"plans":[]}
+    }
+  ],
+  "refuses": [
+    {
+      "name": "a release date that does not exist",
+      "file": {"version":2,"entries":[{"id":"movies/a","type":"movies","title":"Fine","status":"want","added":"2026-10-01"},{"id":"movies/b","type":"movies","title":"The Broken One","status":"want","added":"2026-10-01","released":"2026-02-30"}]},
+      "names": ["The Broken One","2026-02-30"]
+    },
+    {
+      "name": "an added date that does not exist",
+      "file": {"version":2,"entries":[{"id":"movies/a","type":"movies","title":"Fine","status":"want","added":"2026-10-01"},{"id":"movies/b","type":"movies","title":"The Broken One","status":"want","added":"2026-02-30"}]},
+      "names": ["The Broken One","2026-02-30"]
+    },
+    {
+      "name": "February 29 in a common year",
+      "file": {"version":2,"entries":[{"id":"movies/a","type":"movies","title":"Fine","status":"want","added":"2026-10-01"},{"id":"movies/b","type":"movies","title":"The Broken One","status":"want","added":"2026-02-29"}]},
+      "names": ["The Broken One","2026-02-29"]
+    },
+    {
+      "name": "a month that does not exist",
+      "file": {"version":2,"entries":[{"id":"movies/a","type":"movies","title":"Fine","status":"want","added":"2026-10-01"},{"id":"movies/b","type":"movies","title":"The Broken One","status":"want","added":"2026-13-01"}]},
+      "names": ["The Broken One","2026-13-01"]
+    },
+    {
+      "name": "a day zero",
+      "file": {"version":2,"entries":[{"id":"movies/a","type":"movies","title":"Fine","status":"want","added":"2026-10-01"},{"id":"movies/b","type":"movies","title":"The Broken One","status":"want","added":"2026-10-01","released":"2026-10-00"}]},
+      "names": ["The Broken One","2026-10-00"]
+    },
+    {
+      "name": "a season's date that does not exist",
+      "file": {"version":2,"entries":[{"id":"movies/a","type":"movies","title":"Fine","status":"want","added":"2026-10-01"},{"id":"movies/b","type":"shows","title":"The Broken One","status":"want","added":"2026-10-01","seasons":[{"season":1,"released":"2026-04-31","status":null}]}]},
+      "names": ["The Broken One","2026-04-31"]
+    },
+    {
+      "name": "an added date without a day",
+      "file": {"version":2,"entries":[{"id":"movies/a","type":"movies","title":"Fine","status":"want","added":"2026-10-01"},{"id":"movies/b","type":"movies","title":"The Broken One","status":"want","added":"2026-10"}]},
+      "names": ["The Broken One","2026-10"]
+    },
+    {
+      "name": "a plan's date that does not exist",
+      "file": {"version":2,"entries":[],"plans":[{"id":"ok","name":"Fine"},{"id":"p","name":"Halloween","when":{"from":"2026-10-01","to":"2026-10-32"}}]},
+      "names": ["Halloween","2026-10-32"]
+    },
+    {
+      "name": "the date of a plan's item that does not exist",
+      "file": {"version":2,"entries":[],"plans":[{"id":"ok","name":"Fine"},{"id":"p","name":"Halloween","items":[{"entry":"movies/a","when":{"from":"2026-11-31","to":"2026-12-01"}}]}]},
+      "names": ["Halloween","2026-11-31"]
+    },
+    {
+      "name": "the day a plan was finished that does not exist",
+      "file": {"version":2,"entries":[],"plans":[{"id":"ok","name":"Fine"},{"id":"p","name":"Halloween","finished":"2026-02-30"}]},
+      "names": ["Halloween","2026-02-30"]
+    },
+    {
+      "name": "half a rating",
+      "file": {"version":2,"entries":[{"id":"movies/a","type":"movies","title":"Fine","status":"want","added":"2026-10-01"},{"id":"movies/b","type":"movies","title":"The Broken One","status":"want","added":"2026-10-01","rating":8.5}]},
+      "names": ["The Broken One","8.5"]
+    },
+    {
+      "name": "half a season",
+      "file": {"version":2,"entries":[{"id":"movies/a","type":"movies","title":"Fine","status":"want","added":"2026-10-01"},{"id":"movies/b","type":"shows","title":"The Broken One","status":"want","added":"2026-10-01","seasons":[{"season":1.5,"released":null,"status":null}]}]},
+      "names": ["The Broken One","1.5"]
+    },
+    {
+      "name": "half a year on a plan",
+      "file": {"version":2,"entries":[],"plans":[{"id":"ok","name":"Fine"},{"id":"p","name":"Halloween","year":2026.5}]},
+      "names": ["Halloween","2026.5"]
+    },
+    {
+      "name": "a word for a rating",
+      "file": {"version":2,"entries":[{"id":"movies/a","type":"movies","title":"Fine","status":"want","added":"2026-10-01"},{"id":"movies/b","type":"movies","title":"The Broken One","status":"want","added":"2026-10-01","rating":"eight"}]},
+      "names": ["The Broken One"]
+    },
+    {
+      "name": "a status nobody knows",
+      "file": {"version":2,"entries":[{"id":"movies/a","type":"movies","title":"Fine","status":"want","added":"2026-10-01"},{"id":"movies/b","type":"movies","title":"The Broken One","status":"maybe","added":"2026-10-01"}]},
+      "names": ["The Broken One","maybe"]
+    },
+    {
+      "name": "no added date",
+      "file": {"version":2,"entries":[{"id":"movies/a","type":"movies","title":"Fine","status":"want","added":"2026-10-01"},{"id":"movies/b","type":"movies","title":"The Broken One","status":"want","added":null}]},
+      "names": ["The Broken One"]
+    },
+    {
+      "name": "an entry without a title is named by its id",
+      "file": {"version":2,"entries":[{"id":"movies/b","type":"movies","status":"want","added":"2026-10-01"}]},
+      "names": ["movies/b"]
+    },
+    {
+      "name": "a list for a file",
+      "file": [],
+      "names": []
+    }
+  ]
+}

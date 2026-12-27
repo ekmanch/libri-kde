@@ -1,0 +1,115 @@
+{
+  "about": "What both apps do to an album's stored tracks (library-app: RateTrack, ClearTrackRating and TracksForm; libri-kde: Operation::SetTrackRating and the Tracks dialog). 'rate': rating a track changes the rating of the stored one alone, found by id or by title whatever the style of its apostrophes, and never adds it twice; null takes the rating away. 'headings': a removed work heading leaves its tracks under none, never under the heading above; 'works' is each track's afterwards. Kept byte-identical in ekmanch/library-app (test/fixtures/tracks.json) and ekmanch/libri-kde (assets/fixtures/tracks.json).",
+  "rate": [
+    {
+      "name": "a curly apostrophe online, a straight one stored",
+      "before": [{"title":"Don't Stop","rating":7}],
+      "rate": {"title":"Don’t Stop","rating":9},
+      "after": [{"title":"Don't Stop","rating":9}]
+    },
+    {
+      "name": "a straight apostrophe online, a curly one stored; the id online is not written over it",
+      "before": [{"title":"Don’t Stop","id":"mb:1","rating":7}],
+      "rate": {"title":"Don't Stop","id":"deezer:track:1","rating":9},
+      "after": [{"title":"Don’t Stop","id":"mb:1","rating":9}]
+    },
+    {
+      "name": "by its id, whatever the title online: the stored title stays",
+      "before": [{"title":"Rooster","id":"deezer:track:1","rating":9}],
+      "rate": {"title":"Rooster (2022 Remaster)","id":"deezer:track:1","rating":8},
+      "after": [{"title":"Rooster","id":"deezer:track:1","rating":8}]
+    },
+    {
+      "name": "another case",
+      "before": [{"title":"Would?","rating":8}],
+      "rate": {"title":"would?","rating":10},
+      "after": [{"title":"Would?","rating":10}]
+    },
+    {
+      "name": "a track that is not stored yet is added",
+      "before": [{"title":"Rooster","rating":9}],
+      "rate": {"title":"Would?","id":"deezer:track:2","rating":10},
+      "after": [{"title":"Rooster","rating":9},{"title":"Would?","id":"deezer:track:2","rating":10}]
+    },
+    {
+      "name": "the first rated track",
+      "before": null,
+      "rate": {"title":"Would?","rating":10},
+      "after": [{"title":"Would?","rating":10}]
+    },
+    {
+      "name": "a track of the album's own list keeps its number and length",
+      "before": [{"n":1,"title":"Don't Stop","length":"3:13"},{"n":2,"title":"Dreams"}],
+      "rate": {"title":"Don’t Stop","n":1,"rating":9},
+      "after": [{"n":1,"title":"Don't Stop","length":"3:13","rating":9},{"n":2,"title":"Dreams"}]
+    },
+    {
+      "name": "the same title on two discs: the one on the disc that was rated",
+      "before": [{"disc":1,"title":"1. Allegro","id":"deezer:track:1","rating":7},{"disc":2,"title":"1. Allegro","id":"deezer:track:2","rating":8}],
+      "rate": {"title":"1. Allegro","id":"deezer:track:2","disc":2,"rating":9},
+      "after": [{"disc":1,"title":"1. Allegro","id":"deezer:track:1","rating":7},{"disc":2,"title":"1. Allegro","id":"deezer:track:2","rating":9}]
+    },
+    {
+      "name": "a rating taken away takes the track with it, whatever its apostrophe",
+      "before": [{"title":"Don't Stop","rating":7},{"title":"Dreams","rating":8}],
+      "rate": {"title":"Don’t Stop","rating":null},
+      "after": [{"title":"Dreams","rating":8}]
+    },
+    {
+      "name": "the last one leaves no list",
+      "before": [{"title":"Don't Stop","rating":7}],
+      "rate": {"title":"Don't Stop","rating":null},
+      "after": null
+    },
+    {
+      "name": "a track of the album's own list stays, unrated",
+      "before": [{"n":1,"title":"Dreams","rating":8}],
+      "rate": {"title":"Dreams","n":1,"rating":null},
+      "after": [{"n":1,"title":"Dreams"}]
+    }
+  ],
+  "headings": [
+    {
+      "name": "the second of two",
+      "before": [{"n":1,"title":"T1","work":"A"},{"n":2,"title":"T2","work":"A"},{"n":3,"title":"T3","work":"B"},{"n":4,"title":"T4","work":"B"}],
+      "remove": ["B"],
+      "works": ["A","A",null,null]
+    },
+    {
+      "name": "the first",
+      "before": [{"n":1,"title":"T1","work":"A"},{"n":2,"title":"T2","work":"A"},{"n":3,"title":"T3","work":"B"},{"n":4,"title":"T4","work":"B"}],
+      "remove": ["A"],
+      "works": [null,null,"B","B"]
+    },
+    {
+      "name": "the one in the middle",
+      "before": [{"n":1,"title":"T1","work":"A"},{"n":2,"title":"T2","work":"B"},{"n":3,"title":"T3","work":"C"}],
+      "remove": ["B"],
+      "works": ["A",null,"C"]
+    },
+    {
+      "name": "both, the second first",
+      "before": [{"n":1,"title":"T1","work":"A"},{"n":2,"title":"T2","work":"B"}],
+      "remove": ["B","A"],
+      "works": [null,null]
+    },
+    {
+      "name": "both, the first first",
+      "before": [{"n":1,"title":"T1","work":"A"},{"n":2,"title":"T2","work":"B"}],
+      "remove": ["A","B"],
+      "works": [null,null]
+    },
+    {
+      "name": "under tracks that have none",
+      "before": [{"n":1,"title":"T1"},{"n":2,"title":"T2","work":"A"},{"n":3,"title":"T3","work":"B"}],
+      "remove": ["A"],
+      "works": [null,null,"B"]
+    },
+    {
+      "name": "the only one",
+      "before": [{"n":1,"title":"T1","work":"A"},{"n":2,"title":"T2","work":"A"}],
+      "remove": ["A"],
+      "works": [null,null]
+    }
+  ]
+}

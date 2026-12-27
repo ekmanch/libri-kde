@@ -1,0 +1,243 @@
+{
+  "about": "Test cases for the tags a lookup suggests, shared by Libri desktop (src/model/text.rs, same_word_tag; src/screens/entry/mod.rs, Form::suggest) and the phone (lib/features/entry/similar_tags.dart, sameWordTag; lib/features/entry/tag_suggestions.dart). 'words': a name, the tags there are and the one that is the same word in another form (null: none). 'suggestions': what a lookup names against 'library', and what is ticked at once, offered for a tap and offered as a new tag, in any order between the three and in this order within each. A category after a tag is the role it is ticked or offered in; a ticked tag in one category has none. The rules are in the phone's docs/DESIGN.md, section 7. Keep both copies byte-identical.",
+  "library": {
+    "Genres": ["comedy", "crime", "drama", "fantasy", "horror", "mystery", "scifi", "sports", "superhero", "theater", "western", "zombie"],
+    "Game genres": ["indie", "platformer", "sports", "tower-defense"],
+    "Music genres": ["drum&bass", "hiphop", "indie-folk", "pop", "r&b", "rock", "spanish", "trap"],
+    "Mood": ["epic"],
+    "Season": ["halloween"],
+    "Languages": ["japanese", "korean", "spanish"],
+    "Authors": ["stephen-king"],
+    "Directors": ["clint-eastwood", "greta-gerwig", "mike-flanagan"],
+    "Actors": ["clint-eastwood", "kate-siegel", "tom-hanks"],
+    "Studios": ["naughty-dog", "pixar"],
+    "Streaming": ["netflix"],
+    "Other": ["color", "saint-saëns", "werewolf"]
+  },
+  "words": [
+    {"name": "superheroes", "existing": ["superhero"], "tag": "superhero"},
+    {"name": "super-hero", "existing": ["superhero"], "tag": "superhero"},
+    {"name": "superhero", "existing": ["superheroes"], "tag": "superheroes"},
+    {"name": "zombies", "existing": ["zombie"], "tag": "zombie"},
+    {"name": "mysteries", "existing": ["mystery"], "tag": "mystery"},
+    {"name": "werewolves", "existing": ["werewolf"], "tag": "werewolf"},
+    {"name": "samurai-women", "existing": ["samurai-woman"], "tag": "samurai-woman"},
+    {"name": "hip-hop", "existing": ["hiphop"], "tag": "hiphop"},
+    {"name": "rnb", "existing": ["r&b"], "tag": "r&b"},
+    {"name": "r-and-b", "existing": ["r&b"], "tag": "r&b"},
+    {"name": "drum-n-bass", "existing": ["drum&bass"], "tag": "drum&bass"},
+    {"name": "rock-and-roll", "existing": ["rocknroll"], "tag": "rocknroll"},
+    {"name": "colour", "existing": ["color"], "tag": "color"},
+    {"name": "dark-humour", "existing": ["dark-humor"], "tag": "dark-humor"},
+    {"name": "theatre", "existing": ["theater"], "tag": "theater"},
+    {"name": "tower-defence", "existing": ["tower-defense"], "tag": "tower-defense"},
+    {"name": "organised-crime", "existing": ["organized-crime"], "tag": "organized-crime"},
+    {"name": "mediaeval", "existing": ["medieval"], "tag": "medieval"},
+    {"name": "time-travelling", "existing": ["time-traveling"], "tag": "time-traveling"},
+    {"name": "grey", "existing": ["gray"], "tag": "gray"},
+    {"name": "saint-saens", "existing": ["saint-saëns"], "tag": "saint-saëns"},
+    {"name": "indie-rock", "existing": ["indie-folk"], "tag": null},
+    {"name": "rap", "existing": ["trap"], "tag": null},
+    {"name": "horror", "existing": ["terror"], "tag": null},
+    {"name": "house", "existing": ["mouse"], "tag": null},
+    {"name": "comic", "existing": ["comedy"], "tag": null},
+    {"name": "punk", "existing": ["funk"], "tag": null},
+    {"name": "tour", "existing": ["tor"], "tag": null},
+    {"name": "folk", "existing": ["fork"], "tag": null},
+    {"name": "indie-rock", "existing": ["indie", "rock"], "tag": null},
+    {"name": "superhero-comedy", "existing": ["superhero"], "tag": null},
+    {"name": "heroes", "existing": ["heros", "hero"], "tag": "hero"},
+    {"name": "hip-hop", "existing": ["hip-hops", "hiphop"], "tag": "hiphop"}
+  ],
+  "suggestions": [
+    {
+      "name": "a genre the library has is ticked, in its spelling",
+      "lookup": {"type": "movies", "genres": ["Horror", "Science Fiction", "Thriller"]},
+      "ticked": ["horror", "scifi"],
+      "offered": [],
+      "new": ["thriller"]
+    },
+    {
+      "name": "the same word in another form is the tag there is",
+      "lookup": {"type": "movies", "genres": ["Superheroes", "Zombies", "Theatre"]},
+      "ticked": ["superhero", "zombie", "theater"],
+      "offered": [],
+      "new": []
+    },
+    {
+      "name": "a word that only looks alike is a new tag",
+      "lookup": {"type": "music", "genres": ["Indie Rock", "Rap"]},
+      "ticked": ["indie", "rock"],
+      "offered": [],
+      "new": ["rap"]
+    },
+    {
+      "name": "a genre made of the library's tags is those tags",
+      "lookup": {"type": "music", "genres": ["Indie Pop", "Pop/Rock"]},
+      "ticked": ["indie", "pop", "rock"],
+      "offered": [],
+      "new": []
+    },
+    {
+      "name": "a genre with a word the library lacks stays whole",
+      "lookup": {"type": "music", "genres": ["Synth Pop", "Soul & Funk"]},
+      "ticked": [],
+      "offered": [],
+      "new": ["synth-pop", "soul&funk"]
+    },
+    {
+      "name": "a genre in another script stays whole",
+      "lookup": {"type": "music", "genres": ["Аниме rock"]},
+      "ticked": [],
+      "offered": [],
+      "new": ["аниме-rock"]
+    },
+    {
+      "name": "a tag in one category is ticked as it is, whatever the category",
+      "lookup": {"type": "games", "genres": ["Horror", "Epic", "Halloween"]},
+      "ticked": ["horror", "epic", "halloween"],
+      "offered": [],
+      "new": []
+    },
+    {
+      "name": "a genre in several categories is the genre of the entry's type",
+      "lookup": {"type": "games", "genres": ["Sports"]},
+      "ticked": ["sports · Game genres"],
+      "offered": [],
+      "new": []
+    },
+    {
+      "name": "the same genre on a movie",
+      "lookup": {"type": "movies", "genres": ["Sports"]},
+      "ticked": ["sports · Genres"],
+      "offered": [],
+      "new": []
+    },
+    {
+      "name": "a genre the library has as another type's genre and as something else is offered",
+      "lookup": {"type": "movies", "genres": ["Spanish"]},
+      "ticked": [],
+      "offered": ["spanish · Genres"],
+      "new": []
+    },
+    {
+      "name": "at most six genres, counted as tags and each once",
+      "lookup": {"type": "movies", "genres": ["Horror", "Horrors", "Crime Drama", "Comedy", "Fantasy", "Mystery", "Western", "Epic"]},
+      "ticked": ["horror", "crime", "drama", "comedy", "fantasy", "mystery"],
+      "offered": [],
+      "new": []
+    },
+    {
+      "name": "a director who also stars, in both groups, gets both roles",
+      "lookup": {"type": "movies", "creator": "Clint Eastwood", "cast": ["Clint Eastwood", "Hilary Swank"]},
+      "ticked": ["clint-eastwood · Directors", "clint-eastwood · Actors"],
+      "offered": [],
+      "new": ["hilary-swank · Actors"]
+    },
+    {
+      "name": "a known director who also stars is ticked as the director and offered as the actor",
+      "lookup": {"type": "movies", "creator": "Greta Gerwig", "cast": ["Greta Gerwig"]},
+      "ticked": ["greta-gerwig"],
+      "offered": ["greta-gerwig · Actors"],
+      "new": []
+    },
+    {
+      "name": "a known actor who also directs is ticked as the actor and offered as the director",
+      "lookup": {"type": "movies", "creator": "Tom Hanks", "cast": ["Tom Hanks"]},
+      "ticked": ["tom-hanks"],
+      "offered": ["tom-hanks · Directors"],
+      "new": []
+    },
+    {
+      "name": "a new director who also stars is one new tag in both groups",
+      "lookup": {"type": "movies", "creator": "Orson Welles", "cast": ["Orson Welles", "Rita Hayworth"]},
+      "ticked": [],
+      "offered": [],
+      "new": ["orson-welles · Directors · Actors", "rita-hayworth · Actors"]
+    },
+    {
+      "name": "a known author who is in the cast is offered in both new roles",
+      "lookup": {"type": "movies", "creator": "Stephen King", "cast": ["Stephen King"]},
+      "ticked": [],
+      "offered": ["stephen-king · Directors", "stephen-king · Actors"],
+      "new": []
+    },
+    {
+      "name": "people match by the exact name only",
+      "lookup": {"type": "movies", "creator": "Mike Flanagans", "cast": ["Kate Siegels"]},
+      "ticked": [],
+      "offered": [],
+      "new": ["mike-flanagans · Directors", "kate-siegels · Actors"]
+    },
+    {
+      "name": "at most three of the cast",
+      "lookup": {"type": "shows", "creator": "Mike Flanagan", "cast": ["Kate Siegel", "Carla Gugino", "Henry Thomas", "Timothy Hutton"]},
+      "ticked": ["mike-flanagan", "kate-siegel"],
+      "offered": [],
+      "new": ["carla-gugino · Actors", "henry-thomas · Actors"]
+    },
+    {
+      "name": "a book has an author and no cast",
+      "lookup": {"type": "books", "creator": "Stephen King", "cast": ["Kate Siegel"]},
+      "ticked": ["stephen-king"],
+      "offered": [],
+      "new": []
+    },
+    {
+      "name": "the studio of a Pixar movie over its director",
+      "lookup": {"type": "movies", "creator": "Pete Docter", "companies": ["Pixar"]},
+      "ticked": ["pixar"],
+      "offered": [],
+      "new": []
+    },
+    {
+      "name": "an artist is not a tag",
+      "lookup": {"type": "music", "creator": "Clint Eastwood"},
+      "ticked": [],
+      "offered": [],
+      "new": []
+    },
+    {
+      "name": "the language in several categories is the language",
+      "lookup": {"type": "movies", "language": "es"},
+      "ticked": ["spanish · Languages"],
+      "offered": [],
+      "new": []
+    },
+    {
+      "name": "a new language",
+      "lookup": {"type": "movies", "language": "cy"},
+      "ticked": [],
+      "offered": [],
+      "new": ["welsh · Languages"]
+    },
+    {
+      "name": "never English, nor Japanese on an anime",
+      "lookup": {"type": "anime", "language": "ja"},
+      "ticked": [],
+      "offered": [],
+      "new": []
+    },
+    {
+      "name": "a show's network only when the library has it",
+      "lookup": {"type": "shows", "network": "HBO"},
+      "ticked": [],
+      "offered": [],
+      "new": []
+    },
+    {
+      "name": "a network the library has",
+      "lookup": {"type": "shows", "network": "Netflix"},
+      "ticked": ["netflix"],
+      "offered": [],
+      "new": []
+    },
+    {
+      "name": "a movie's platform among its companies, new or not",
+      "lookup": {"type": "movies", "companies": ["Apple Original Films"]},
+      "ticked": [],
+      "offered": [],
+      "new": ["apple-tv · Streaming"]
+    }
+  ]
+}
