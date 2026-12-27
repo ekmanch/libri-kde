@@ -103,6 +103,8 @@ pub struct Wants {
     /// The entries whose details show, for their public rating
     /// (`public_rating`, which `App` asks for; nothing of `Artwork`'s).
     pub ratings: Vec<String>,
+    /// The title Discover found whose preview is open, once it is out.
+    pub found_ratings: Vec<crate::public_rating::Ask>,
 }
 
 /// One remembered answer: the URL, or a miss (no URL), with when it was

@@ -165,6 +165,20 @@ impl Ask {
         })
     }
 
+    /// A title Discover found, kept under its lookup id; `None` for music.
+    pub fn of_found(found: &crate::discover::Found) -> Option<Ask> {
+        (found.media != MediaType::Music).then(|| Ask {
+            id: found.key.clone(),
+            media: found.media,
+            movie: found.source.starts_with("tmdb:movie:"),
+            title: found.title.clone(),
+            year: found.date().map(|released| released.year),
+            creator: found.creator.clone().filter(|c| !c.is_empty()),
+            source: Some(found.source.clone()).filter(|s| !s.is_empty()),
+            tmdb: None,
+        })
+    }
+
     /// What an answer was for: the lookup ids, else the title, year and
     /// creator a search goes by. An answer kept for another key is not
     /// this title's any more (the entry was matched again, or renamed).
@@ -272,9 +286,13 @@ impl Store {
     /// The score the details show for `entry`: the one kept for it as it
     /// is now, however old.
     pub fn of(&self, entry: &Entry) -> Option<PublicRating> {
-        let record = self.records.get(&entry.id)?;
-        let rating = record.rating?;
-        (Ask::of(entry)?.key() == record.key).then_some(rating)
+        self.of_ask(&Ask::of(entry)?)
+    }
+
+    /// The same for what a preview asked about.
+    pub fn of_ask(&self, ask: &Ask) -> Option<PublicRating> {
+        let record = self.records.get(&ask.id)?;
+        (record.key == ask.key()).then_some(record.rating?)
     }
 
     /// Whether `ask` has no answer yet, or one [`MAX_AGE_DAYS`] old.
