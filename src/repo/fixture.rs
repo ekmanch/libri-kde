@@ -684,6 +684,7 @@ mod tests {
             .apply(Operation::KeepSeason {
                 id: id.into(),
                 season: 2,
+                today: today(),
             })
             .unwrap();
         assert_eq!(

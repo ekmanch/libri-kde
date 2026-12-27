@@ -260,10 +260,11 @@ pub enum Operation {
         today: Date,
     },
     /// Keeps a season the lookup dropped: marks it manual, so it is never
-    /// asked about again.
+    /// asked about again. The show's status is read again from its seasons.
     KeepSeason {
         id: String,
         season: u32,
+        today: Date,
     },
     /// The part whose cover stands for its series in the library list:
     /// `cover` set on `id`, cleared on the series' other parts.
@@ -501,7 +502,7 @@ impl Operation {
             Operation::RemoveSeason { id, season, .. } => {
                 format!("Remove season {season} of {}", title(id))
             }
-            Operation::KeepSeason { id, season } => {
+            Operation::KeepSeason { id, season, .. } => {
                 format!("Keep season {season} of {}", title(id))
             }
             Operation::SetSeriesCover { id } => {
@@ -837,7 +838,7 @@ impl Operation {
                 }
                 show.refresh_status(today);
             }
-            Operation::KeepSeason { id, season } => {
+            Operation::KeepSeason { id, season, today } => {
                 let show = entry_mut(library, &id)?;
                 let found = show
                     .seasons
@@ -845,6 +846,7 @@ impl Operation {
                     .and_then(|seasons| seasons.iter_mut().find(|s| s.season == season))
                     .ok_or(RepoError::MissingSeason(season))?;
                 found.manual = Some(true);
+                show.refresh_status(today);
             }
             Operation::SetSeriesCover { id } => {
                 let part = entry_mut(library, &id)?;
@@ -1273,6 +1275,27 @@ mod season_status_tests {
                             today,
                         },
                         "refresh" => Operation::RefreshShowStatus { id: id(), today },
+                        "keep_season" => Operation::KeepSeason {
+                            id: id(),
+                            season: read(value),
+                            today,
+                        },
+                        "mark_done_before" => Operation::MarkSeasonsDone {
+                            id: id(),
+                            before: read(value),
+                            today,
+                        },
+                        "set_seasons" => Operation::SetSeasons {
+                            id: id(),
+                            seasons: read(value),
+                            today,
+                        },
+                        "set_dates" => Operation::SetSeasonDates {
+                            id: id(),
+                            dates: read(value),
+                            today,
+                        },
+                        "edit" => Operation::UpdateEntry(show(&library, "case", media, value)),
                         other => panic!("no step {other}"),
                     };
                     operation.apply_to(&mut library).unwrap();
@@ -1532,6 +1555,7 @@ mod summary_tests {
                 Operation::KeepSeason {
                     id: id(FRIEREN),
                     season: 2,
+                    today: today(),
                 },
                 format!("Keep season 2 of {frieren}"),
             ),

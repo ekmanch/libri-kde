@@ -2918,7 +2918,8 @@ fn handle(app: &mut App, message: Message) -> Task<AppMessage> {
         Message::RetryPlatforms => app.artwork.retry_platforms(),
         Message::KeepSeason => {
             if let Some(Dialog::SeasonDropped { id, season }) = app.dialog.take() {
-                app.apply(Operation::KeepSeason { id, season });
+                let today = app.today;
+                app.apply(Operation::KeepSeason { id, season, today });
             }
             app.ask_dropped();
         }

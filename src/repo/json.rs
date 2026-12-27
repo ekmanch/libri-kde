@@ -168,9 +168,10 @@ pub fn encode(operation: &Operation) -> Value {
             "removeSeason",
             json!({ "entryId": id, "season": season, "today": today }),
         ),
-        Operation::KeepSeason { id, season } => {
-            ("keepSeason", json!({ "entryId": id, "season": season }))
-        }
+        Operation::KeepSeason { id, season, today } => (
+            "keepSeason",
+            json!({ "entryId": id, "season": season, "today": today }),
+        ),
         Operation::SetSeriesCover { id } => ("setSeriesCover", json!({ "entryId": id })),
     };
     let mut object = Map::new();
@@ -389,6 +390,7 @@ pub fn decode(value: &Value) -> Result<Operation, String> {
         "keepSeason" => Operation::KeepSeason {
             id: string("entryId")?,
             season: number("season")?,
+            today: today(),
         },
         "setSeriesCover" => Operation::SetSeriesCover {
             id: string("entryId")?,
@@ -617,6 +619,7 @@ mod tests {
             Operation::KeepSeason {
                 id: id(),
                 season: 2,
+                today,
             },
             Operation::SetSeriesCover { id: id() },
         ];
