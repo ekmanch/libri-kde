@@ -61,6 +61,11 @@ Desktop front end (KDE Plasma on CachyOS) for my personal media library: movies,
 ## Working rules
 
 - The desktop design source is `libri-design/libri-desktop.figcraft` (read it with FigCraft). There is no `design/canvas.html`; don't mention it or check against it.
+- The mockups show one example of each screen and pattern, not every state. Something the app has and the mockup doesn't is not a mistake: never remove or change it for that reason.
+- For anything the mockup doesn't show, follow how this app already does it (the shared widgets in `ui`, the nearest screen).
+- If the app and the mockup disagree on something the task doesn't mention, leave the app as it is and tell me.
+- Rules shared with the phone app (the data model, sync, tags, the lookups, what counts as coming or released) must behave the same in both. When a task changes one, change `library-app` too, or tell me if the phone isn't part of the task. Rules with shared test cases, like `coming_titles.json`, get their cases updated in both repos: `assets/fixtures/` here, `test/fixtures/` there.
+- A change that only affects the desktop's layout or platform (windows, menus, the keyboard, KDE) needs nothing done in the phone app.
 
 - Tick off items in `TODO.md` as they are completed. Add new items there when you find missing work, instead of doing unplanned work silently. A new item goes under Polish (in the subsection of the area it touches) unless it is part of a phase's own planned scope; a phase only grows with work its title covers. Commits for Polish items have no phase suffix.
 - The files on this computer, all written atomically through `storage`: the library `~/.local/share/libri/library.json` with `connection.json`, `pending.json`, `sync.json`, `backfill.json` (the artist photos' batch not queued yet), `settings.json` (the copy of the file the phone shares, `shared`), `matches.json` (the copy of the answers and findings about online links, `matches`), `link_checks.json` and `links/` (when each title's link was last checked and what it showed, `link_check`; never in the repo) and the `covers/` folder (the copies of the owner's own covers) beside it, and the preferences `~/.config/libri/preferences.json`. The token is in KDE Wallet only. The tests never touch any of them: `App::new` keeps everything in memory, and file tests use `storage::TempDir`.
