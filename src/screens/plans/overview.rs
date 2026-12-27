@@ -8,6 +8,7 @@ use super::Message;
 use crate::app::{App, Message as AppMessage};
 use crate::model::Plan;
 use crate::plans::{self as rules, PlanState, Season};
+use crate::screens::library::menu::{self, Target};
 use crate::screens::shell::shell;
 use crate::settings::Source;
 use crate::theme::{self, Tokens, font};
@@ -36,6 +37,11 @@ pub fn view(app: &App) -> Element<'_, AppMessage> {
     ] {
         let plans = super::by_state(app, state);
         if plans.is_empty() {
+            // Finished plans alone, say, with nothing running.
+            if state == PlanState::Active && !library.plans.is_empty() {
+                let none = text("No active plan.").size(13.5).color(tokens.sub);
+                page = page.push(group(label, none.into(), &tokens));
+            }
             continue;
         }
         let cards: Vec<Element<'_, AppMessage>> =
@@ -45,7 +51,8 @@ pub fn view(app: &App) -> Element<'_, AppMessage> {
 
     let finished = super::by_state(app, PlanState::Finished);
     if !finished.is_empty() {
-        let rows = Column::with_children(finished.iter().map(|plan| finished_row(plan, &tokens)));
+        let rows =
+            Column::with_children(finished.iter().map(|plan| finished_row(app, plan, &tokens)));
         page = page.push(group("Finished", rows.into(), &tokens));
     }
 
@@ -212,7 +219,7 @@ fn card<'a>(app: &'a App, plan: &'a Plan, tokens: &Tokens) -> Element<'a, AppMes
     .spacing(8)
     .padding(Padding::new(18.0).top(14));
     let tokens = *tokens;
-    button(
+    let card = button(
         container(column![top, body])
             .clip(true)
             .style(move |_| card_style(&tokens, 16.0)),
@@ -220,11 +227,13 @@ fn card<'a>(app: &'a App, plan: &'a Plan, tokens: &Tokens) -> Element<'a, AppMes
     .padding(0)
     .on_press(msg(Message::ShowPlan(plan.id.clone())))
     .style(|_, _| button::Style::default())
-    .focusable(16.0, &tokens)
+    .focusable(16.0, &tokens);
+    menu::area(Target::Plan(plan.id.clone()), card)
 }
 
-/// A small gray pill: a plan's state, "In plan".
-pub fn pill<'a>(label: &'a str, tokens: &Tokens) -> Element<'a, AppMessage> {
+/// A small gray pill: a plan's state ("Active", "Finished Nov 1"), "In
+/// plan".
+pub fn pill<'a>(label: impl text::IntoFragment<'a>, tokens: &Tokens) -> Element<'a, AppMessage> {
     let selection = tokens.selection;
     container(text(label).size(12).font(font::SEMIBOLD))
         .height(22)
@@ -256,7 +265,15 @@ pub fn progress<'a>(
     .into()
 }
 
-fn finished_row<'a>(plan: &'a Plan, tokens: &Tokens) -> Element<'a, AppMessage> {
+/// A finished plan: its name and year over "Finished Nov 1 · Linked to
+/// #halloween".
+fn finished_row<'a>(app: &App, plan: &'a Plan, tokens: &Tokens) -> Element<'a, AppMessage> {
+    let marked = app.library.menu_on_plan(&plan.id);
+    let line = format!(
+        "{} · {}",
+        rules::state_label(plan, app.today),
+        rules::subtitle(plan)
+    );
     let content = row![
         column![
             row![
@@ -267,20 +284,21 @@ fn finished_row<'a>(plan: &'a Plan, tokens: &Tokens) -> Element<'a, AppMessage> 
                     .color(tokens.sub),
             ]
             .spacing(6),
-            text(dates_or_subtitle(plan)).size(13).color(tokens.sub),
+            text(line).size(13).color(tokens.sub),
         ]
         .spacing(2)
         .width(Fill),
         ui::icon(Icon::ChevronRight, 18.0, tokens.sub),
     ]
     .align_y(Center);
+    let content = button(content)
+        .width(Fill)
+        .padding([9, 4])
+        .on_press(msg(Message::ShowPlan(plan.id.clone())))
+        .style(ui::row_style(tokens, marked, 8.0))
+        .focusable(8.0, tokens);
     column![
-        button(content)
-            .width(Fill)
-            .padding([9, 4])
-            .on_press(msg(Message::ShowPlan(plan.id.clone())))
-            .style(ui::row_style(tokens, false, 8.0))
-            .focusable(8.0, tokens),
+        menu::area(Target::Plan(plan.id.clone()), content),
         ui::rule(tokens.line.scale_alpha(0.5)),
     ]
     .into()

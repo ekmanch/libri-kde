@@ -130,6 +130,11 @@ pub enum Operation {
     /// Replaces the plan with the same id, in place.
     UpdatePlan(Plan),
     /// Removes the plan; its entries stay in the library.
+    /// "Finish plan" with the day, or "Reopen plan" with none.
+    SetPlanFinished {
+        plan: String,
+        finished: Option<Date>,
+    },
     DeletePlan {
         id: String,
     },
@@ -362,6 +367,14 @@ impl Operation {
             ),
             Operation::AddPlan(plan) => format!("Add the plan {}", plan.title()),
             Operation::UpdatePlan(plan) => format!("Edit the plan {}", plan.title()),
+            Operation::SetPlanFinished { plan, finished } => {
+                let verb = if finished.is_some() {
+                    "Finish"
+                } else {
+                    "Reopen"
+                };
+                format!("{verb} the plan {}", plan_title(plan))
+            }
             Operation::DeletePlan { id } => format!("Delete the plan {}", plan_title(id)),
             Operation::CreateTag { name, .. } => format!("Add the tag #{name}"),
             Operation::SetTagCategories { name, categories } => {
@@ -609,6 +622,9 @@ impl Operation {
                 let id = plan.id.clone();
                 *plan_mut(library, &id)? = plan;
                 library.remove_unused_tags();
+            }
+            Operation::SetPlanFinished { plan, finished } => {
+                plan_mut(library, &plan)?.finished = finished;
             }
             Operation::DeletePlan { id } => {
                 plan_mut(library, &id)?;

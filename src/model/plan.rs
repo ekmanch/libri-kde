@@ -24,6 +24,11 @@ pub struct Plan {
     /// while set (never `null`); without them the plan goes by its items'.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<PlanWhen>,
+    /// The day the owner finished the plan. Written only while it is
+    /// finished; "Reopen plan" takes it out again. Nothing else ends a
+    /// plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished: Option<Date>,
     #[serde(default)]
     pub items: Vec<PlanItem>,
 }
@@ -58,8 +63,7 @@ impl Plan {
         self.span().map(|span| span.from)
     }
 
-    /// The day after which a plan with everything done is finished: the
-    /// last day of its span.
+    /// The last day of its span, which Home counts the days left to.
     pub fn last_date(&self) -> Option<Date> {
         self.span().map(|span| span.to)
     }

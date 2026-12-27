@@ -10,7 +10,7 @@ mod plan;
 pub use overview::{plan_accent, plan_progress};
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use iced::mouse::ScrollDelta;
 use iced::widget::{operation, scrollable};
@@ -18,6 +18,7 @@ use iced::{Element, Task};
 
 use super::library::soon::WheelGesture;
 use super::library::{self, Motion, Shown, SliceSlide};
+use super::undo::{self, Undo};
 use crate::animation::{Easing, Slide, Spring};
 use crate::app::{App, KeyPress, Message as AppMessage};
 use crate::artwork::Wants;
@@ -101,28 +102,7 @@ pub struct State {
     /// can put it back: the status, and a show's seasons. App memory, as
     /// on the phone; never saved.
     pub before_done: HashMap<(String, String), BeforeDone>,
-    /// The toast after an entry was taken out of a plan, until it has
-    /// had its time, Undo puts the item back or another removal takes
-    /// its place.
-    pub toast: Option<Toast>,
 }
-
-/// "Removed The Mummy from Halloween 2026", with Undo: the item as it
-/// was, its plan and the entry whose item it stood after (none: first).
-#[derive(Debug, Clone, PartialEq)]
-pub struct Toast {
-    pub text: String,
-    pub plan: String,
-    pub item: PlanItem,
-    pub after: Option<String>,
-    /// The plan the item moved to ("Moved Klaus to Halloween 2026"),
-    /// which Undo takes it out of again; none after a removal.
-    pub moved_to: Option<String>,
-    pub until: Instant,
-}
-
-/// How long the toast stays.
-pub const TOAST_TIME: Duration = Duration::from_secs(6);
 
 /// The details' plan note field, which "Plan note…" gives the cursor.
 pub const NOTE_ID: &str = "plan-item-note";
@@ -446,14 +426,17 @@ pub enum Message {
     SetCovers(bool),
     NewPlan,
     NewYear,
+    /// Edit plan: of the plan open, or of one in All plans.
     EditPlan,
+    Edit(String),
+    /// Finish plan, or Reopen plan with false: at once, with the Undo
+    /// toast when it finishes, and leaving the Edit plan dialog open.
+    Finish(String, bool),
     ToggleDone(String),
     AddItem(String),
     /// The All tab's ✓, the menu's "Remove from this plan" and Del: the
     /// entry leaves the open plan at once, with the Undo toast.
     DropItem(String),
-    /// The toast's Undo, and Ctrl+Z while it shows.
-    Undo,
     PoolQuery(String),
     /// The plan page's list was scrolled to this offset.
     Scrolled(f32),
@@ -508,6 +491,8 @@ pub enum Message {
     Save,
     Close,
     DeletePlan,
+    /// Delete plan… in a plan's menu: asks first.
+    AskDelete(String),
     ConfirmDeletePlan,
 }
 
@@ -569,6 +554,13 @@ pub fn update(app: &mut App, message: Message) -> Task<AppMessage> {
                 app.plan_dialog = Some(Dialog::Form(Box::new(PlanForm::edit(plan))));
             }
         }
+        Message::Edit(id) => {
+            state.close_popovers();
+            if let Some(plan) = app.repo.library().plan(&id) {
+                app.plan_dialog = Some(Dialog::Form(Box::new(PlanForm::edit(plan))));
+            }
+        }
+        Message::Finish(id, on) => set_finished(app, id, on),
         Message::ToggleDone(entry) => {
             // Only an item of the plan has a tick: Ctrl+click on a title
             // the All tab lists from outside it does nothing.
@@ -601,29 +593,6 @@ pub fn update(app: &mut App, message: Message) -> Task<AppMessage> {
         Message::DropItem(entry) => {
             if let Some(plan) = app.plans.plan_id().map(str::to_owned) {
                 remove_item(app, &plan, &entry);
-            }
-        }
-        Message::Undo => {
-            if let Some(toast) = app.plans.toast.take() {
-                let entry = toast.item.entry.clone();
-                // A move back: out of the plan it went to, with what its
-                // tick changed.
-                if let Some(to) = toast.moved_to {
-                    app.apply(Operation::RemovePlanItem {
-                        plan: to.clone(),
-                        entry: entry.clone(),
-                    });
-                    if let Some(before) = app.plans.before_done.remove(&(to, entry.clone())) {
-                        app.plans
-                            .before_done
-                            .insert((toast.plan.clone(), entry), before);
-                    }
-                }
-                app.apply(Operation::RestorePlanItem {
-                    plan: toast.plan,
-                    item: toast.item,
-                    after: toast.after,
-                });
             }
         }
         Message::PoolQuery(query) => state.pool_query = query,
@@ -709,6 +678,10 @@ pub fn update(app: &mut App, message: Message) -> Task<AppMessage> {
             {
                 app.plan_dialog = Some(Dialog::Delete { id });
             }
+        }
+        Message::AskDelete(id) => {
+            state.close_popovers();
+            app.plan_dialog = Some(Dialog::Delete { id });
         }
         Message::ConfirmDeletePlan => {
             if let Some(Dialog::Delete { id }) = app.plan_dialog.take() {
@@ -823,6 +796,7 @@ fn save(app: &mut App) -> Task<AppMessage> {
                     seasonal_theme: false,
                     started: false,
                     when: None,
+                    finished: None,
                     items: Vec::new(),
                 },
             };
@@ -833,11 +807,59 @@ fn save(app: &mut App) -> Task<AppMessage> {
             (Operation::AddPlan(plan), id)
         }
     };
+    let edited = matches!(operation, Operation::UpdatePlan(_));
     app.plan_dialog = None;
     app.apply(operation);
-    app.plans.turn_to(Page::Plan(id));
-    app.plans.selected = None;
+    // A plan edited from All plans leaves that page on show.
+    if !(edited && app.plans.page == Page::Overview) {
+        app.plans.turn_to(Page::Plan(id));
+        app.plans.selected = None;
+    }
     Task::none()
+}
+
+/// Finishes the plan today, at any time and whatever is left of it, with
+/// the Undo toast; or reopens it. Its Started switch stays as it is, so a
+/// reopened plan is what it was before.
+fn set_finished(app: &mut App, id: String, on: bool) {
+    let library = app.repo.library();
+    let Some(plan) = (library.plan(&id)).filter(|plan| plan.finished.is_some() != on) else {
+        return;
+    };
+    let text = format!("{} finished", plan.title());
+    app.apply(Operation::SetPlanFinished {
+        plan: id.clone(),
+        finished: on.then_some(app.today),
+    });
+    let undo = Undo::Finished(id);
+    if on {
+        undo::show(app, text, undo);
+    } else if app.toast.as_ref().is_some_and(|toast| toast.undo == undo) {
+        app.toast = None;
+    }
+}
+
+/// The toast's Undo after a removal or a move: the item is put back in
+/// `plan` where it stood, and out of the plan it moved to, with what its
+/// tick changed.
+pub(super) fn put_back(
+    app: &mut App,
+    plan: String,
+    item: PlanItem,
+    after: Option<String>,
+    moved_to: Option<String>,
+) {
+    if let Some(to) = moved_to {
+        let entry = item.entry.clone();
+        app.apply(Operation::RemovePlanItem {
+            plan: to.clone(),
+            entry: entry.clone(),
+        });
+        if let Some(before) = app.plans.before_done.remove(&(to, entry.clone())) {
+            app.plans.before_done.insert((plan.clone(), entry), before);
+        }
+    }
+    app.apply(Operation::RestorePlanItem { plan, item, after });
 }
 
 /// Changes the open plan's look, kept on this device.
@@ -923,14 +945,13 @@ pub fn remove_item(app: &mut App, plan: &str, entry: &str) {
         plan: plan.to_owned(),
         entry: entry.to_owned(),
     });
-    app.plans.toast = Some(Toast {
-        text,
+    let undo = Undo::PlanItem {
         plan: plan.to_owned(),
         item,
         after,
         moved_to: None,
-        until: app.now + TOAST_TIME,
-    });
+    };
+    undo::show(app, text, undo);
 }
 
 /// Moves the entry's item from one plan to another, with its tick,
@@ -953,13 +974,12 @@ pub fn move_item(app: &mut App, from: &str, to: &str, entry: &str) {
     let title = library
         .entry(entry)
         .map_or_else(|| entry.to_owned(), |e| e.title.clone());
-    let toast = Toast {
-        text: format!("Moved {title} to {}", target.title()),
+    let text = format!("Moved {title} to {}", target.title());
+    let undo = Undo::PlanItem {
         plan: from.to_owned(),
         item: item.clone(),
         after,
         moved_to: Some(to.to_owned()),
-        until: app.now + TOAST_TIME,
     };
     if app.plans.page == Page::Plan(from.to_owned()) && app.plans.selected.as_deref() == Some(entry)
     {
@@ -984,7 +1004,7 @@ pub fn move_item(app: &mut App, from: &str, to: &str, entry: &str) {
             .before_done
             .insert((to.to_owned(), entry.to_owned()), before);
     }
-    app.plans.toast = Some(toast);
+    undo::show(app, text, undo);
 }
 
 /// Rewatch (Reread, Replay, Relisten) on or off for the entry's item.
@@ -1241,8 +1261,14 @@ pub fn view(app: &App) -> Element<'_, AppMessage> {
         },
     };
     // The toast and the right-click menu's layer are over everything of
-    // the screen, and there whether or not either shows.
-    iced::widget::stack![page, plan::toast(app), library::menu::layer(app)].into()
+    // the screen, and there whether or not either shows; under a dialog
+    // the toast is over that instead (`screens::view`).
+    let toast = if app.plan_dialog.is_some() {
+        iced::widget::space().into()
+    } else {
+        undo::view(app)
+    };
+    iced::widget::stack![page, toast, library::menu::layer(app)].into()
 }
 
 /// The season a plan shows: its own theme, unless Settings → Plans has
@@ -1312,6 +1338,8 @@ pub fn by_state(app: &App, state: PlanState) -> Vec<&Plan> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use iced::keyboard::Modifiers;
 
     use super::*;
@@ -2011,13 +2039,13 @@ mod tests {
         assert!(app.repo.library().entry(POGUES).is_some(), "in the library");
         assert_eq!(app.plan_dialog.as_ref().map(|_| ()), None, "no dialog");
         assert_eq!(app.plans.selected, None, "its row is gone");
-        let toast = app.plans.toast.clone().expect("the toast");
+        let toast = app.toast.clone().expect("the toast");
         let title = &app.repo.library().entry(POGUES).unwrap().title;
         assert_eq!(toast.text, format!("Removed {title} from Christmas 2026"));
 
-        send(&mut app, Message::Undo);
+        let _ = app.update(AppMessage::Undo);
         assert_eq!(items_of(&app, CHRISTMAS), before);
-        assert_eq!(app.plans.toast, None);
+        assert_eq!(app.toast, None);
 
         // The first item goes back first, and Ctrl+Z is the toast's Undo.
         let first = before[0].entry.clone();
@@ -2036,6 +2064,88 @@ mod tests {
             None,
         ));
         assert_eq!(items_of(&app, CHRISTMAS), before);
+    }
+
+    fn finished(app: &App, plan: &str) -> Option<Date> {
+        app.repo.library().plan(plan).unwrap().finished
+    }
+
+    #[test]
+    fn a_plan_is_finished_and_reopened_from_its_menu_at_once() {
+        let mut app = app();
+        let target = library::menu::Target::Plan(CHRISTMAS.into());
+        let run = |app: &mut App, action| {
+            let open = library::Message::OpenMenu(target.clone());
+            let _ = app.update(menu_message(open));
+            assert!(app.library.menu.is_some());
+            let _ = app.update(menu_message(library::Message::Menu(action)));
+        };
+        let (head, rows) = labels(&app, &target);
+        assert_eq!(head, "Christmas 2026");
+        let order = ["Open", "Edit plan…", "Finish plan", "-", "Delete plan…"];
+        assert_eq!(rows, order);
+        // With items left, and before it has started.
+        run(&mut app, library::menu::Action::FinishPlan(true));
+        assert_eq!(finished(&app, CHRISTMAS), Some(app.today));
+        assert!(app.plan_dialog.is_none(), "nothing asks first");
+        assert_eq!(app.plans.page, Page::Overview);
+        assert_eq!(app.toast.as_ref().unwrap().text, "Christmas 2026 finished");
+        assert_eq!(by_state(&app, PlanState::Finished).len(), 2);
+        assert!(labels(&app, &target).1.contains(&"Reopen plan".to_owned()));
+        let _ = app.update(AppMessage::Undo);
+        assert_eq!(finished(&app, CHRISTMAS), None);
+        // Reopen has no toast of its own, and takes the finish's away.
+        run(&mut app, library::menu::Action::FinishPlan(true));
+        run(&mut app, library::menu::Action::FinishPlan(false));
+        assert_eq!(finished(&app, CHRISTMAS), None);
+        assert_eq!(app.toast, None);
+        // Edit opens the dialog, and saving stays on All plans.
+        run(&mut app, library::menu::Action::Edit);
+        assert!(matches!(&app.plan_dialog, Some(Dialog::Form(form))
+            if form.editing.as_deref() == Some(CHRISTMAS)));
+        send(&mut app, Message::Save);
+        assert_eq!(app.plans.page, Page::Overview);
+        // Delete still asks.
+        run(&mut app, library::menu::Action::Delete);
+        assert!(app.repo.library().plan(CHRISTMAS).is_some());
+        send(&mut app, Message::ConfirmDeletePlan);
+        assert!(app.repo.library().plan(CHRISTMAS).is_none());
+    }
+
+    #[test]
+    fn finish_in_the_edit_dialog_acts_at_once_and_a_save_keeps_it() {
+        let mut app = app();
+        send(&mut app, Message::ShowPlan(CHRISTMAS.into()));
+        let has = |app: &App, words: &str| {
+            let size = iced::Size::new(1600.0, 900.0);
+            let mut ui = iced_test::Simulator::with_size(crate::app::settings(), size, app.view());
+            ui.find(words).is_ok()
+        };
+        assert!(has(&app, "Finish plan"), "in the header");
+        send(&mut app, Message::EditPlan);
+        send(&mut app, Message::Name("Xmas".into()));
+        assert!(has(&app, "Started"));
+        send(&mut app, Message::Finish(CHRISTMAS.into(), true));
+        assert!(
+            matches!(app.plan_dialog, Some(Dialog::Form(_))),
+            "still open"
+        );
+        assert!(has(&app, "Christmas 2026 finished"), "over the dialog");
+        assert!(!has(&app, "Started"));
+        send(&mut app, Message::Save);
+        let plan = app.repo.library().plan(CHRISTMAS).unwrap();
+        assert_eq!(
+            (plan.name.as_str(), plan.finished),
+            ("Xmas", Some(app.today))
+        );
+        assert!(has(&app, "Finished Oct 19"), "the header's pill");
+        assert!(has(&app, "Reopen plan"));
+        // A tick changes nothing about it.
+        let first = plan.items[0].entry.clone();
+        send(&mut app, Message::ToggleDone(first));
+        assert_eq!(finished(&app, CHRISTMAS), Some(app.today));
+        send(&mut app, Message::ShowOverview);
+        assert!(has(&app, "Finished Oct 19 · Linked to #christmas"));
     }
 
     #[test]
@@ -2078,22 +2188,22 @@ mod tests {
         let start = Instant::now();
         let _ = app.update_at(AppMessage::Plans(Message::DropItem(KLAUS.into())), start);
         let _ = app.update_at(AppMessage::Tick, start + Duration::from_secs(5));
-        assert!(app.plans.toast.is_some());
+        assert!(app.toast.is_some());
         let _ = app.update_at(
             AppMessage::Plans(Message::DropItem(POGUES.into())),
             start + Duration::from_secs(5),
         );
-        let toast = app.plans.toast.clone().unwrap();
-        assert_eq!(toast.item.entry, POGUES);
+        let toast = app.toast.clone().unwrap();
+        assert!(matches!(toast.undo, Undo::PlanItem { item, .. } if item.entry == POGUES));
         let _ = app.update_at(AppMessage::Tick, start + Duration::from_secs(10));
-        assert!(app.plans.toast.is_some(), "six seconds from the second");
+        assert!(app.toast.is_some(), "six seconds from the second");
         let _ = app.update_at(AppMessage::Tick, start + Duration::from_secs(12));
-        assert_eq!(app.plans.toast, None);
+        assert_eq!(app.toast, None);
         // The plan-only choice of Delete… removes with the toast too.
         send(&mut app, Message::RemoveItem("movies/die-hard-1988".into()));
         assert!(matches!(app.plan_dialog, Some(Dialog::Remove { .. })));
         send(&mut app, Message::RemoveFromPlan);
-        assert!(app.plans.toast.is_some());
+        assert!(app.toast.is_some());
     }
 
     #[test]
@@ -2124,7 +2234,7 @@ mod tests {
         send(&mut app, Message::Select(inside.clone()));
         send(&mut app, Message::DropItem(inside.clone()));
         assert!(!in_plan(&app, &inside));
-        assert!(app.plans.toast.is_some());
+        assert!(app.toast.is_some());
         assert_eq!(app.plans.selected.as_deref(), Some(inside.as_str()));
         assert_eq!(app.plan_dialog.as_ref().map(|_| ()), None);
         // The + puts it back in, and another one in.
@@ -2226,7 +2336,7 @@ mod tests {
         send(&mut app, Message::Close);
         run(&mut app, Action::PlanRemove);
         assert_eq!(klaus(&app), None);
-        assert!(app.plans.toast.is_some());
+        assert!(app.toast.is_some());
         assert_eq!(app.plan_dialog.as_ref().map(|_| ()), None);
         // The library's own menu does not open here, nor a plan row's there.
         let _ = app.update(menu_message(library::Message::OpenMenu(
@@ -2287,7 +2397,7 @@ mod tests {
         assert_eq!(moved.len(), halloween.len() + 1);
         assert_eq!(moved.last(), Some(&item));
         assert_eq!(app.plans.selected, None);
-        let toast = app.plans.toast.clone().expect("the toast");
+        let toast = app.toast.clone().expect("the toast");
         assert_eq!(toast.text, "Moved Klaus to Halloween 2026");
     }
 
@@ -2323,10 +2433,10 @@ mod tests {
 
         move_it(&mut app, start);
         assert_eq!(items_of(&app, "halloween-2026").last(), Some(&item));
-        send(&mut app, Message::Undo);
+        let _ = app.update(AppMessage::Undo);
         assert_eq!(items_of(&app, CHRISTMAS), christmas);
         assert_eq!(items_of(&app, "halloween-2026"), halloween);
-        assert_eq!(app.plans.toast, None);
+        assert_eq!(app.toast, None);
 
         // Ctrl+Z is the toast's Undo, for its six seconds.
         move_it(&mut app, start);
@@ -2342,7 +2452,7 @@ mod tests {
         assert_eq!(items_of(&app, "halloween-2026"), halloween);
         move_it(&mut app, start);
         let _ = app.update_at(ctrl_z(), start + Duration::from_secs(7));
-        assert_eq!(app.plans.toast, None);
+        assert_eq!(app.toast, None);
         assert_eq!(items_of(&app, "halloween-2026").last(), Some(&item));
         assert!(items_of(&app, CHRISTMAS).iter().all(|i| i.entry != KLAUS));
     }
@@ -2374,7 +2484,7 @@ mod tests {
         assert_eq!(klaus(&app).map(|i| i.done), Some(false));
         key(&mut app, Named::Delete);
         assert_eq!(klaus(&app), None);
-        assert!(app.plans.toast.is_some());
+        assert!(app.toast.is_some());
         // On All the row is still there: Ins puts it back, Del takes it out.
         send(&mut app, Message::ShowCollection(CHRISTMAS.into()));
         send(&mut app, Message::Select(KLAUS.into()));
@@ -2546,7 +2656,7 @@ mod tests {
         let mut app = app();
         send(&mut app, Message::ShowPlan(CHRISTMAS.into()));
         send(&mut app, Message::DropItem(KLAUS.into()));
-        let words = app.plans.toast.as_ref().unwrap().text.clone();
+        let words = app.toast.as_ref().unwrap().text.clone();
         let places = |app: &App, words: &str| {
             let mut ui = iced_test::Simulator::with_size(
                 crate::app::settings(),
@@ -2569,7 +2679,7 @@ mod tests {
             assert!((undo.x - 10.0 - (message.x + message.width) - 10.0).abs() < 1.0);
         }
         app.plans.unpinned = false;
-        app.plans.toast.as_mut().unwrap().text = "Removed a very long title ".repeat(12);
+        app.toast.as_mut().unwrap().text = "Removed a very long title ".repeat(12);
         let mut ui = iced_test::Simulator::with_size(
             crate::app::settings(),
             crate::app::WINDOW_SIZE,

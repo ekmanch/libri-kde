@@ -1835,6 +1835,7 @@
       "timeline": false,
       "seasonal_theme": true,
       "started": true,
+      "finished": "2025-11-01",
       "items": [
         {
           "entry": "shows/the-haunting-of-hill-house-2018",

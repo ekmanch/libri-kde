@@ -1,5 +1,5 @@
 //! One plan: the seasonal banner, the header (year menu, state, dates,
-//! This plan or All, View, Edit plan, the panel button) and the progress
+//! This plan or All, View, Finish plan, Edit plan, the panel button) and the progress
 //! row, the same on both tabs so nothing moves between them; under them
 //! the list (the checklist or the timeline, or on All everything with the
 //! plan's tags) and the details panel, the library's: pinned beside the
@@ -194,15 +194,15 @@ fn header<'a>(
         needed += 12.0 + ui::text_width(&year.to_string(), 17.0, font::SEMIBOLD) + 4.0 + 15.0 + 8.0;
         needed += 12.0;
     }
-    let state_label = rules::plan_state(plan, app.today).label();
-    title = title.push(pill(state_label, tokens));
-    needed += ui::text_width(state_label, 12.0, font::SEMIBOLD) + 20.0 + 12.0;
+    let state_label = rules::state_label(plan, app.today);
+    title = title.push(pill(state_label.clone(), tokens));
+    needed += ui::text_width(&state_label, 12.0, font::SEMIBOLD) + 20.0 + 12.0;
     let dates = rules::date_span(plan)
         .map(|s| rules::format_when(s, plan.year))
         .unwrap_or_default();
     needed += ui::text_width(&dates, 13.0, font::REGULAR) + 12.0;
     title = title.push(ui::figure(dates, 13.0, tokens.sub));
-    // The scope tabs, View, Edit plan and the panel button: beside the
+    // The scope tabs, View, Finish plan, Edit plan and the panel button: beside the
     // title, or on a row of their own when the window is narrow.
     let mut actions = Row::new().spacing(12).align_y(Center);
     if !plan.tags.is_empty() {
@@ -237,6 +237,15 @@ fn header<'a>(
                 .align(Align::End)
                 .on_dismiss(msg(Message::ClosePopup)),
         )
+        .push(ui::labeled_button(
+            rules::finish_label(plan),
+            ButtonKind::Outline,
+            *tokens,
+            Some(msg(Message::Finish(
+                plan.id.clone(),
+                plan.finished.is_none(),
+            ))),
+        ))
         .push(ui::labeled_button(
             "Edit plan",
             ButtonKind::Outline,
@@ -287,9 +296,9 @@ fn header<'a>(
         .into()
 }
 
-/// About what View, Edit plan and the panel button take in the title row,
-/// with the gaps between them.
-const ACTIONS_WIDTH: f32 = 96.0 + 12.0 + 92.0 + 12.0 + 38.0;
+/// About what View, Finish plan, Edit plan and the panel button take in
+/// the title row, with the gaps between them.
+const ACTIONS_WIDTH: f32 = 96.0 + 12.0 + 108.0 + 12.0 + 92.0 + 12.0 + 38.0;
 
 /// The year chip: the other years of the same plan, then "New year…",
 /// which copies this plan to the year after.
@@ -329,7 +338,7 @@ fn year_menu<'a>(
         let mut items = Column::new();
         for other in rules::plan_years(library, plan) {
             let label = other.year.map(|y| y.to_string()).unwrap_or_default();
-            let state = rules::plan_state(other, app.today).label();
+            let state = rules::state_label(other, app.today);
             items = items.push(
                 button(
                     row![
@@ -982,29 +991,6 @@ fn in_plan_toggle<'a>(tokens: &Tokens, on_press: AppMessage) -> Element<'a, AppM
             }
         })
         .focusable(7.0, &tokens)
-}
-
-/// The Undo toast at the foot of the plan screen, in the middle of the
-/// plan's content (beside the pinned panel, not under it): what was
-/// removed, cut short where there is no room for it, and Undo in the
-/// link color (`ui::toast`).
-pub(super) fn toast<'a>(app: &'a App) -> Element<'a, AppMessage> {
-    let Some(toast) = &app.plans.toast else {
-        return space().into();
-    };
-    let tokens = app.tokens();
-    let content = match app.plans.page {
-        Page::Overview => shell::content_width(app, 0.0),
-        Page::Plan(_) | Page::Collection(_) => super::list_width(app),
-    };
-    let beside = shell::content_width(app, 0.0) - content;
-    ui::toast(
-        &toast.text,
-        ("Undo", msg(Message::Undo)),
-        None,
-        (shell::SIDEBAR_WIDTH, content, beside),
-        &tokens,
-    )
 }
 
 /// "Add to this plan": entries with the plan's tags not in it yet (wanted

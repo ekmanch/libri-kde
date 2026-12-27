@@ -86,6 +86,34 @@ mod tests {
         assert_eq!(encode(&cleared), fixtures::LIBRARY_JSON);
     }
 
+    /// The day a plan was finished stands after its dates, and only while
+    /// it is finished.
+    #[test]
+    fn a_plans_finished_day_is_written_after_its_dates_and_only_while_set() {
+        use crate::model::{Date, PlanWhen};
+        let mut library = decode(fixtures::LIBRARY_JSON).unwrap();
+        let plan = |library: &crate::model::Library, id: &str| library.plan(id).unwrap().clone();
+        let day = Date::parse("2025-11-01");
+        assert_eq!(plan(&library, "halloween-2025").finished, day);
+        assert_eq!(plan(&library, "halloween-2026").finished, None);
+        assert_eq!(fixtures::LIBRARY_JSON.matches("\"finished\"").count(), 1);
+        let found = library.plans.iter_mut();
+        let found = found
+            .into_iter()
+            .find(|p| p.id == "halloween-2025")
+            .unwrap();
+        found.when = Some(PlanWhen {
+            from: Date::parse("2025-10-01").unwrap(),
+            to: Date::parse("2025-10-31").unwrap(),
+        });
+        let encoded = encode(&library);
+        assert!(encoded.contains(
+            "        \"to\": \"2025-10-31\"\n      },\n      \"finished\": \"2025-11-01\",\n      \
+             \"items\": ["
+        ));
+        assert_eq!(decode(&encoded).unwrap(), library);
+    }
+
     /// An album from before discs loads as it is and saves to the same
     /// bytes, its tracks without a disc or a work; one with them has every
     /// key in its place.

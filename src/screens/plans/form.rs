@@ -28,6 +28,8 @@ pub fn view<'a>(app: &'a App, form: &'a PlanForm) -> Element<'a, AppMessage> {
     } else {
         "New plan"
     };
+    let editing = form.editing.as_deref();
+    let editing = editing.and_then(|id| app.repo.library().plan(id));
     let mut body = Column::new().spacing(18);
 
     let name = ui::labeled(
@@ -59,9 +61,11 @@ pub fn view<'a>(app: &'a App, form: &'a PlanForm) -> Element<'a, AppMessage> {
     body = body.push(row![container(name).width(Fill), year].spacing(12));
     body = body.push(dates(app, form, &tokens));
 
-    if form.editing.is_some() {
+    // Started says nothing of a plan that is finished, until it is
+    // reopened.
+    if editing.is_some_and(|plan| plan.finished.is_none()) {
         let help = if form.started {
-            "Active. Stays active after its end date until every entry is done or removed."
+            "Active. Stays active until you finish it, also after its end date."
         } else {
             "Not started. Turns on by itself when the plan's first date comes."
         };
@@ -142,6 +146,15 @@ pub fn view<'a>(app: &'a App, form: &'a PlanForm) -> Element<'a, AppMessage> {
             ButtonKind::Destructive,
             tokens,
             Some(msg(Message::DeletePlan)),
+        ));
+    }
+    if let Some(plan) = editing {
+        let finish = Message::Finish(plan.id.clone(), plan.finished.is_none());
+        footer = footer.push(ui::labeled_button(
+            rules::finish_label(plan),
+            ButtonKind::Outline,
+            tokens,
+            Some(msg(finish)),
         ));
     }
     let save = if form.editing.is_some() {
@@ -255,8 +268,8 @@ fn dates<'a>(app: &'a App, form: &'a PlanForm, tokens: &Tokens) -> Element<'a, A
         label("Dates", true, tokens),
         field,
         help_text(
-            "When the plan runs. It starts by itself on the first day and counts as finished \
-             after the last one once everything is done. Leave empty to use the titles' dates.",
+            "When the plan runs. It starts by itself on the first day and stays active until \
+             you finish it. Leave empty to use the titles' dates.",
             tokens
         ),
     ]
@@ -333,7 +346,7 @@ fn source_row<'a>(plan: &'a Plan, on: bool, app: &App, tokens: &Tokens) -> Eleme
         row![
             radio,
             text(plan.title()).size(14).width(Fill),
-            text(rules::plan_state(plan, app.today).label())
+            text(rules::state_label(plan, app.today))
                 .size(12.5)
                 .color(tokens.sub),
         ]
