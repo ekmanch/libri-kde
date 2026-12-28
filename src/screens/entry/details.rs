@@ -1101,7 +1101,10 @@ fn in_plan<'a>(
     if plan.timeline {
         let open = app.plans.when_open;
         let (label, color) = match item.when {
-            Some(when) => (crate::plans::format_when(when, plan.year), tokens.text),
+            Some(when) => {
+                let year = crate::plans::dates_year(plan.year, app.today);
+                (crate::plans::format_when(when, year), tokens.text)
+            }
             None => ("Whenever".to_owned(), tokens.sub),
         };
         let tokens_copy = *tokens;

@@ -1156,6 +1156,26 @@ impl App {
         if let Some(planned) = planned {
             self.library_changed_under_released(&planned);
         }
+        self.start_due_plans();
+    }
+
+    /// Turns Started on for the plans whose first date has come, as the
+    /// phone does, so the switch in `library.json` always shows the real
+    /// state: after a change, after a round of the sync, and when the day
+    /// is read again. Changes nothing when none is due.
+    fn start_due_plans(&mut self) {
+        if self.loading {
+            return;
+        }
+        let due = crate::plans::due_starts(self.repo.library(), self.today);
+        if due.is_empty() {
+            return;
+        }
+        let start = |plan| Operation::SetPlanStarted {
+            plan,
+            started: true,
+        };
+        self.apply_all(due.into_iter().map(start).collect());
     }
 
     // Just released (`just_released`, `shared`): the open that lists what
@@ -1267,6 +1287,7 @@ impl App {
     fn refresh_today(&mut self) {
         if !self.mock {
             self.today = Timestamp::now().local_date();
+            self.start_due_plans();
         }
     }
 
@@ -2344,6 +2365,7 @@ impl App {
                 self.loading = false;
                 self.screen = Screen::Library;
             }
+            self.start_due_plans();
             return listing;
         };
         // What a save sends is on disk first, with the queue it is from.
@@ -6249,6 +6271,39 @@ mod tests {
         let _ = app.photo_found(work("Can"), Err(lookup::Failure::other("500")));
         assert!(!app.photos.none_passed_over());
         assert!(app.photos.tried_now().contains("can"));
+    }
+
+    /// `started: true` is saved on a plan's first date, once, and a
+    /// finished plan is left alone.
+    #[test]
+    fn a_plan_is_started_on_its_first_date() {
+        let mut app = App::new(Screen::Library);
+        let day = |text| crate::model::Date::parse(text).unwrap();
+        let id = "christmas-2026";
+        let mut plan = app.repo.library().plan(id).unwrap().clone();
+        plan.when = Some(crate::model::PlanWhen {
+            from: day("2026-12-01"),
+            to: day("2026-12-24"),
+        });
+        app.today = day("2026-11-30");
+        app.apply(Operation::UpdatePlan(plan.clone()));
+        app.start_due_plans();
+        assert!(!app.repo.library().plan(id).unwrap().started);
+
+        app.today = day("2026-12-01");
+        app.apply(Operation::SetPlanFinished {
+            plan: id.into(),
+            finished: Some(app.today),
+        });
+        assert!(!app.repo.library().plan(id).unwrap().started);
+        app.apply(Operation::SetPlanFinished {
+            plan: id.into(),
+            finished: None,
+        });
+        assert!(app.repo.library().plan(id).unwrap().started);
+        // A plan saved with a first date already past starts at once.
+        app.apply(Operation::UpdatePlan(plan));
+        assert!(app.repo.library().plan(id).unwrap().started);
     }
 
     #[test]

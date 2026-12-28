@@ -192,7 +192,10 @@ pub fn view<'a>(app: &'a App, form: &'a PlanForm) -> Element<'a, AppMessage> {
 fn dates<'a>(app: &'a App, form: &'a PlanForm, tokens: &Tokens) -> Element<'a, AppMessage> {
     let t = *tokens;
     let (value, color) = match form.when {
-        Some(when) => (rules::format_when(when, form.year()), tokens.text),
+        Some(when) => (
+            rules::format_when(when, rules::dates_year(form.year(), app.today)),
+            tokens.text,
+        ),
         None => ("Pick dates".to_owned(), tokens.sub),
     };
     let field = button(

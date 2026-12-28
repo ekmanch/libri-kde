@@ -66,6 +66,10 @@ pub fn encode(operation: &Operation) -> Value {
         ),
         Operation::AddPlan(plan) => ("addPlan", json!({ "plan": plan })),
         Operation::UpdatePlan(plan) => ("updatePlan", json!({ "plan": plan })),
+        Operation::SetPlanStarted { plan, started } => (
+            "setPlanStarted",
+            json!({ "planId": plan, "started": started }),
+        ),
         Operation::SetPlanFinished { plan, finished } => (
             "setPlanFinished",
             json!({ "planId": plan, "finished": finished }),
@@ -289,6 +293,10 @@ pub fn decode(value: &Value) -> Result<Operation, String> {
         },
         "addPlan" => Operation::AddPlan(field::<Plan>(op, value, "plan")?),
         "updatePlan" => Operation::UpdatePlan(field::<Plan>(op, value, "plan")?),
+        "setPlanStarted" => Operation::SetPlanStarted {
+            plan: string("planId")?,
+            started: field::<bool>(op, value, "started")?,
+        },
         "setPlanFinished" => Operation::SetPlanFinished {
             plan: string("planId")?,
             finished: field::<Option<Date>>(op, value, "finished")?,
@@ -460,6 +468,10 @@ mod tests {
             },
             Operation::AddPlan(plan.clone()),
             Operation::UpdatePlan(plan.clone()),
+            Operation::SetPlanStarted {
+                plan: plan.id.clone(),
+                started: true,
+            },
             Operation::SetPlanFinished {
                 plan: plan.id.clone(),
                 finished: Date::parse("2026-12-27"),

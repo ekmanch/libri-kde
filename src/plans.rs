@@ -41,9 +41,25 @@ pub fn plan_state(plan: &Plan, today: Date) -> PlanState {
 /// "Finished Nov 1", with the year when it is not the plan's.
 pub fn state_label(plan: &Plan, today: Date) -> String {
     match plan.finished {
-        Some(day) => format!("Finished {}", with_year(day, month_day(day), plan.year)),
+        Some(day) => format!(
+            "Finished {}",
+            with_year(day, month_day(day), dates_year(plan.year, today))
+        ),
         None => plan_state(plan, today).label().to_owned(),
     }
+}
+
+/// The plans whose Started switch turns on because their first date has
+/// come, by id (the phone's `dueStarts`), so the switch always shows the
+/// real state. A finished plan is left alone.
+pub fn due_starts(library: &Library, today: Date) -> Vec<String> {
+    library
+        .plans
+        .iter()
+        .filter(|plan| !plan.started && plan.finished.is_none())
+        .filter(|plan| plan.first_date().is_some_and(|first| first <= today))
+        .map(|plan| plan.id.clone())
+        .collect()
 }
 
 /// "Finish plan", or "Reopen plan" on a finished one.
@@ -237,6 +253,12 @@ pub fn date_span(plan: &Plan) -> Option<PlanWhen> {
     plan.span()
 }
 
+/// The plan's dates as its header and the plans list write them, "Dec
+/// 1–24" (the phone's `formatPlanDates`); none without any.
+pub fn dates_label(plan: &Plan, today: Date) -> Option<String> {
+    date_span(plan).map(|span| format_when(span, dates_year(plan.year, today)))
+}
+
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
@@ -250,6 +272,12 @@ pub fn month_day(date: Date) -> String {
 /// "Sat Oct 17".
 pub fn weekday_day(date: Date) -> String {
     format!("{} {}", WEEKDAYS[date.weekday()], month_day(date))
+}
+
+/// The year a plan's dates are read against: its own, or this year for a
+/// plan without one. Dates in another year are written with theirs.
+pub fn dates_year(plan_year: Option<i32>, today: Date) -> Option<i32> {
+    plan_year.or(Some(i32::from(today.year)))
 }
 
 /// `text`, with the date's year after it when that is not `year`.
@@ -313,6 +341,7 @@ pub struct TimelineGroup<'a> {
 /// day and Later by date, then Whenever. Inside a bucket items follow the
 /// type order, then their date, then the plan's order.
 pub fn timeline<'a>(plan: &'a Plan, library: &Library, today: Date) -> Vec<TimelineGroup<'a>> {
+    let year = dates_year(plan.year, today);
     let week_start = today.add_days(-(today.weekday() as i64));
     let week_end = week_start.add_days(6);
     let last_week_start = week_start.add_days(-7);
@@ -373,7 +402,7 @@ pub fn timeline<'a>(plan: &'a Plan, library: &Library, today: Date) -> Vec<Timel
             .filter_map(|i| i.when.map(|w| w.to))
             .max()
             .expect("dated");
-        format_when(PlanWhen { from, to }, plan.year)
+        format_when(PlanWhen { from, to }, year)
     };
     let group = |title: &str, dates: String, state, items| TimelineGroup {
         title: title.to_owned(),
@@ -405,7 +434,7 @@ pub fn timeline<'a>(plan: &'a Plan, library: &Library, today: Date) -> Vec<Timel
                 from: week_start,
                 to: week_end,
             },
-            plan.year,
+            year,
         );
         groups.push(group(
             "This week",
@@ -682,6 +711,108 @@ mod tests {
             format_when(when("2027-01-02", "2027-01-02"), Some(2026)),
             "Sat Jan 2 2027"
         );
+    }
+
+    /// The cases both apps run: where a plan stands, when it starts by
+    /// itself, finishing and reopening it, what a copy takes over and how
+    /// its dates read.
+    #[test]
+    fn plans_follow_the_shared_cases() {
+        use crate::repo::Operation;
+        use serde_json::Value;
+
+        fn read<T: serde::de::DeserializeOwned>(value: &Value) -> T {
+            serde_json::from_value(value.clone()).unwrap_or_else(|e| panic!("{e}: {value}"))
+        }
+        let cases = crate::fixtures::shared_cases("plans.json");
+        let list = |value: &Value, key: &str| value[key].as_array().unwrap().clone();
+        let state = |value: &Value| match value.as_str().unwrap() {
+            "active" => PlanState::Active,
+            "not_started" => PlanState::NotStarted,
+            "finished" => PlanState::Finished,
+            other => panic!("no state {other}"),
+        };
+        let holding = |plan: Plan| {
+            let mut library = library();
+            library.plans = vec![plan];
+            library
+        };
+
+        for case in list(&cases, "states") {
+            let plan: Plan = read(&case["plan"]);
+            for on in list(&case, "on") {
+                let (today, name) = (read(&on["today"]), &case["name"]);
+                assert_eq!(
+                    plan_state(&plan, today),
+                    state(&on["state"]),
+                    "{name}: {on}"
+                );
+                assert_eq!(state_label(&plan, today), on["label"], "{name}: {on}");
+                let starts = !due_starts(&holding(plan.clone()), today).is_empty();
+                assert_eq!(starts, on["starts"], "{name}: {on}");
+            }
+        }
+        for case in list(&cases, "steps") {
+            let mut library = holding(read(&case["plan"]));
+            let mut today = date("2026-10-19");
+            for step in list(&case, "steps") {
+                let (key, value) = step["do"].as_object().unwrap().iter().next().unwrap();
+                let set = |plan: String, started| Operation::SetPlanStarted { plan, started };
+                let operations = match key.as_str() {
+                    "open" => {
+                        today = read(value);
+                        let due = due_starts(&library, today).into_iter();
+                        due.map(|plan| set(plan, true)).collect()
+                    }
+                    "start" => vec![set("p".into(), read(value))],
+                    "finish" => vec![Operation::SetPlanFinished {
+                        plan: "p".into(),
+                        finished: read(value),
+                    }],
+                    other => panic!("no step {other}"),
+                };
+                for operation in operations {
+                    operation.apply_to(&mut library).unwrap();
+                }
+                let (plan, name) = (library.plan("p").unwrap(), &case["name"]);
+                assert_eq!(plan.started, step["started"], "{name}: {step}");
+                assert_eq!(plan.finished, read(&step["finished"]), "{name}: {step}");
+                assert_eq!(
+                    plan_state(plan, today),
+                    state(&step["state"]),
+                    "{name}: {step}"
+                );
+            }
+        }
+        for case in list(&cases, "copies") {
+            let source: Plan = read(&case["plan"]);
+            let copy = copy_plan(&source, "copy".into(), "Copy".into(), read(&case["year"]));
+            assert_eq!(copy, read::<Plan>(&case["copy"]), "{}", case["name"]);
+        }
+        for case in list(&cases, "dates") {
+            let label = dates_label(&read(&case["plan"]), read(&case["today"]));
+            assert_eq!(
+                label,
+                read::<Option<String>>(&case["text"]),
+                "{}",
+                case["name"]
+            );
+        }
+        for case in list(&cases, "timeline") {
+            let plan: Plan = read(&case["plan"]);
+            for on in list(&case, "on") {
+                let groups: Vec<(String, Vec<String>)> =
+                    timeline(&plan, &library(), read(&on["today"]))
+                        .into_iter()
+                        .map(|group| {
+                            let items = group.items.iter().map(|item| item.entry.clone());
+                            (group.title, items.collect())
+                        })
+                        .collect();
+                let expected: Vec<(String, Vec<String>)> = read(&on["groups"]);
+                assert_eq!(groups, expected, "{}: {on}", case["name"]);
+            }
+        }
     }
 
     #[test]

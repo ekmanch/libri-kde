@@ -197,9 +197,7 @@ fn header<'a>(
     let state_label = rules::state_label(plan, app.today);
     title = title.push(pill(state_label.clone(), tokens));
     needed += ui::text_width(&state_label, 12.0, font::SEMIBOLD) + 20.0 + 12.0;
-    let dates = rules::date_span(plan)
-        .map(|s| rules::format_when(s, plan.year))
-        .unwrap_or_default();
+    let dates = rules::dates_label(plan, app.today).unwrap_or_default();
     needed += ui::text_width(&dates, 13.0, font::REGULAR) + 12.0;
     title = title.push(ui::figure(dates, 13.0, tokens.sub));
     // The scope tabs, View, Finish plan, Edit plan and the panel button: beside the
@@ -769,7 +767,7 @@ fn timeline<'a>(
             .height(Fill);
         let items = Column::with_children(group.items.iter().filter_map(|item| {
             let entry = library.entry(&item.entry)?;
-            Some(timeline_item(app, item, entry, covers, tokens))
+            Some(timeline_item(app, plan, item, entry, covers, tokens))
         }))
         .spacing(6)
         .padding([6, 0])
@@ -784,6 +782,7 @@ fn timeline<'a>(
 
 fn timeline_item<'a>(
     app: &'a App,
+    plan: &Plan,
     item: &'a PlanItem,
     entry: &'a Entry,
     covers: bool,
@@ -791,7 +790,7 @@ fn timeline_item<'a>(
 ) -> Element<'a, AppMessage> {
     let when = item
         .when
-        .map(|w| rules::format_when(w, None))
+        .map(|w| rules::format_when(w, rules::dates_year(plan.year, app.today)))
         .unwrap_or_default();
     let mut content = Row::new().spacing(12).align_y(Center);
     if covers {

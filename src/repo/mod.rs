@@ -129,12 +129,18 @@ pub enum Operation {
     AddPlan(Plan),
     /// Replaces the plan with the same id, in place.
     UpdatePlan(Plan),
-    /// Removes the plan; its entries stay in the library.
+    /// The Started switch, which the app turns on by itself on the plan's
+    /// first date (`plans::due_starts`).
+    SetPlanStarted {
+        plan: String,
+        started: bool,
+    },
     /// "Finish plan" with the day, or "Reopen plan" with none.
     SetPlanFinished {
         plan: String,
         finished: Option<Date>,
     },
+    /// Removes the plan; its entries stay in the library.
     DeletePlan {
         id: String,
     },
@@ -368,6 +374,13 @@ impl Operation {
             ),
             Operation::AddPlan(plan) => format!("Add the plan {}", plan.title()),
             Operation::UpdatePlan(plan) => format!("Edit the plan {}", plan.title()),
+            Operation::SetPlanStarted { plan, started } => {
+                if *started {
+                    format!("Start {}", plan_title(plan))
+                } else {
+                    format!("Mark {} as not started", plan_title(plan))
+                }
+            }
             Operation::SetPlanFinished { plan, finished } => {
                 let verb = if finished.is_some() {
                     "Finish"
@@ -623,6 +636,9 @@ impl Operation {
                 let id = plan.id.clone();
                 *plan_mut(library, &id)? = plan;
                 library.remove_unused_tags();
+            }
+            Operation::SetPlanStarted { plan, started } => {
+                plan_mut(library, &plan)?.started = started;
             }
             Operation::SetPlanFinished { plan, finished } => {
                 plan_mut(library, &plan)?.finished = finished;

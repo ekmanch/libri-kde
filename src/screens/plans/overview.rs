@@ -6,7 +6,7 @@ use iced::{Background, Border, Center, Color, Element, Fill, Padding, Shadow, Ve
 
 use super::Message;
 use crate::app::{App, Message as AppMessage};
-use crate::model::Plan;
+use crate::model::{Date, Plan};
 use crate::plans::{self as rules, PlanState, Season};
 use crate::screens::library::menu::{self, Target};
 use crate::screens::shell::shell;
@@ -124,11 +124,8 @@ pub fn plan_progress(app: &App, plan: &Plan, tokens: &Tokens) -> Color {
 }
 
 /// "Oct 1–31", or what the plan holds when it has no dates.
-pub fn dates_or_subtitle(plan: &Plan) -> String {
-    match rules::date_span(plan) {
-        Some(span) => rules::format_when(span, plan.year),
-        None => rules::subtitle(plan),
-    }
+pub fn dates_or_subtitle(plan: &Plan, today: Date) -> String {
+    rules::dates_label(plan, today).unwrap_or_else(|| rules::subtitle(plan))
 }
 
 pub fn card_style(tokens: &Tokens, radius: f32) -> container::Style {
@@ -182,7 +179,7 @@ fn card<'a>(app: &'a App, plan: &'a Plan, tokens: &Tokens) -> Element<'a, AppMes
         }
     };
     let state = rules::plan_state(plan, app.today);
-    let mut meta = dates_or_subtitle(plan);
+    let mut meta = dates_or_subtitle(plan, app.today);
     let next: Vec<&str> = plan
         .items
         .iter()
