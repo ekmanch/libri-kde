@@ -23,8 +23,8 @@ pub const EMPTY: &str =
 /// Decodes `library.json` text. Tag categories come back in category order
 /// whatever order the file had them in, so the next save moves them.
 /// `null` is a missing key and `8.0` is 8 (`lenient`); a value that
-/// cannot be right, such as a day that does not exist, is an error that
-/// names the entry or the plan it is in.
+/// cannot be right, such as a day that does not exist or a rating of 11,
+/// is an error that names the entry or the plan it is in.
 pub fn decode(text: &str) -> Result<Library, serde_json::Error> {
     if !text.trim_start().starts_with('{') {
         // Serde would read a list as the object's fields in order.

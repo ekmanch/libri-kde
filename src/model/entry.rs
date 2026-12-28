@@ -193,7 +193,7 @@ pub struct Entry {
     pub creator: Option<String>,
     pub status: EntryStatus,
     /// 1 to 10.
-    #[serde(default, deserialize_with = "lenient::maybe_whole")]
+    #[serde(default, deserialize_with = "lenient::rating")]
     pub rating: Option<u8>,
     #[serde(default, deserialize_with = "lenient::or_default")]
     pub tags: Vec<String>,
@@ -487,7 +487,7 @@ pub struct Track {
     /// 1 to 10.
     #[serde(
         default,
-        deserialize_with = "lenient::maybe_whole",
+        deserialize_with = "lenient::rating",
         skip_serializing_if = "Option::is_none"
     )]
     pub rating: Option<u8>,

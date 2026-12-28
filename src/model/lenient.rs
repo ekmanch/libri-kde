@@ -37,6 +37,18 @@ where
         .transpose()
 }
 
+/// A rating from 1 to 10, `null` for none.
+pub fn rating<'de, D>(deserializer: D) -> Result<Option<u8>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    match Option::<Whole>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(Whole(rating @ 1..=10)) => Ok(Some(rating as u8)),
+        Some(Whole(other)) => Err(Error::custom(format!("not a rating from 1 to 10: {other}"))),
+    }
+}
+
 fn fit<T: TryFrom<i64>, E: Error>(Whole(number): Whole) -> Result<T, E> {
     T::try_from(number).map_err(|_| E::custom(format!("not a number it can hold: {number}")))
 }

@@ -1,5 +1,5 @@
 {
-  "about": "How both apps read a library.json another program wrote (library-app: lib/data/library_codec.dart; libri-kde: src/model/codec.rs). 'reads': null is a missing key and 8.0 is 8; 'saved' is what the app writes back. 'refuses': a date that does not exist, half a number or anything else that cannot be right is never changed silently: the file is refused with a message that holds every text in 'names', the entry's or the plan's name among them. Kept byte-identical in ekmanch/library-app (test/fixtures/library_edges.json) and ekmanch/libri-kde (assets/fixtures/library_edges.json).",
+  "about": "How both apps read a library.json another program wrote (library-app: lib/data/library_codec.dart; libri-kde: src/model/codec.rs). 'reads': null is a missing key and 8.0 is 8; 'saved' is what the app writes back. 'refuses': a date that does not exist, half a number, a rating outside 1 to 10 or anything else that cannot be right is never changed silently: the file is refused with a message that holds every text in 'names', the entry's or the plan's name among them. Kept byte-identical in ekmanch/library-app (test/fixtures/library_edges.json) and ekmanch/libri-kde (assets/fixtures/library_edges.json).",
   "reads": [
     {
       "name": "only the keys that must be there",
@@ -92,6 +92,31 @@
       "name": "half a rating",
       "file": {"version":2,"entries":[{"id":"movies/a","type":"movies","title":"Fine","status":"want","added":"2026-10-01"},{"id":"movies/b","type":"movies","title":"The Broken One","status":"want","added":"2026-10-01","rating":8.5}]},
       "names": ["The Broken One","8.5"]
+    },
+    {
+      "name": "a rating over 10",
+      "file": {"version":2,"entries":[{"id":"movies/a","type":"movies","title":"Fine","status":"want","added":"2026-10-01"},{"id":"movies/b","type":"movies","title":"The Broken One","status":"want","added":"2026-10-01","rating":11}]},
+      "names": ["The Broken One","11"]
+    },
+    {
+      "name": "a rating of 0",
+      "file": {"version":2,"entries":[{"id":"movies/a","type":"movies","title":"Fine","status":"want","added":"2026-10-01"},{"id":"movies/b","type":"movies","title":"The Broken One","status":"want","added":"2026-10-01","rating":0}]},
+      "names": ["The Broken One","0"]
+    },
+    {
+      "name": "a rating under 0",
+      "file": {"version":2,"entries":[{"id":"movies/a","type":"movies","title":"Fine","status":"want","added":"2026-10-01"},{"id":"movies/b","type":"movies","title":"The Broken One","status":"want","added":"2026-10-01","rating":-1}]},
+      "names": ["The Broken One","-1"]
+    },
+    {
+      "name": "a rating far over 10",
+      "file": {"version":2,"entries":[{"id":"movies/a","type":"movies","title":"Fine","status":"want","added":"2026-10-01"},{"id":"movies/b","type":"movies","title":"The Broken One","status":"want","added":"2026-10-01","rating":300}]},
+      "names": ["The Broken One","300"]
+    },
+    {
+      "name": "a track's rating over 10",
+      "file": {"version":2,"entries":[{"id":"movies/a","type":"movies","title":"Fine","status":"want","added":"2026-10-01"},{"id":"music/b","type":"music","title":"The Broken One","status":"want","added":"2026-10-01","kind":"album","tracks":[{"title":"One","rating":9},{"title":"Two","rating":11}]}]},
+      "names": ["The Broken One","11"]
     },
     {
       "name": "half a season",
