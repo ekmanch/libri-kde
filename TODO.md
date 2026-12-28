@@ -550,6 +550,7 @@ Artist photos from Apple Music, kept in the library repo (owner's decisions of 2
 - [x] Song search: "Starboy (feat. Daft Punk)" and "Starboy" are one row, the same on the phone. Done 2026-12-27
 - [x] Saving again after a lost connection keeps both titles or plans when an id is taken by another one ("-2"), adds nothing twice, and tells what could not be saved, the same on the phone (`replay.json`; DESIGN.md "Saving again after a lost connection"). Done 2026-12-28; captures `library-changes-not-saved`
 - [x] A rating outside 1 to 10 is refused with the entry named, the same on the phone (`library_edges.json`). Done 2026-12-28
+- [x] A `settings.json` or `matches.json` that cannot be read is told and never written over, on GitHub or here, the same on the phone; nor is GitHub's library by the empty one that replaced a broken `library.json` here (DESIGN.md "Files that cannot be read"). Done 2026-12-28; captures `library-settings-unreadable`, `settings-source-settings-unreadable`, `library-file-put-aside`
 
 ### Speed and resources
 

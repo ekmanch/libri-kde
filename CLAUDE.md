@@ -80,7 +80,7 @@ Desktop front end (KDE Plasma on CachyOS) for my personal media library: movies,
 ```fish
 cargo run                          # the real app: connection.json, KDE Wallet and GitHub; the setup on a first run
 LIBRI_SCREEN=plans cargo run       # a mock run on another screen: splash, setup, library, plans, settings. LIBRI_SCREEN, LIBRI_SYNC, LIBRI_SETUP, LIBRI_FIRST_RUN, LIBRI_LOCAL, LIBRI_SOON, LIBRI_DISCOVER, LIBRI_JUST_RELEASED, LIBRI_MATCH and LIBRI_LINKS all make the run a mock: the mockup's source, the fixture library, no GitHub and no wallet
-LIBRI_SYNC=expired cargo run       # the sync row's state: synced, saving, offline, error, not-found, conflict, unreadable, expired; expires-in-6 shows the warning
+LIBRI_SYNC=expired cargo run       # the sync row's state: synced, saving, offline, error, not-found, conflict, unreadable, settings-unreadable, expired; expires-in-6 shows the warning
 LIBRI_LOCAL=1 cargo run            # disconnected with the library kept on this computer (local mode)
 LIBRI_SHOT=settings cargo test --test screenshots -- --ignored capture_every_screen   # only the captures whose name contains it; LIBRI_SHOT_THEME=charcoal,mocha picks other themes than Graphite, Light and Glass, LIBRI_SHOT_FLAT=1 the flat style (named "-flat")
 LIBRI_SHOT_TOUR=1 cargo run        # the screenshot tour: every screen and state of the real library, read-only (a copy under the temp dir; no sync, no wallet, no daily check), each window saved to design/screenshots/<area>/<name>-dark.png (git-ignored) and listed in design/screens.md; with LIBRI_THEME=light the -light set; LIBRI_SHOT=plans/ only the states whose area/name contains it. The window ignores the pointer and the keyboard while it runs

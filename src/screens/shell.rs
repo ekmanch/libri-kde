@@ -485,6 +485,12 @@ fn sync_parts(
             "The file isn't a valid library".into(),
             Some(("Choose", Message::Sync(SyncMessage::OpenConflict))),
         ),
+        SyncState::BesideUnreadable { file, .. } => (
+            theme::SYNC_ERROR,
+            "Broken on GitHub".into(),
+            format!("{file} can't be read"),
+            Some(("Retry", Message::Sync(SyncMessage::Retry))),
+        ),
         SyncState::TokenExpired => (
             theme::SYNC_ERROR,
             "Token expired".into(),
@@ -508,6 +514,12 @@ fn banner<'a>(app: &App, tokens: &Tokens) -> Option<Element<'a, Message>> {
         .as_ref()
         .map_or("the repository", |s| s.repo.as_str());
     let (title, body, action, message) = match app.sync {
+        SyncState::BesideUnreadable { file, ref reason } => (
+            SyncState::beside_title(file),
+            SyncState::beside_text(reason),
+            "Check again",
+            Message::Sync(SyncMessage::Retry),
+        ),
         SyncState::Failed { kept } => (
             "Could not save",
             format!(

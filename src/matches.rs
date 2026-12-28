@@ -75,7 +75,7 @@ use crate::link_check::snapshot::object;
 use crate::model::{Date, Entry, Library};
 use crate::music;
 use crate::shared::{self, Json};
-use crate::storage;
+use crate::storage::{self, Aside};
 
 pub const VERSION: u64 = 1;
 /// The file's name, beside the library.
@@ -808,28 +808,29 @@ pub struct Store {
     pub epoch: u64,
     /// A download is on its way.
     pub fetching: bool,
-    /// The file here could not be read: it stays as it is until GitHub's
-    /// copy replaces it.
-    unreadable: bool,
+    /// Why GitHub's copy cannot be read, while it cannot: it stands, and
+    /// the changes made here wait.
+    pub unreadable: Option<String>,
+    /// The file here could not be read at the start and was put aside; the
+    /// owner is told once.
+    pub aside: Option<Aside>,
 }
 
 impl Store {
-    /// The file in `dir`, read when it is there.
+    /// The file in `dir`, read when it is there. One that cannot be read
+    /// is put aside, never written over.
     pub fn at(dir: &Path) -> Store {
         let path = dir.join(FILE);
-        let read = match storage::read_if_exists(&path) {
-            Ok(Some(text)) => decode(&text),
-            Ok(None) => Ok(Matches::default()),
-            Err(error) => Err(format!("matches.json: {error}")),
+        let (matches, aside) = match storage::read_or_aside(&path, decode) {
+            Ok(matches) => (matches, None),
+            Err(aside) => (None, Some(aside)),
         };
-        let unreadable = read.is_err();
-        if let Err(error) = &read {
-            eprintln!("libri: {} was not read: {error}", path.display());
-        }
+        // Still in its place, it is left alone for the session.
+        let stuck = (aside.as_ref()).is_some_and(|aside| aside.kept_as.is_none());
         Store {
-            matches: read.unwrap_or_default(),
-            path: Some(path),
-            unreadable,
+            matches: matches.unwrap_or_default(),
+            path: (!stuck).then_some(path),
+            aside,
             ..Store::default()
         }
     }
@@ -858,8 +859,7 @@ impl Store {
         for edit in queued {
             matches.apply(edit);
         }
-        if matches != self.matches || self.unreadable {
-            self.unreadable = false;
+        if matches != self.matches {
             self.matches = matches;
             self.save();
         }
@@ -867,7 +867,7 @@ impl Store {
     }
 
     fn save(&self) {
-        if let Some(path) = self.path.as_ref().filter(|_| !self.unreadable) {
+        if let Some(path) = &self.path {
             storage::write_later(path, encode(&self.matches));
         }
     }
@@ -877,6 +877,7 @@ impl Store {
     pub fn forget_remote(&mut self) {
         self.etag = None;
         self.fetching = false;
+        self.unreadable = None;
         self.epoch += 1;
     }
 }
@@ -1071,12 +1072,13 @@ mod tests {
         assert!(store.take_remote(Some("{\"version\": 9}"), &[]).is_err());
         assert_eq!(store.matches.declined(IRISH).len(), 2, "as it was");
 
-        // A file of another version here is never written over, until
-        // GitHub's copy comes.
+        // A file of another version here is put aside, never written over.
         std::fs::write(&path, "{\"version\": 9}").unwrap();
         let mut store = Store::at(&dir.0);
+        let aside = store.aside.clone().unwrap();
         assert!(store.apply(&decline("music/a", "deezer:album:1")));
-        assert_eq!(read(), "{\"version\": 9}");
+        let kept = dir.path(&aside.kept_as.unwrap());
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), "{\"version\": 9}");
         store.take_remote(Some(SAMPLE), &[]).unwrap();
         assert_eq!(read(), SAMPLE);
     }

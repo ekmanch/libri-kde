@@ -39,6 +39,8 @@ use crate::covers::{self, Change, backfill};
 use crate::github::{Client, Failure, FailureKind, PutResult, Reply, TreeEdit, TreeFile, blob_sha};
 use crate::{matches, shared};
 
+use super::Beside;
+
 /// What the commit does to one cover file, by its path in the repo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Edit {
@@ -75,11 +77,21 @@ pub struct Plan {
     pub sharper: Vec<String>,
 }
 
-/// A commit made, or found to be made already, and what it dropped.
+/// What a commit left undone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Undone {
+    /// The photos GitHub's own were kept over.
+    pub dropped: Vec<Dropped>,
+    /// The files beside the library that could not be read, each with the
+    /// reason: they stand, and the changes to them stay queued.
+    pub unreadable: Vec<(Beside, String)>,
+}
+
+/// A commit made, or found to be made already, and what it left undone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Committed {
     pub result: PutResult,
-    pub dropped: Vec<Dropped>,
+    pub undone: Undone,
 }
 
 /// The edits `changes` come to against `tree`, the blobs of the repo by
@@ -404,7 +416,8 @@ pub fn run(
     }
     // The files beside the library: each queued edit is made on the
     // repo's copy as it is now.
-    let mut beside = |at: String, merged: &Merge<'_>| -> Reply<()> {
+    let mut unreadable = Vec::new();
+    let mut beside = |file: Beside, at: String, merged: &Merge<'_>| -> Reply<()> {
         let theirs = match tree.iter().any(|file| file.path == at) {
             true => client.file_raw(&at, &target.branch, None)?,
             false => None,
@@ -414,21 +427,28 @@ pub fn run(
             Ok(Some(text)) => edits.push((at, TreeEdit::Text(text))),
             Ok(None) => {}
             // Another version's file, or one edited by hand into
-            // something else: it stands, and the changes stay on this
-            // computer.
-            Err(error) => eprintln!("libri: sync: {at} on GitHub is left as it is: {error}"),
+            // something else: it stands, and the changes wait.
+            Err(error) => {
+                eprintln!("libri: sync: {at} on GitHub is left as it is: {error}");
+                unreadable.push((file, error));
+            }
         }
         Ok(())
     };
     if !plan.settings.is_empty() {
         let at = shared::path_beside(&target.file);
-        beside(at, &|theirs| shared::merged(theirs, &plan.settings))?;
+        let merged = |theirs: Option<&str>| shared::merged(theirs, &plan.settings);
+        beside(Beside::Settings, at, &merged)?;
     }
     if !plan.matches.is_empty() {
         let at = matches::path_beside(&target.file);
-        beside(at, &|theirs| matches::merged(theirs, &plan.matches))?;
+        let merged = |theirs: Option<&str>| matches::merged(theirs, &plan.matches);
+        beside(Beside::Matches, at, &merged)?;
     }
-    let dropped = plan.dropped;
+    let undone = Undone {
+        dropped: plan.dropped,
+        unreadable,
+    };
     for (path, edit) in plan.edits {
         match edit {
             Edit::Delete => edits.push((path, TreeEdit::Delete)),
@@ -467,7 +487,7 @@ pub fn run(
                 blob_sha: blob,
                 commit_sha: head.commit,
             },
-            dropped,
+            undone,
         });
     }
     let tree = client.create_tree(&head.tree, &edits)?;
@@ -478,7 +498,7 @@ pub fn run(
             blob_sha: blob,
             commit_sha: commit,
         },
-        dropped,
+        undone,
     })
 }
 

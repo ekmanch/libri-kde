@@ -908,6 +908,19 @@ fn source<'a>(app: &'a App, tokens: &Tokens) -> Element<'a, AppMessage> {
                         Some(AppMessage::Sync(crate::app::SyncMessage::OpenConflict)),
                     ),
                 ),
+                SyncState::BesideUnreadable { file, reason } => (
+                    (tokens.danger_fill, None, tokens.text),
+                    tokens.danger,
+                    SyncState::beside_title(file),
+                    SyncState::beside_text(reason),
+                    ui::sized_button(
+                        "Check again",
+                        ButtonKind::Outline,
+                        32.0,
+                        *tokens,
+                        Some(AppMessage::Sync(crate::app::SyncMessage::Retry)),
+                    ),
+                ),
                 SyncState::NotFound(missing) => (
                     (tokens.danger_fill, None, tokens.text),
                     tokens.danger,

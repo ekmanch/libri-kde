@@ -20,6 +20,7 @@ use crate::screens::library::menu::{Sub, Target};
 use crate::screens::library::{
     self, DetailsPop, MusicTab, OpenSeries, Page, Popup, SeasonMenu, Slice, View,
 };
+use crate::screens::notice::{self, Notice};
 use crate::screens::setup::{self, Busy, Choice, Which};
 use crate::screens::{Screen, entry, following, library_data, plans, settings, your_covers};
 use crate::settings::{Missing, SyncState};
@@ -2034,6 +2035,21 @@ fn dialogs(steps: &mut Steps, picks: &Picks) {
     );
     steps.add(
         "dialogs",
+        "changes-not-saved",
+        "The queued changes GitHub's copy left no place for",
+        |c| c.app.notices.extend(Notice::lost(&notice::demo())),
+    );
+    steps.add(
+        "dialogs",
+        "file-put-aside",
+        "A file on this computer that could not be read",
+        |c| {
+            let aside = notice::demo_aside();
+            c.app.notices.push(Notice::aside(&aside, false));
+        },
+    );
+    steps.add(
+        "dialogs",
         "disconnect",
         "Disconnect repository: the confirmation",
         |c| {
@@ -3134,7 +3150,7 @@ fn settings_page(steps: &mut Steps) {
 /// The sync row's states in the sidebar, none of which asks GitHub.
 fn sync_states(steps: &mut Steps) {
     type State = (&'static str, &'static str, fn() -> Option<SyncState>);
-    let states: [State; 8] = [
+    let states: [State; 9] = [
         ("saving", "saving two changes", || {
             Some(SyncState::Saving { changes: 2 })
         }),
@@ -3153,6 +3169,11 @@ fn sync_states(steps: &mut Steps) {
         ("unreadable", "a file on GitHub that cannot be read", || {
             SyncState::from_env("unreadable")
         }),
+        (
+            "settings-unreadable",
+            "settings.json that cannot be read",
+            || SyncState::from_env("settings-unreadable"),
+        ),
         ("token-expired", "the token expired", || {
             Some(SyncState::TokenExpired)
         }),

@@ -20,6 +20,7 @@ use libri::lookup::LookupState;
 use libri::model::{Date, EntryKind, EntryStatus, MediaType, Released, Season, TagCategory};
 use libri::repo::Operation;
 use libri::screens::library::{self, DetailsPop, Page, SeasonMenu, View};
+use libri::screens::notice::{self, Notice};
 use libri::screens::setup::{self, Step, Which};
 use libri::screens::{Screen, entry, following, plans};
 use libri::settings::{Missing, SyncState, ThemeChoice};
@@ -705,6 +706,31 @@ fn capture_every_screen() {
             ("library-unreadable-dialog", |app| {
                 app.sync = SyncState::from_env("unreadable").unwrap();
                 app.conflict_open = true;
+            }),
+        ),
+        (
+            Screen::Library,
+            ("library-settings-unreadable", |app| {
+                app.sync = SyncState::from_env("settings-unreadable").unwrap();
+            }),
+        ),
+        (
+            Screen::Library,
+            ("library-changes-not-saved", |app| {
+                app.notices.extend(Notice::lost(&notice::demo()));
+            }),
+        ),
+        (
+            Screen::Library,
+            ("library-file-put-aside", |app| {
+                let aside = notice::demo_aside();
+                app.notices.push(Notice::aside(&aside, false));
+            }),
+        ),
+        (
+            Screen::Settings,
+            ("settings-source-settings-unreadable", |app| {
+                app.sync = SyncState::from_env("settings-unreadable").unwrap();
             }),
         ),
         (

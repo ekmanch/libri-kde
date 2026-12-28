@@ -48,7 +48,7 @@ use serde_json::{Number, Value, json};
 
 use crate::follows::Kind;
 use crate::model::Date;
-use crate::storage;
+use crate::storage::{self, Aside};
 
 pub const VERSION: u64 = 1;
 /// The default platform until one is picked.
@@ -1336,18 +1336,30 @@ pub struct Store {
     pub epoch: u64,
     /// A download is on its way.
     pub fetching: bool,
+    /// Why GitHub's copy cannot be read, while it cannot: it stands, and
+    /// the changes made here wait.
+    pub unreadable: Option<String>,
+    /// The file here could not be read at the start and was put aside; the
+    /// owner is told once.
+    pub aside: Option<Aside>,
 }
 
 impl Store {
-    /// The file `settings.json` in `dir`, read when it is there.
+    /// The file `settings.json` in `dir`, read when it is there. One that
+    /// cannot be read is put aside, never written over.
     pub fn at(dir: &Path) -> Store {
         let path = dir.join("settings.json");
-        let read = storage::read_if_exists(&path).ok().flatten();
-        let settings = read.as_deref().and_then(|text| decode(text).ok());
+        let (settings, aside) = match storage::read_or_aside(&path, decode) {
+            Ok(settings) => (settings, None),
+            Err(aside) => (None, Some(aside)),
+        };
+        // Still in its place, it is left alone for the session.
+        let stuck = (aside.as_ref()).is_some_and(|aside| aside.kept_as.is_none());
         Store {
             known: settings.is_some(),
             settings: settings.unwrap_or_default(),
-            path: Some(path),
+            path: (!stuck).then_some(path),
+            aside,
             ..Store::default()
         }
     }
@@ -1403,6 +1415,7 @@ impl Store {
     pub fn forget_remote(&mut self) {
         self.etag = None;
         self.fetching = false;
+        self.unreadable = None;
         self.epoch += 1;
     }
 }
@@ -2362,6 +2375,23 @@ mod tests {
         // No file on GitHub is the defaults.
         assert_eq!(store.take_remote(None, &[]), Ok(true));
         assert_eq!(store.settings, Settings::default());
+    }
+
+    #[test]
+    fn a_file_here_that_cannot_be_read_is_put_aside_and_told() {
+        for broken in ["{\"version\": 9}", "{\"version\": 1,"] {
+            let dir = TempDir::new("shared-aside");
+            let path = dir.path("settings.json");
+            std::fs::write(&path, broken).unwrap();
+            let mut store = Store::at(&dir.0);
+            assert!(!store.known, "the defaults are a guess");
+            let aside = store.aside.clone().unwrap();
+            assert_eq!(aside.name, "settings.json");
+            assert!(store.apply(&Edit::Timeline(true)));
+            let kept = dir.path(&aside.kept_as.unwrap());
+            assert_eq!(std::fs::read_to_string(kept).unwrap(), broken);
+            assert!(Store::at(&dir.0).aside.is_none(), "a new file is there");
+        }
     }
 
     #[test]

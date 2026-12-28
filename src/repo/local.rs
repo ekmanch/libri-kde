@@ -2,12 +2,11 @@
 //! `storage::data_dir()`, written in the canonical form after every
 //! change that alters it, so changes survive a restart (phase 2).
 
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::model::{Library, codec};
-use crate::storage;
+use crate::storage::{self, Aside};
 
 use super::{LibraryRepository, Operation, RepoError};
 
@@ -26,6 +25,8 @@ pub struct LocalLibraryRepository {
     /// with every change.
     sha: std::cell::OnceCell<String>,
     revision: u64,
+    seeded: bool,
+    aside: Option<Aside>,
 }
 
 /// Why the library at a path could not be opened.
@@ -59,30 +60,30 @@ impl LocalLibraryRepository {
     /// renamed aside with an `.unreadable` suffix and the library starts
     /// from `seed` again.
     pub fn open(path: PathBuf, seed: &str) -> Result<Self, OpenError> {
-        if let Some(text) = storage::read_if_exists(&path)? {
-            match codec::decode(&text) {
-                Ok(library) => {
-                    return Ok(LocalLibraryRepository {
-                        path,
-                        library,
-                        written: Some(text),
-                        canonical: false,
-                        sha: std::cell::OnceCell::new(),
-                        revision: super::next_revision(),
-                    });
-                }
-                Err(error) => {
-                    let aside = storage::aside_path(&path);
-                    fs::rename(&path, &aside)?;
-                    let message = format!(
-                        "{} could not be read ({error}); moved to {}",
-                        path.display(),
-                        aside.display()
-                    );
-                    eprintln!("libri: {message}");
-                }
+        let read = storage::read_or_aside(&path, |text| {
+            let library = codec::decode(text).map_err(|error| error.to_string())?;
+            Ok((library, text.to_owned()))
+        });
+        let aside = match read {
+            Ok(Some((library, text))) => {
+                return Ok(LocalLibraryRepository {
+                    path,
+                    library,
+                    written: Some(text),
+                    canonical: false,
+                    sha: std::cell::OnceCell::new(),
+                    revision: super::next_revision(),
+                    seeded: false,
+                    aside: None,
+                });
             }
-        }
+            Ok(None) => None,
+            // It is still in its place: nothing may be written there.
+            Err(aside) if aside.kept_as.is_none() => {
+                return Err(OpenError::Io(io::Error::other(aside.reason)));
+            }
+            Err(aside) => Some(aside),
+        };
         let library = codec::decode(seed).map_err(OpenError::Seed)?;
         // The first write is waited for: a folder that cannot be written
         // is told at once.
@@ -95,7 +96,21 @@ impl LocalLibraryRepository {
             canonical: true,
             sha: std::cell::OnceCell::new(),
             revision: super::next_revision(),
+            seeded: true,
+            aside,
         })
+    }
+
+    /// Whether it started from the seed: there was no file, or one that
+    /// could not be read. It is then no copy of GitHub's, whatever
+    /// `sync.json` says.
+    pub fn seeded(&self) -> bool {
+        self.seeded
+    }
+
+    /// The file that could not be read and was put aside.
+    pub fn take_aside(&mut self) -> Option<Aside> {
+        self.aside.take()
     }
 
     /// Where the library is kept.
@@ -165,6 +180,8 @@ impl LibraryRepository for LocalLibraryRepository {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::fixtures;
     use crate::model::EntryStatus;
@@ -279,10 +296,12 @@ mod tests {
     fn an_unreadable_file_is_moved_aside_and_the_seed_takes_its_place() {
         let dir = TempDir::new("local");
         fs::write(dir.path("library.json"), "{ not json").unwrap();
-        let repo = open(&dir);
+        let mut repo = open(&dir);
+        assert_eq!(repo.take_aside().unwrap().name, "library.json");
         assert_eq!(repo.library().entries.len(), {
             codec::decode(fixtures::LIBRARY_JSON).unwrap().entries.len()
         });
+        assert!(repo.seeded());
         let names: Vec<String> = fs::read_dir(&dir.0)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())

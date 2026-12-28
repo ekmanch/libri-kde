@@ -267,6 +267,53 @@ pub fn read_if_exists(path: &Path) -> io::Result<Option<String>> {
     }
 }
 
+/// A file here that could not be read, and where it was put.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Aside {
+    /// "settings.json".
+    pub name: String,
+    pub reason: String,
+    /// The name it has now; `None` when it could not be renamed and is
+    /// where it was.
+    pub kept_as: Option<String>,
+}
+
+/// The value in the file at `path`: `None` when there is no such file. One
+/// that cannot be read is never written over: it is renamed aside with an
+/// `.unreadable` suffix, and what is given says so.
+pub fn read_or_aside<T>(
+    path: &Path,
+    decode: impl Fn(&str) -> Result<T, String>,
+) -> Result<Option<T>, Aside> {
+    let read = read_if_exists(path).map_err(|error| error.to_string());
+    let reason = match read.and_then(|text| text.map(|text| decode(&text)).transpose()) {
+        Ok(value) => return Ok(value),
+        Err(reason) => reason,
+    };
+    let aside = aside_path(path);
+    let moved = fs::rename(path, &aside);
+    let name = |path: &Path| {
+        let name = path.file_name().unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    };
+    match &moved {
+        Ok(()) => eprintln!(
+            "libri: {} could not be read ({reason}); moved to {}",
+            path.display(),
+            aside.display()
+        ),
+        Err(error) => eprintln!(
+            "libri: {} could not be read ({reason}) nor moved aside: {error}",
+            path.display()
+        ),
+    }
+    Err(Aside {
+        name: name(path),
+        reason,
+        kept_as: moved.is_ok().then(|| name(&aside)),
+    })
+}
+
 /// Removes `path` if it is there; a file already gone is no error.
 pub fn remove_if_exists(path: &Path) -> io::Result<()> {
     writer().settle(Some(path));

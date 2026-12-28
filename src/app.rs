@@ -1,6 +1,7 @@
 //! Application state, messages, `update` and `view`.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -33,12 +34,15 @@ use crate::preferences::{Preferences, PreferencesFile};
 use crate::public_rating;
 use crate::repo::Operation;
 use crate::repo::{Draft, FixtureLibraryRepository, LibraryRepository, LocalLibraryRepository};
+use crate::screens::notice::Notice;
 use crate::screens::{self, Screen, entry, following, library, plans, setup, token, undo};
 use crate::season_parts;
 use crate::settings::{Settings, Source, SyncState, ThemeChoice};
 use crate::shared;
-use crate::storage;
-use crate::sync::{self, Answer, Base, Engine, Kind, Outcome, PendingQueue, Phase, Request};
+use crate::storage::{self, Aside};
+use crate::sync::{
+    self, Answer, Base, Beside, Engine, Kind, Outcome, PendingQueue, Phase, Request,
+};
 use crate::tags::{self, PickerState};
 use crate::theme::{Accent, Theme, Tokens, font};
 use crate::wallet;
@@ -176,6 +180,12 @@ pub struct App {
     pub sync: SyncState,
     /// "Keep which copy?", over everything.
     pub conflict_open: bool,
+    /// What the owner is still to be told (`screens::notice`), the first
+    /// in a dialog.
+    pub notices: Vec<Notice>,
+    /// The files of this computer that could not be read at the start,
+    /// until they are notices.
+    asides: Vec<Aside>,
     /// The token expiry warning over the window (docs/DESIGN.md 4.6).
     pub token_warning: bool,
     /// Today, for Coming soon, Recently added and the plan card.
@@ -338,6 +348,8 @@ pub struct App {
 #[derive(Debug, Clone)]
 pub enum Message {
     Show(Screen),
+    /// The notice on screen was read (`screens::notice`).
+    NoticeRead,
     SetTheme(ThemeChoice),
     SetAccent(Accent),
     /// Plasma's color scheme from the desktop portal, through iced: once
@@ -471,7 +483,7 @@ pub enum SyncMessage {
     /// The wallet was written or cleared.
     WalletDone(Result<(), String>),
     /// A GitHub call came back, for the engine of that generation.
-    Answer(Box<Answer>, u64, Vec<sync::commit::Dropped>),
+    Answer(Box<Answer>, u64, sync::commit::Undone),
 }
 
 impl Message {
@@ -705,6 +717,11 @@ impl App {
                 app.matches = matches::Store::at(&dir);
                 app.links = link_check::Store::at(&dir);
             }
+            let beside = [app.shared.aside.take(), app.matches.aside.take()];
+            app.asides.extend(beside.into_iter().flatten());
+            for aside in std::mem::take(&mut app.asides) {
+                app.notices.push(Notice::aside(&aside, app.kept_locally));
+            }
             if app.shared.on_disk() {
                 app.shared_changed();
             } else {
@@ -881,9 +898,7 @@ impl App {
                 self.connection_file = ConnectionFile::at(dir.join("connection.json"));
                 let path = dir.join("library.json");
                 match LocalLibraryRepository::open(path.clone(), seed) {
-                    Ok(repo) => {
-                        self.repo = Box::new(repo);
-                    }
+                    Ok(repo) => self.open_library(&dir, repo),
                     Err(error) => eprintln!(
                         "libri: {} cannot be opened, so nothing is saved this run: {error}",
                         path.display()
@@ -924,6 +939,18 @@ impl App {
         }
     }
 
+    /// Takes the library of this computer. One that starts anew is no copy
+    /// of GitHub's, so the base goes with the file it was the base of:
+    /// against it, the empty library would look like a change made here and
+    /// be saved over GitHub's. Without a base, GitHub's copy is taken.
+    fn open_library(&mut self, dir: &Path, mut repo: LocalLibraryRepository) {
+        if repo.seeded() {
+            sync::BaseFile::at(dir.join("sync.json")).delete();
+        }
+        self.asides.extend(repo.take_aside());
+        self.repo = Box::new(repo);
+    }
+
     /// The app on `screen`, connected to the fixture repository in memory.
     pub fn new(screen: Screen) -> App {
         let repo = FixtureLibraryRepository::load().expect("the bundled fixture decodes");
@@ -939,6 +966,8 @@ impl App {
             beside_queue: None,
             sync: SyncState::default(),
             conflict_open: false,
+            notices: Vec::new(),
+            asides: Vec::new(),
             token_warning: false,
             today: Date::today(),
             modifiers: keyboard::Modifiers::default(),
@@ -1613,6 +1642,7 @@ impl App {
         }
         let known = self.shared.known;
         let queued = self.queued_shared_edits();
+        let answered = answers(&reply);
         let taken = match reply {
             Ok(None) => {
                 self.shared.known = true;
@@ -1630,12 +1660,19 @@ impl App {
                 self.shared.etag = None;
                 self.shared.take_remote(None, &queued)
             }
-            Err(failure) => Err(failure.describe()),
+            Err(failure) => {
+                eprintln!(
+                    "libri: settings.json on GitHub was not read: {}",
+                    failure.describe()
+                );
+                Ok(false)
+            }
         };
-        match taken {
-            Ok(true) => self.shared_changed(),
-            Ok(false) => {}
-            Err(error) => eprintln!("libri: settings.json on GitHub was not read: {error}"),
+        if let Ok(true) = taken {
+            self.shared_changed();
+        }
+        if answered {
+            self.beside_read(Beside::Settings, taken.err());
         }
         // GitHub's copy is here: what came out since Libri was last
         // opened, on either app, is listed over it.
@@ -1645,6 +1682,32 @@ impl App {
             return Task::batch([self.check_movie_dates(), self.check_discover(false)]);
         }
         Task::none()
+    }
+
+    /// GitHub's copy of a file beside the library was read, or could not
+    /// be: `error` says why. It then stands as it is, the owner is told by
+    /// the sync state, and the changes to it wait until it is fixed there.
+    fn beside_read(&mut self, file: Beside, error: Option<String>) {
+        let known = match file {
+            Beside::Settings => &mut self.shared.unreadable,
+            Beside::Matches => &mut self.matches.unreadable,
+        };
+        if *known == error {
+            return;
+        }
+        if let Some(error) = &error {
+            eprintln!("libri: {} on GitHub is left as it is: {error}", file.file());
+        }
+        let fixed = error.is_none();
+        *known = error;
+        if let Some(engine) = &mut self.engine {
+            engine.set_unreadable(file, !fixed);
+            let mut waiting = engine.pending().files().iter();
+            if fixed && waiting.any(|f| Beside::of(&f.change) == Some(file)) {
+                self.save_due = Some(Instant::now() + sync::DEBOUNCE);
+            }
+        }
+        self.refresh_sync_state();
     }
 
     /// Makes a change to `matches.json`, saved and synced as one to
@@ -1705,6 +1768,7 @@ impl App {
                 _ => None,
             })
             .collect();
+        let answered = answers(&reply);
         let taken = match reply {
             Ok(None) => Ok(()),
             Ok(Some(raw)) => {
@@ -1719,10 +1783,16 @@ impl App {
                 self.matches.etag = None;
                 self.matches.take_remote(None, &queued)
             }
-            Err(failure) => Err(failure.describe()),
+            Err(failure) => {
+                eprintln!(
+                    "libri: matches.json on GitHub was not read: {}",
+                    failure.describe()
+                );
+                Ok(())
+            }
         };
-        if let Err(error) = taken {
-            eprintln!("libri: matches.json on GitHub was not read: {error}");
+        if answered {
+            self.beside_read(Beside::Matches, taken.err());
         }
         Task::none()
     }
@@ -2378,11 +2448,11 @@ impl App {
         let call = Task::perform(
             blocking(move || Ok(perform(&client, &target, covers_dir.as_deref(), request))),
             move |result| {
-                let (answer, dropped) = result.unwrap_or_else(|error| {
+                let (answer, undone) = result.unwrap_or_else(|error| {
                     let failure = github::Failure::new(github::FailureKind::Other, error);
-                    (Answer::Raw(Err(failure)), Vec::new())
+                    (Answer::Raw(Err(failure)), sync::commit::Undone::default())
                 });
-                Message::Sync(SyncMessage::Answer(Box::new(answer), generation, dropped))
+                Message::Sync(SyncMessage::Answer(Box::new(answer), generation, undone))
             },
         );
         Task::batch([call, listing])
@@ -3150,6 +3220,9 @@ impl App {
         let expires_in = self.token_expires_in();
         self.sync = match status.phase {
             Phase::Idle | Phase::Checking => match expires_in {
+                _ if let Some((file, reason)) = self.beside_unreadable() => {
+                    SyncState::BesideUnreadable { file, reason }
+                }
                 Some(days) if (0..=TOKEN_WARNING_DAYS).contains(&days) => {
                     SyncState::ExpiresIn(days as u32)
                 }
@@ -3171,6 +3244,14 @@ impl App {
                 reason: remote_error,
             },
         };
+    }
+
+    /// The file beside the library whose copy on GitHub cannot be read,
+    /// with the reason.
+    fn beside_unreadable(&self) -> Option<(&'static str, String)> {
+        let of = |file: Beside, reason: &Option<String>| Some((file.file(), reason.clone()?));
+        of(Beside::Settings, &self.shared.unreadable)
+            .or_else(|| of(Beside::Matches, &self.matches.unreadable))
     }
 
     /// Whole days until the token expires, as GitHub last said; negative
@@ -3876,6 +3957,7 @@ impl App {
             && self.plan_dialog.is_none()
             && !self.token_warning
             && !self.conflict_open
+            && self.notices.is_empty()
             && self.library.search_free();
         (free && !text.trim().is_empty()).then_some(text)
     }
@@ -4076,6 +4158,11 @@ impl App {
                 self.screen = Screen::Settings;
                 return screens::settings::update(self, screens::settings::Message::Jump(1));
             }
+            Message::NoticeRead => {
+                if !self.notices.is_empty() {
+                    self.notices.remove(0);
+                }
+            }
             Message::Sync(SyncMessage::OpenConflict) => self.conflict_open = true,
             Message::Sync(SyncMessage::CloseConflict) => self.conflict_open = false,
             Message::Sync(SyncMessage::KeepMine) => {
@@ -4112,8 +4199,13 @@ impl App {
             }
             Message::Sync(SyncMessage::Answer(_, generation, _))
                 if generation != self.engine_generation => {}
-            Message::Sync(SyncMessage::Answer(answer, _, dropped)) => {
+            Message::Sync(SyncMessage::Answer(answer, _, undone)) => {
                 self.record_token_expiry();
+                // Before the answer is taken: the changes to a file that
+                // was left as it is stay queued.
+                for (file, reason) in undone.unreadable {
+                    self.beside_read(file, Some(reason));
+                }
                 let Some(engine) = &mut self.engine else {
                     return Task::none();
                 };
@@ -4124,8 +4216,10 @@ impl App {
                 let outcome = engine.answer_as(*answer, self.repo.library(), &sha);
                 let files_landed = engine.pending().files().len() < files_before;
                 let round_over = !engine.running();
+                let lost = engine.take_lost();
+                self.notices.extend(Notice::lost(&lost));
                 self.refresh_sync_state();
-                self.covers_dropped(dropped);
+                self.covers_dropped(undone.dropped);
                 let next = self.run(outcome);
                 // Cover files went up: GitHub's list is asked for again,
                 // which also brings `_missing.json` as it was merged and
@@ -4171,6 +4265,9 @@ impl App {
             Message::Key(KeyPress::Escape) => match self.screen {
                 _ if self.token_warning => self.token_warning = false,
                 _ if self.conflict_open => self.conflict_open = false,
+                _ if !self.notices.is_empty() => {
+                    self.notices.remove(0);
+                }
                 Screen::Setup => self.setup.which = None,
                 _ => {
                     if !entry::dismiss_top(self)
@@ -4265,6 +4362,7 @@ impl App {
                     && self.library.picker.is_none()
                     && !self.token_warning
                     && !self.conflict_open
+                    && self.notices.is_empty()
                 {
                     return library::menu::open_for_selected(self);
                 }
@@ -4277,6 +4375,7 @@ impl App {
                 || self.plan_dialog.is_some()
                 || self.token_warning
                 || self.conflict_open
+                || !self.notices.is_empty()
                 || self.screen
                     != match target {
                         library::menu::Target::PlanRow { .. } | library::menu::Target::Plan(_) => {
@@ -4341,6 +4440,7 @@ impl App {
                     && self.plan_dialog.is_none()
                     && !self.token_warning
                     && !self.conflict_open
+                    && self.notices.is_empty()
                     && state.picker.is_none()
                     && state.popup.is_none()
                     && state.details_pop.is_none()
@@ -5200,8 +5300,8 @@ fn perform(
     target: &Target,
     covers_dir: Option<&std::path::Path>,
     request: Request,
-) -> (Answer, Vec<sync::commit::Dropped>) {
-    let mut dropped = Vec::new();
+) -> (Answer, sync::commit::Undone) {
+    let mut undone = sync::commit::Undone::default();
     let answer = match request {
         Request::Raw { etag } => {
             Answer::Raw(client.file_raw(&target.file, &target.branch, etag.as_deref()))
@@ -5237,7 +5337,7 @@ fn perform(
                 },
             )
             .map(|committed| {
-                dropped = committed.dropped;
+                undone = committed.undone;
                 committed.result
             }),
         ),
@@ -5246,7 +5346,16 @@ fn perform(
         }
         Request::Repo => Answer::Repo(client.repo()),
     };
-    (answer, dropped)
+    (answer, undone)
+}
+
+/// Whether GitHub said what it has of a file: the file, that it did not
+/// change, or that there is none.
+fn answers(reply: &github::Reply<Option<github::RawFile>>) -> bool {
+    match reply {
+        Ok(_) => true,
+        Err(failure) => failure.kind == github::FailureKind::NotFound,
+    }
 }
 
 /// The id `step` places after `current` in `order`: the first with no
@@ -5485,6 +5594,25 @@ mod tests {
         let _ = app.update(Message::SetTheme(ThemeChoice::Fixed(Theme::Mocha)));
         let _ = app.update(Message::SystemTheme(ThemeMode::Light));
         assert_eq!(app.theme(), Theme::Mocha, "a named theme ignores Plasma");
+    }
+
+    #[test]
+    fn a_library_here_that_cannot_be_read_never_goes_over_githubs() {
+        let dir = crate::storage::TempDir::new("broken");
+        let base = r#"{"target":"","remoteSha":"a","canonicalSha":"a"}"#;
+        std::fs::write(dir.path("sync.json"), base).unwrap();
+        std::fs::write(dir.path("library.json"), "{ not json").unwrap();
+        let open = || LocalLibraryRepository::open(dir.path("library.json"), codec::EMPTY).unwrap();
+        let mut app = App::new(Screen::Library);
+        app.open_library(&dir.0, open());
+        assert_eq!(app.asides[0].name, "library.json");
+        // Without its base the empty library is no change to save.
+        assert!(!Engine::open(Some(&dir.0), target()).has_base());
+
+        std::fs::write(dir.path("sync.json"), base).unwrap();
+        app.open_library(&dir.0, open());
+        assert_eq!(app.asides.len(), 1, "it can be read now");
+        assert!(Engine::open(Some(&dir.0), target()).has_base());
     }
 
     #[test]
@@ -6548,8 +6676,16 @@ mod tests {
         // Another version's file is left alone, and so are the settings.
         fetched(&mut app, Some("{\"version\": 2}"));
         assert_eq!(app.settings.platform.as_deref(), Some("Steam Deck"));
+        // The owner is told, and the changes to it wait.
+        let SyncState::BesideUnreadable { file, reason } = &app.sync else {
+            panic!("{:?}", app.sync);
+        };
+        assert_eq!(*file, "settings.json");
+        assert!(reason.contains("version 2"), "{reason}");
+        assert!(!app.queued_shared_edits().is_empty());
         // No file there: the defaults, with what is queued.
         fetched(&mut app, None);
+        assert_eq!(app.sync, SyncState::Synced);
         assert_eq!(app.settings.platform.as_deref(), Some("PC"));
         assert!(!app.settings.seasonal);
         assert_eq!(app.follows.total(), total);
@@ -6988,7 +7124,7 @@ mod tests {
         let _ = app.update(Message::Sync(SyncMessage::Answer(
             Box::new(Answer::Raw(Ok(None))),
             first,
-            Vec::new(),
+            sync::commit::Undone::default(),
         )));
         assert!(
             app.engine.as_ref().unwrap().running(),
@@ -6999,7 +7135,7 @@ mod tests {
         let _ = app.update(Message::Sync(SyncMessage::Answer(
             Box::new(Answer::Raw(Ok(Some(github::RawFile::new(bytes, None))))),
             app.engine_generation,
-            Vec::new(),
+            sync::commit::Undone::default(),
         )));
         assert_eq!(
             app.engine.as_ref().unwrap().status().phase,

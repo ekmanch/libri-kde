@@ -253,6 +253,14 @@ pub enum SyncState {
         /// string at line 17365 column 22".
         reason: String,
     },
+    /// GitHub's copy of a file beside the library (`settings.json`,
+    /// `matches.json`) cannot be read: it is left as it is, the changes to
+    /// it wait here, and the library syncs on.
+    BesideUnreadable {
+        file: &'static str,
+        /// "settings.json version 2 is not supported".
+        reason: String,
+    },
     /// Changed here and on GitHub since they last matched; nothing syncs
     /// until one copy is picked.
     Conflict {
@@ -270,7 +278,7 @@ pub enum SyncState {
 impl SyncState {
     /// `LIBRI_SYNC`: "saving", "offline", "error", "not-found" (or
     /// "not-found-branch", "not-found-repo"), "conflict", "unreadable",
-    /// "expired", or "expires-in-6" for a warning.
+    /// "settings-unreadable", "expired", or "expires-in-6" for a warning.
     pub fn from_env(value: &str) -> Option<SyncState> {
         Some(match value {
             "synced" => SyncState::Synced,
@@ -288,6 +296,10 @@ impl SyncState {
                 kept: 1,
                 reason: "invalid type: integer `2015`, expected a string at line 17365 column 22"
                     .into(),
+            },
+            "settings-unreadable" => SyncState::BesideUnreadable {
+                file: "settings.json",
+                reason: "settings.json version 2 is not supported".into(),
             },
             "expired" => SyncState::TokenExpired,
             _ => {
@@ -311,12 +323,29 @@ impl SyncState {
                 | SyncState::NotFound(_)
                 | SyncState::Conflict { .. }
                 | SyncState::Unreadable { .. }
+                | SyncState::BesideUnreadable { .. }
         )
     }
 
     /// Whether the connection is in trouble, for the red dot.
     pub fn is_error(&self) -> bool {
         self.needs_action() || *self == SyncState::TokenExpired
+    }
+
+    /// The title for a file beside the library that cannot be read there.
+    pub fn beside_title(file: &str) -> &'static str {
+        match file {
+            "settings.json" => "settings.json on GitHub can't be read",
+            _ => "matches.json on GitHub can't be read",
+        }
+    }
+
+    /// Its second line: the reason, and what to do.
+    pub fn beside_text(reason: &str) -> String {
+        format!(
+            "{reason}. Fix the file on GitHub. Libri leaves it as it is, and your changes to it \
+             wait on this computer."
+        )
     }
 
     /// "library.json is gone from ekmanch/library (main).", for the
