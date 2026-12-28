@@ -561,7 +561,8 @@ Artist photos from Apple Music, kept in the library repo (owner's decisions of 2
   - Artist photos: "Beyoncé" and "Beyonce"
   - The id made from a name such as "İstanbul"
   - "Coming spring" dates around a clock change
-- [ ] Covers picked or uploaded but not on GitHub yet at a disconnect, or changed while disconnected, are not uploaded after a reconnect, in either app: the cover queue is cleared (found 2026-12-28)
+- [x] Covers and artist photos added, picked, moved or deleted but not on GitHub yet at a disconnect, or changed while disconnected, are saved after the reconnect, the same on the phone (DESIGN.md "Covers survive a disconnect"). Done 2026-12-28
+- [ ] A kept library saved to another repository or file takes only the covers along that were not on GitHub yet; those saved in the old repository stay there, and its titles show none, in both apps (found 2026-12-28)
 - [ ] Two titles that got the same id on two devices also share the name of their own cover files; "-2" is given to the title, not to its file (found 2026-12-28)
 - [ ] With the library kept here only (disconnected), a `library.json` that cannot be read is put aside and a new one starts empty; what is added to that one is replaced by GitHub's copy on a reconnect, in both apps (found 2026-12-28)
 

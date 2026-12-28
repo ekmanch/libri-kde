@@ -239,6 +239,14 @@ pub fn plan_guarded(
                 .contains_key(path.as_str())
                 .then_some((path, Edit::Delete)),
             Some(Edit::Blob(sha)) if there.get(path.as_str()) == Some(&sha.as_str()) => None,
+            // The commit landed and its answer was lost.
+            Some(Edit::Upload(local))
+                if there
+                    .get(path.as_str())
+                    .is_some_and(|sha| local_sha(&local).as_deref() == Some(*sha)) =>
+            {
+                None
+            }
             Some(edit) => Some((path, edit)),
         })
         .collect();
@@ -530,6 +538,20 @@ mod tests {
             from: from.into(),
             to: to.into(),
         }
+    }
+
+    #[test]
+    fn an_upload_that_landed_is_not_sent_again() {
+        let there = tree(&[("covers/movies/a.jpg", "mine")]);
+        let upload = [Change::Upload {
+            path: "movies/a.jpg".into(),
+        }];
+        let edits = |sha: &'static str| {
+            let local = move |_: &str| Some(sha.to_owned());
+            plan_guarded(&there, "covers", &upload, &BTreeSet::new(), &local).edits
+        };
+        assert!(edits("mine").is_empty());
+        assert_eq!(edits("another").len(), 1);
     }
 
     #[test]

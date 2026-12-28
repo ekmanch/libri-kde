@@ -5,6 +5,7 @@
 //! lands. Each operation keeps the summary taken when it was applied,
 //! so the commit message names what the user saw.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -229,17 +230,27 @@ impl PendingQueue {
         self.save();
     }
 
-    /// Drops everything but the changes to the files beside the library
-    /// (`settings.json`, `matches.json`), which wait here for the next
+    /// Drops everything but the changes to the other files (the covers,
+    /// `settings.json`, `matches.json`), which wait here for the next
     /// connection (Disconnect with the library kept).
-    pub fn keep_beside(&mut self) {
-        self.files.retain(|f| !f.change.is_cover());
+    pub fn keep_files(&mut self) {
         if self.files.is_empty() {
             self.delete();
             return;
         }
         self.operations.clear();
         self.in_flight = None;
+        self.save();
+    }
+
+    /// Keeps, of the changes to the cover files, the uploads at `shown`: the
+    /// queue goes to another library file than it was made for, beside which
+    /// GitHub's covers are others.
+    pub fn keep_shown_uploads(&mut self, shown: &BTreeSet<&str>) {
+        self.files.retain(|f| match &f.change {
+            Change::Upload { path } => shown.contains(path.as_str()),
+            change => !change.is_cover(),
+        });
         self.save();
     }
 

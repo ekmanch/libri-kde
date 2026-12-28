@@ -289,7 +289,7 @@ impl Engine {
     }
 
     /// `open` with the queue read already: the one that gathered the
-    /// changes to the files beside the library while no repository was
+    /// changes to the other files while no repository was
     /// connected (`disconnect`).
     pub fn with_queue(dir: Option<&Path>, target: Target, pending: PendingQueue) -> Engine {
         let base_file =
@@ -433,13 +433,13 @@ impl Engine {
 
     /// Disconnect with the library kept on this computer: its base stays
     /// in `sync.json` for the comparison on a reconnect, which finds the
-    /// library's own changes, so their operations go. The changes to
-    /// `settings.json` and `matches.json` stay queued, in the queue given
-    /// back: those files have no base, and GitHub's copy, taken on a
+    /// library's own changes, so their operations go. The changes to the
+    /// covers, `settings.json` and `matches.json` stay queued, in the queue
+    /// given back: those files have no base, and GitHub's copies, taken on a
     /// reconnect, would undo a change that is not in the queue.
     pub fn disconnect(self) -> PendingQueue {
         let mut pending = self.pending;
-        pending.keep_beside();
+        pending.keep_files();
         pending
     }
 
@@ -1777,6 +1777,7 @@ mod tests {
         assert_eq!(
             engine.pending().changes(),
             [
+                upload("movies/a.jpg"),
                 Change::Settings(Edit::Timeline(true)),
                 Change::Settings(Edit::Seasonal(false)),
             ]

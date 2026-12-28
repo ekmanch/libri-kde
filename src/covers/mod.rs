@@ -371,8 +371,12 @@ pub struct Covers {
     dir: Option<PathBuf>,
     /// `covers.json` under the cache folder.
     file: Option<JsonFile>,
-    /// The list as GitHub last gave it.
+    /// The list as GitHub last gave it, also while the library is kept on
+    /// this computer: it says what a change made meanwhile may replace.
     remote: Vec<File>,
+    /// Whether the folder here is the whole list: the library is kept on
+    /// this computer (`scan`), until GitHub lists its files again.
+    here: bool,
     /// The list the app shows: GitHub's with the queued changes applied,
     /// or the folder itself with the library kept on this computer.
     files: Vec<File>,
@@ -634,8 +638,8 @@ impl Covers {
     /// written over (`artists::merged_missing`).
     pub fn load_missing(&mut self) {
         let path = artists::missing_path();
-        self.missing_remote = self
-            .remote
+        let listed = if self.here { &self.files } else { &self.remote };
+        self.missing_remote = listed
             .iter()
             .any(|file| file.path == path)
             .then(|| self.local_path(&path))
@@ -702,6 +706,7 @@ impl Covers {
     /// GitHub's list, with the changes still queued applied on top.
     pub fn listed(&mut self, remote: Vec<File>, queued: &[Change]) {
         self.remote = remote;
+        self.here = false;
         self.listing = false;
         self.listed = Some(Instant::now());
         // A copy of a file that is gone from GitHub and not queued here
@@ -712,8 +717,12 @@ impl Covers {
         self.save();
     }
 
-    /// The shown list from GitHub's and the queued changes.
+    /// The shown list from GitHub's and the queued changes. The folder's
+    /// list has them already.
     pub fn rebuild(&mut self, queued: &[Change]) {
+        if self.here {
+            return;
+        }
         let mut files = self.remote.clone();
         let mut edits = Vec::new();
         for change in queued {
@@ -794,7 +803,8 @@ impl Covers {
 
     /// Takes a delete or a move on board at once: the shown list and the
     /// copy on this computer. `settled` says the change needs no commit
-    /// (the library is kept on this computer), so GitHub's list follows.
+    /// (the library is kept on this computer; it is queued all the same,
+    /// for the next connection).
     pub fn apply(&mut self, change: &Change, settled: bool) {
         match change {
             Change::Upload { .. }
@@ -835,7 +845,7 @@ impl Covers {
         self.apply_to(&mut files, change);
         files.sort_by(|a, b| a.path.cmp(&b.path));
         self.files = files;
-        if settled {
+        if settled && !self.here {
             self.remote = self.files.clone();
         }
         // An artist with a file is no longer missing.
@@ -870,6 +880,7 @@ impl Covers {
     /// The folder on this computer as the whole list: the library is
     /// kept here, so there is no GitHub to ask.
     pub fn scan(&mut self) {
+        self.here = true;
         let Some(dir) = self.dir.clone() else {
             return;
         };
@@ -900,16 +911,25 @@ impl Covers {
             }
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
-        self.remote = files.clone();
         self.files = files;
         self.listed = Some(Instant::now());
         self.load_missing();
         self.save();
     }
 
-    /// Forgets the list and the copies' record (Disconnect without
-    /// keeping the library); the files on this computer go too.
-    pub fn clear(&mut self, delete_files: bool) {
+    /// Disconnect with the library kept: the folder on this computer is the
+    /// whole list from now on, and GitHub's stays as it was last seen.
+    pub fn keep(&mut self) {
+        self.fetching.clear();
+        self.failed.clear();
+        self.listing = false;
+        self.scan();
+    }
+
+    /// Forgets the list and the copies, whose files go too (Disconnect
+    /// with the library deleted).
+    pub fn clear(&mut self) {
+        self.here = false;
         self.remote.clear();
         self.files.clear();
         self.fetching.clear();
@@ -919,15 +939,12 @@ impl Covers {
         self.missing = Missing::default();
         self.listed = None;
         self.listing = false;
-        if delete_files {
-            self.have.clear();
-            if let Some(dir) = &self.dir {
-                let _ = std::fs::remove_dir_all(dir);
-            }
+        self.have.clear();
+        if let Some(dir) = &self.dir {
+            let _ = std::fs::remove_dir_all(dir);
         }
-        match &self.file {
-            Some(file) if delete_files => file.delete(),
-            _ => self.save(),
+        if let Some(file) = &self.file {
+            file.delete();
         }
     }
 
@@ -1543,6 +1560,36 @@ mod tests {
         assert_eq!(local.files()[0].sha, blob_sha(b"a"));
         // Nothing climbs out of the folder.
         assert!(local.local_path("../library.json").is_none());
+    }
+
+    #[test]
+    fn the_folder_is_the_list_while_the_library_is_kept_here() {
+        let dir = TempDir::new("covers-kept");
+        let mut covers = Covers::at(Some(dir.path("covers")), Some(&dir.0));
+        covers.store("movies/a.jpg", b"a").unwrap();
+        covers.listed(vec![file("movies/a.jpg"), file("movies/b.jpg")], &[]);
+        covers.keep();
+        let paths = |covers: &Covers| -> Vec<String> {
+            covers.files().iter().map(|f| f.path.clone()).collect()
+        };
+        assert_eq!(paths(&covers), ["movies/a.jpg"], "b was never fetched");
+        // GitHub's list stays as it was, also after a restart.
+        let mut covers = Covers::at(Some(dir.path("covers")), Some(&dir.0));
+        covers.scan();
+        assert_eq!(covers.remote.len(), 2);
+        assert_eq!(
+            covers.seen("movies/b.jpg", &[]),
+            [Some("sha-movies/b.jpg".to_owned())]
+        );
+        let delete = Change::Delete {
+            path: "movies/a.jpg".into(),
+        };
+        covers.apply(&delete, true);
+        covers.rebuild(std::slice::from_ref(&delete));
+        assert!(paths(&covers).is_empty());
+        // Connected again, GitHub's list has the queue on top.
+        covers.listed(covers.remote.clone(), &[delete]);
+        assert_eq!(paths(&covers), ["movies/b.jpg"]);
     }
 
     #[test]

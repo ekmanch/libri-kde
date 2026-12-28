@@ -173,9 +173,10 @@ pub struct App {
     /// Disconnected with the library kept on this computer: browsing and
     /// editing go on without a sync until a repo is connected again.
     pub kept_locally: bool,
-    /// The changes to `settings.json` and `matches.json` made while the
-    /// library is kept on this computer (`pending.json`), queued for the
-    /// repo connected next.
+    /// The changes to the covers, `settings.json` and `matches.json` that
+    /// were not on GitHub at the disconnect or were made while the library
+    /// is kept on this computer (`pending.json`), queued for the repo
+    /// connected next.
     beside_queue: Option<PendingQueue>,
     pub sync: SyncState,
     /// "Keep which copy?", over everything.
@@ -1570,8 +1571,8 @@ impl App {
         self.queue_beside(covers::Change::Settings(edit), Some(summary));
     }
 
-    /// Queues a change to a file beside the library for the next commit.
-    /// With the library kept on this computer it waits for the next
+    /// Queues a change to a cover or a file beside the library for the next
+    /// commit. With the library kept on this computer it waits for the next
     /// connection, or GitHub's copy would undo it then.
     fn queue_beside(&mut self, change: covers::Change, summary: Option<String>) {
         if let Some(engine) = &mut self.engine {
@@ -2227,6 +2228,10 @@ impl App {
         client: Arc<github::Client>,
         base: Option<Base>,
     ) -> Task<Message> {
+        let elsewhere = self
+            .connection
+            .as_ref()
+            .is_some_and(|kept| kept.target != target);
         let mut connection = Connection::new(target.clone());
         connection.token_expires = client.token_expiry().filter(|e| *e > Timestamp::now());
         self.connection_file.save(&connection);
@@ -2235,16 +2240,33 @@ impl App {
         self.kept_locally = false;
         self.github = Some(client);
         let store = self.store_token(token);
-        let waiting = self.beside_queue.take();
         let dir = self.data_dir();
-        let mut engine = match (self.engine.take(), waiting) {
-            (Some(mut engine), _) if *engine.target() == target => {
+        let waiting = match self.engine.take() {
+            Some(mut engine) if *engine.target() == target => {
                 engine.restart();
-                engine
+                Err(engine)
             }
-            (Some(engine), _) => Engine::with_queue(dir.as_deref(), target, engine.disconnect()),
-            (None, Some(waiting)) => Engine::with_queue(dir.as_deref(), target, waiting),
-            (None, None) => Engine::open(dir.as_deref(), target),
+            Some(engine) => Ok(engine.disconnect()),
+            None => Ok(self
+                .beside_queue
+                .take()
+                .unwrap_or_else(|| PendingQueue::in_dir(dir.as_deref()))),
+        };
+        let mut engine = match waiting {
+            Err(engine) => engine,
+            Ok(mut queue) => {
+                if elsewhere {
+                    // The library here goes there with a base; without
+                    // one, the file's own replaces it and shows none of
+                    // these.
+                    let shown = match base {
+                        Some(_) => Covers::used(self.repo.library()),
+                        None => BTreeSet::new(),
+                    };
+                    queue.keep_shown_uploads(&shown);
+                }
+                Engine::with_queue(dir.as_deref(), target, queue)
+            }
         };
         self.engine_generation += 1;
         if let Some(base) = base {
@@ -2333,9 +2355,13 @@ impl App {
     /// Disconnect: the sync stops, the queue and the token leave this
     /// computer, and GitHub is never touched. With `keep` the library and
     /// its base stay for use without a sync and for the comparison on a
-    /// reconnect, and so do the changes to `settings.json` and
+    /// reconnect, and so do the changes to the covers, `settings.json` and
     /// `matches.json` not on GitHub yet; otherwise the file goes too.
     pub fn disconnect(&mut self, keep: bool) -> Task<Message> {
+        if keep {
+            // The artists' photos held for a commit of their own.
+            self.queue_photo_batch(false);
+        }
         match (self.engine.take(), keep) {
             (Some(engine), true) => self.beside_queue = Some(engine.disconnect()),
             (Some(engine), false) => engine.discard(),
@@ -2361,15 +2387,10 @@ impl App {
         if keep {
             // The covers fetched so far stay with the library; the
             // folder here is the whole list from now on.
-            self.covers.clear(false);
-            if !self.mock {
-                self.covers.scan();
-            }
+            self.covers.keep();
         } else {
-            self.covers.clear(true);
+            self.covers.clear();
         }
-        // A batch held for a commit has no repo to go to any more; its
-        // photos stay in the folder when the library is kept.
         self.photos.clear();
         if keep {
             if let Some(connection) = &mut self.connection {
@@ -2503,7 +2524,7 @@ impl App {
     fn covers_update(&mut self, message: CoversMessage) -> Task<Message> {
         match message {
             CoversMessage::Listed(result, generation) => {
-                if generation != self.engine_generation {
+                if generation != self.engine_generation || self.engine.is_none() {
                     self.covers.listing = false;
                     return Task::none();
                 }
@@ -2571,7 +2592,9 @@ impl App {
         let mut changes = self
             .engine
             .as_ref()
-            .map(|engine| engine.pending().changes())
+            .map(Engine::pending)
+            .or(self.beside_queue.as_ref())
+            .map(PendingQueue::changes)
             .unwrap_or_default();
         changes.extend(self.photos.held().iter().cloned());
         changes
@@ -2821,10 +2844,11 @@ impl App {
             ));
         }
         if self.engine.is_none() {
-            for change in &changes {
-                self.covers.apply(change, true);
+            for change in changes.drain(..) {
+                self.covers.apply(&change, true);
+                let summary = "Note which artist photos are picked".to_owned();
+                self.queue_beside(change, Some(summary));
             }
-            changes.clear();
         }
         self.photos.sharper_checked(changes, 0, disagreed);
         let queued = self.queued_cover_changes();
@@ -2896,8 +2920,10 @@ impl App {
         });
         if self.engine.is_none() {
             // The library is kept on this computer: made at once.
-            if let Some(change) = &change {
-                self.covers.apply(change, true);
+            if let Some(change) = change {
+                self.covers.apply(&change, true);
+                let summary = "Replace artist photos with sharper ones".to_owned();
+                self.queue_beside(change, Some(summary));
             }
             self.photos.sharpened(&work.slug, None);
         } else {
@@ -3001,6 +3027,7 @@ impl App {
         if local {
             // The library is kept on this computer: made at once.
             self.covers.apply(&change, true);
+            self.queue_beside(change, Some("Add photos of artists".into()));
             self.photos.asked(&work.slug);
         } else {
             self.photos.tried(&work.slug, change);
@@ -3057,16 +3084,8 @@ impl App {
         if let Some(local) = self.covers.ready(path) {
             self.artwork.set_image(&url, local);
         }
-        if let Some(engine) = &mut self.engine {
-            engine.queue_file(
-                covers::Change::Upload {
-                    path: path.to_owned(),
-                },
-                None,
-            );
-            self.save_due = Some(Instant::now() + sync::DEBOUNCE);
-            self.refresh_sync_state();
-        }
+        let path = path.to_owned();
+        self.queue_beside(covers::Change::Upload { path }, None);
         Some(file)
     }
 
@@ -3171,7 +3190,7 @@ impl App {
     }
 
     /// Deletes or moves cover files: on this computer at once, on GitHub
-    /// with the next commit. `summary` names a commit they make on their
+    /// with the next commit, or the next connection's first. `summary` names a commit they make on their
     /// own (no library change goes with them).
     pub fn change_cover_files(&mut self, changes: Vec<covers::Change>, summary: Option<String>) {
         if changes.is_empty() {
@@ -3198,13 +3217,7 @@ impl App {
                 | covers::Change::Matches(_) => {}
             }
             self.covers.apply(&change, !queued);
-            if let Some(engine) = &mut self.engine {
-                engine.queue_file(change, summary.clone());
-            }
-        }
-        if queued {
-            self.save_due = Some(Instant::now() + sync::DEBOUNCE);
-            self.refresh_sync_state();
+            self.queue_beside(change, summary.clone());
         }
     }
 
@@ -7070,6 +7083,81 @@ mod tests {
             assert!(settings.contains(&shared::Edit::Timeline(true)));
             assert!(settings.contains(&shared::Edit::Seasonal(false)));
             assert_eq!(queued_matches(&app).len(), 1);
+        }
+    }
+
+    /// The covers changed before a disconnect and while disconnected go up
+    /// after the reconnect. To another file only the uploads go that its
+    /// titles show, and none when that file's own library is taken.
+    #[test]
+    fn covers_changed_while_disconnected_survive_a_reconnect() {
+        const MUMMY: &str = "movies/the-mummy-1999";
+        let upload = |path: &str| covers::Change::Upload { path: path.into() };
+        let base = |app: &App, target: &Target| {
+            let sha = github::blob_sha(codec::encode(app.repo.library()).as_bytes());
+            Base {
+                target: target.key(),
+                etag: None,
+                remote_sha: sha.clone(),
+                canonical_sha: sha,
+                commit_sha: None,
+                last_synced: None,
+                last_checked: None,
+            }
+        };
+        for (file, ours) in [("library.json", true), ("b.json", true), ("b.json", false)] {
+            let mut app = App::new(Screen::Settings);
+            connected(&mut app);
+            let theirs = |path: &str, sha: &str| covers::File {
+                path: path.into(),
+                size: 3,
+                sha: sha.into(),
+            };
+            let listed = vec![
+                theirs("movies/old.jpg", "old"),
+                theirs("artists/massive-attack.jpg", "theirs"),
+            ];
+            app.covers.listed(listed, &[]);
+            app.add_cover_file("movies/the-mummy-1999.1111111.jpg", b"before");
+            let _ = app.disconnect(true);
+            app.kept_locally = true;
+            assert!(
+                app.covers
+                    .get("movies/the-mummy-1999.1111111.jpg")
+                    .is_some()
+            );
+
+            app.add_cover_file("movies/the-mummy-1999.2222222.jpg", b"during");
+            let delete = covers::Change::Delete {
+                path: "movies/old.jpg".into(),
+            };
+            app.change_cover_files(vec![delete.clone()], None);
+            app.set_artist_photo("Massive Attack", b"mine", covers::PhotoKind::Picked, None);
+            let mut mummy = app.repo.library().entry(MUMMY).unwrap().clone();
+            mummy.cover_from = Some("repo:movies/the-mummy-1999.2222222.jpg".into());
+            app.apply(Operation::UpdateEntry(mummy));
+            assert!(app.covers.get("movies/old.jpg").is_none());
+            assert!(app.save_due.is_none(), "nothing to send it to yet");
+
+            let target = scratch(file);
+            let base = ours.then(|| base(&app, &target));
+            let _ = app.connect(target, "token".into(), client(), base);
+            let queued = app.engine.as_ref().unwrap().pending().changes();
+            let mine = upload("movies/the-mummy-1999.2222222.jpg");
+            match (file, ours) {
+                ("library.json", _) => {
+                    let before = upload("movies/the-mummy-1999.1111111.jpg");
+                    assert_eq!(queued[..3], [before, mine, delete]);
+                    // The photo GitHub listed may be replaced.
+                    assert!(matches!(
+                        &queued[3],
+                        covers::Change::Put { seen, picked: true, .. }
+                            if seen.contains(&Some("theirs".into()))
+                    ));
+                }
+                (_, true) => assert_eq!(queued, [mine]),
+                (_, false) => assert!(queued.is_empty()),
+            }
         }
     }
 
