@@ -545,6 +545,7 @@ Artist photos from Apple Music, kept in the library repo (owner's decisions of 2
 - [x] Suggested tags tick a tag only when it is the same word in another form, and a director who also stars gets both roles, the same on the phone (owner's decision, 2026-12-27; `tag_suggestions.json`). Done 2026-12-27
 - [x] "Keep season" updates the show's status at once, the same on the phone (`season_status.json`). Done 2026-12-27
 - [x] A plan's `started` is saved on its first date, and a date outside the plan's year, or outside this year for a plan without one, shows its year (`plans.json`). Done 2026-12-27
+- [x] `library.json`: `null` is a missing key, `8.0` is 8, and an impossible value is refused with the entry named, the same on the phone (`library_edges.json`). Done 2026-12-27
 
 ### Speed and resources
 

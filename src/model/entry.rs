@@ -4,7 +4,7 @@ use serde::de::{MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::{Date, Released, TagCategory};
+use super::{Date, Released, TagCategory, lenient};
 
 /// The six kinds of entry in the library. JSON uses the lowercase names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -104,7 +104,7 @@ pub enum EntryKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Series {
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::maybe_whole")]
     pub number: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover: Option<bool>,
@@ -193,19 +193,19 @@ pub struct Entry {
     pub creator: Option<String>,
     pub status: EntryStatus,
     /// 1 to 10.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::maybe_whole")]
     pub rating: Option<u8>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::or_default")]
     pub tags: Vec<String>,
     /// Written only on an entry with a tag in more than one category.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag_categories: Option<TagPicks>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::or_default")]
     pub note: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::or_default")]
     pub description: String,
     /// Hidden from the main lists unless "Include seasonal-only" is on.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::or_default")]
     pub seasonal_only: bool,
     pub added: Date,
     /// The lookup id the entry was found by, "tmdb:movie:694", or null.
@@ -237,7 +237,11 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub formats: Option<Vec<BookFormat>>,
     /// The page count of a book.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient::maybe_whole",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub pages: Option<u32>,
     // Movies, books, games and anime movies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -458,10 +462,18 @@ pub type DiscNames = std::collections::BTreeMap<u32, String>;
 pub struct Track {
     /// The disc it is on, from 1: on every track of an album of two or
     /// more discs, on none of a one-disc album.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient::maybe_whole",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub disc: Option<u32>,
     /// Its number, from 1 on each disc.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient::maybe_whole",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub n: Option<u32>,
     pub title: String,
     /// The work heading it sits under ("Symphony No. 1 in C Major, Op.
@@ -473,7 +485,11 @@ pub struct Track {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// 1 to 10.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient::maybe_whole",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub rating: Option<u8>,
 }
 
@@ -495,6 +511,7 @@ impl Track {
 /// owner set. Both are written only when present.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Season {
+    #[serde(deserialize_with = "lenient::whole")]
     pub season: u32,
     #[serde(default)]
     pub released: Option<Released>,

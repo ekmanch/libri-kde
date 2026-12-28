@@ -4,6 +4,7 @@
 pub mod codec;
 mod date;
 mod entry;
+mod lenient;
 mod plan;
 mod tag;
 pub mod text;
@@ -23,14 +24,17 @@ pub use tag::{TagCategory, sort_tags, tag_display_name, tag_label, tag_sort_key}
 /// The whole `library.json` file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Library {
-    #[serde(default = "Library::version")]
+    #[serde(
+        default = "Library::version",
+        deserialize_with = "Library::read_version"
+    )]
     pub version: u32,
     /// Ordered by category, which is the order the file is written in.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::or_default")]
     pub tags: BTreeMap<TagCategory, Vec<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::or_default")]
     pub entries: Vec<Entry>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::or_default")]
     pub plans: Vec<Plan>,
     /// Where each entry is, by id (`Library::entry`). Not part of the
     /// file, and no part of what makes two libraries equal.
@@ -80,6 +84,10 @@ impl Default for Library {
 impl Library {
     fn version() -> u32 {
         2
+    }
+
+    fn read_version<'de, D: serde::Deserializer<'de>>(from: D) -> Result<u32, D::Error> {
+        Ok(lenient::maybe_whole(from)?.unwrap_or_else(Library::version))
     }
 
     pub fn entry(&self, id: &str) -> Option<&Entry> {

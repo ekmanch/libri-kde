@@ -9,9 +9,11 @@
 //! canonical file gives back the same bytes.
 
 use serde::Serialize;
+use serde::de::Error;
+use serde_json::Value;
 use serde_json::ser::{PrettyFormatter, Serializer};
 
-use super::Library;
+use super::{Entry, Library, Plan};
 
 /// An empty library in the canonical form: what the setup creates, and
 /// what a real run starts from until GitHub's copy arrives.
@@ -20,8 +22,41 @@ pub const EMPTY: &str =
 
 /// Decodes `library.json` text. Tag categories come back in category order
 /// whatever order the file had them in, so the next save moves them.
+/// `null` is a missing key and `8.0` is 8 (`lenient`); a value that
+/// cannot be right, such as a day that does not exist, is an error that
+/// names the entry or the plan it is in.
 pub fn decode(text: &str) -> Result<Library, serde_json::Error> {
-    serde_json::from_str(text)
+    if !text.trim_start().starts_with('{') {
+        // Serde would read a list as the object's fields in order.
+        return Err(Error::custom("the file is not a JSON object"));
+    }
+    serde_json::from_str(text).map_err(|error| naming_the_row(text, error))
+}
+
+/// `error` with the entry or the plan it comes from, found by reading
+/// each again on its own; as it is when the text is not JSON or the
+/// trouble is elsewhere.
+fn naming_the_row(text: &str, error: serde_json::Error) -> serde_json::Error {
+    fn wrong<T: serde::de::DeserializeOwned>(
+        file: &Value,
+        key: &str,
+        name: &str,
+    ) -> Option<String> {
+        let rows = file[key].as_array()?;
+        rows.iter().enumerate().find_map(|(at, row)| {
+            let why = serde_json::from_value::<T>(row.clone()).err()?;
+            let known = row[name].as_str().or_else(|| row["id"].as_str());
+            let known = known.map_or_else(|| format!("number {} in {key}", at + 1), str::to_owned);
+            Some(format!("{known}: {why}"))
+        })
+    }
+    let Ok(file) = serde_json::from_str::<Value>(text) else {
+        return error;
+    };
+    let at = format!("line {} column {}", error.line(), error.column());
+    wrong::<Entry>(&file, "entries", "title")
+        .or_else(|| wrong::<Plan>(&file, "plans", "name"))
+        .map_or(error, |why| Error::custom(format!("{why}, at {at}")))
 }
 
 pub fn encode(library: &Library) -> String {
@@ -251,6 +286,32 @@ mod tests {
         album.set_tag_pick("saint-saëns", Vec::new());
         without.remove_unused_tags();
         assert_eq!(encode(&without), fixtures::LIBRARY_JSON);
+    }
+
+    /// The files both apps read alike: what `null`, `8.0` and a missing key
+    /// are, and what is refused, with the entry it is in named.
+    #[test]
+    fn edge_cases_follow_the_shared_cases() {
+        let cases = fixtures::shared_cases("library_edges.json");
+        for case in cases["reads"].as_array().unwrap() {
+            let name = &case["name"];
+            let library = decode(&case["file"].to_string());
+            let library = library.unwrap_or_else(|error| panic!("{name}: {error}"));
+            let saved: Value = serde_json::from_str(&encode(&library)).unwrap();
+            assert_eq!(saved, case["saved"], "{name}");
+        }
+        for case in cases["refuses"].as_array().unwrap() {
+            let name = &case["name"];
+            let error = decode(&case["file"].to_string()).expect_err(&name.to_string());
+            let message = error.to_string();
+            for part in case["names"].as_array().unwrap() {
+                let part = part.as_str().unwrap();
+                assert!(
+                    message.contains(part),
+                    "{name}: {message:?} without {part:?}"
+                );
+            }
+        }
     }
 
     #[test]

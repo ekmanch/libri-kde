@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::Date;
+use super::{Date, lenient};
 
 /// A named list of entries, for example "Halloween 2026". An entry matches
 /// the plan's tags if it has any of them.
@@ -8,17 +8,17 @@ use super::Date;
 pub struct Plan {
     pub id: String,
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::maybe_whole")]
     pub year: Option<i32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::or_default")]
     pub tags: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::or_default")]
     pub timeline: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::or_default")]
     pub seasonal_theme: bool,
     /// Set by the Started switch, and by the app when the plan's first date
     /// arrives. Never cleared on its own.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::or_default")]
     pub started: bool,
     /// The plan's own dates, from its first day to its last. Written only
     /// while set (never `null`); without them the plan goes by its items'.
@@ -29,7 +29,7 @@ pub struct Plan {
     /// plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished: Option<Date>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::or_default")]
     pub items: Vec<PlanItem>,
 }
 
@@ -74,11 +74,11 @@ impl Plan {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlanItem {
     pub entry: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::or_default")]
     pub done: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::or_default")]
     pub repeat: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::or_default")]
     pub note: String,
     #[serde(default)]
     pub when: Option<PlanWhen>,
