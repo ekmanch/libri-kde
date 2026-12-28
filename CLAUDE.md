@@ -6,7 +6,7 @@ Desktop front end (KDE Plasma on CachyOS) for my personal media library: movies,
 
 - `TODO.md`: the build order. Work through it top to bottom unless I say otherwise.
 - `libri-design/libri-desktop.figcraft` (locally at `/mnt/media/github/own/libri-design/libri-desktop.figcraft`): the desktop design, read with the FigCraft tools (the Components page, and the screens on a dark and a light page). The visual reference for every screen.
-- `ekmanch/library-app` → `docs/DESIGN.md`: the data model (section 8), tag rules, sync rules (section 10b) and visual design (section 11). This app follows them rather than redefining them. Locally at `/mnt/media/github/own/library-app`.
+- `ekmanch/library-app` → `docs/DESIGN.md`: the data model (section 8), tag rules, sync rules (section 10b) and visual design (section 11). This app follows them rather than redefining them. Locally at `/mnt/media/github/own/libri-app`.
 - `docs/DESIGN.md`: decisions that only concern the desktop app.
 
 ## Stack

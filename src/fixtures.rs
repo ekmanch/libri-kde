@@ -93,7 +93,9 @@ mod tests {
     #[test]
     fn the_shared_fixtures_are_the_phones_byte_for_byte() {
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let phone = here.with_file_name("library-app");
+        // The phone's repo is `library-app` on GitHub and `libri-app` here.
+        let beside = ["libri-app", "library-app"].map(|name| here.with_file_name(name));
+        let phone = beside.iter().find(|dir| dir.exists()).unwrap_or(&beside[0]);
         if !phone.exists() {
             let _ = writeln!(
                 std::io::stderr(),
