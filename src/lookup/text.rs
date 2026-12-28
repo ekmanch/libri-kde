@@ -908,6 +908,8 @@ mod tests {
         assert!(same_title("Salem's Lot", "Salems lot"));
         assert!(same_title("The Mummy", "Mummy"));
         assert!(!same_title("The Mummy", "The Mummy Returns"));
+        assert!(same_loose_title("Yesterday - 2009 Stereo Mix", "Yesterday"));
+        assert!(!same_loose_title("Yesterday - 2009 Demo", "Yesterday"));
         assert_eq!(title_key("Shōgun, Part One"), "shōgunpartone");
         assert_eq!(loose_title("Dirt (2022 Remaster)"), "Dirt");
         assert_eq!(loose_title("Rooster - Remastered"), "Rooster");

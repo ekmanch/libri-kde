@@ -391,6 +391,9 @@ mod tests {
             (tmdb.provider.name(), tmdb.score_text(), tmdb.scale_text()),
             ("TMDB", "7.6".into(), "/ 10".into())
         );
+        // Halves round up, as on the phone.
+        let half = PublicRating::new(Provider::Tmdb, 8.35).expect("a score");
+        assert_eq!(half.score_text(), "8.4");
         let igdb = PublicRating::new(Provider::Igdb, 83.6).expect("a score");
         assert_eq!(
             (igdb.score_text(), igdb.scale_text()),
