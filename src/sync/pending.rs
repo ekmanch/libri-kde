@@ -15,6 +15,8 @@ use crate::covers::Change;
 use crate::repo::{Operation, json as operation_json};
 use crate::storage;
 
+use super::replay;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pending {
     pub id: u64,
@@ -150,6 +152,23 @@ impl PendingQueue {
             self.next += 1;
         }
         self.save();
+    }
+
+    /// The queue after its changes went on top of another copy of the
+    /// library (`replay`): the ones that were made, and the changes beside
+    /// the library with the ids that changed.
+    pub fn replayed(&mut self, operations: Vec<Pending>, renames: &[replay::Rename]) {
+        let mut changed = self.operations != operations;
+        self.operations = operations;
+        for file in self.files.iter_mut().filter(|f| !f.change.is_cover()) {
+            if let Some(change) = replay::renamed_beside(file.id, &file.change, renames) {
+                file.change = change;
+                changed = true;
+            }
+        }
+        if changed {
+            self.save();
+        }
     }
 
     pub fn files(&self) -> &[PendingFile] {

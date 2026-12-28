@@ -32,6 +32,7 @@
 pub mod base;
 pub mod commit;
 pub mod pending;
+pub mod replay;
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -46,6 +47,32 @@ use crate::settings::Missing;
 
 pub use base::{Base, BaseFile};
 pub use pending::{InFlight, Pending, PendingFile, PendingQueue};
+pub use replay::{Lost, Why};
+
+/// A file synced beside the library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Beside {
+    Settings,
+    Matches,
+}
+
+impl Beside {
+    /// The file `change` is to, if it is one of these.
+    pub fn of(change: &Change) -> Option<Beside> {
+        match change {
+            Change::Settings(_) => Some(Beside::Settings),
+            Change::Matches(_) => Some(Beside::Matches),
+            _ => None,
+        }
+    }
+
+    pub fn file(self) -> &'static str {
+        match self {
+            Beside::Settings => "settings.json",
+            Beside::Matches => crate::matches::FILE,
+        }
+    }
+}
 
 /// How long edits are gathered before they go out as one commit.
 pub const DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(2500);
@@ -246,6 +273,12 @@ pub struct Engine {
     /// The blob sha of this computer's library while an answer told with
     /// it is taken (`answer_as`).
     local_sha: Option<String>,
+    /// The files beside the library whose copies on GitHub cannot be read:
+    /// the changes to them wait until they can.
+    unreadable: Vec<Beside>,
+    /// The queued changes that GitHub's copy left no place for, until the
+    /// owner is told (`take_lost`).
+    lost: Vec<Lost>,
 }
 
 impl Engine {
@@ -276,6 +309,8 @@ impl Engine {
             queued: None,
             clock: None,
             local_sha: None,
+            unreadable: Vec::new(),
+            lost: Vec::new(),
         }
     }
 
@@ -321,6 +356,38 @@ impl Engine {
     /// serde's message with the line and column.
     pub fn remote_error(&self) -> Option<&str> {
         self.remote_error.as_deref()
+    }
+
+    /// Says whether GitHub's copy of `file` cannot be read. The changes to
+    /// it then stay queued, those of the save on its way too, which leaves
+    /// such a file as it is.
+    pub fn set_unreadable(&mut self, file: Beside, unreadable: bool) {
+        self.unreadable.retain(|known| *known != file);
+        if !unreadable {
+            return;
+        }
+        self.unreadable.push(file);
+        if let Some(Step::Put { files, .. }) = &mut self.step {
+            let to_it = |id: &u64| {
+                let mut queued = self.pending.files().iter();
+                queued.any(|f| f.id == *id && Beside::of(&f.change) == Some(file))
+            };
+            files.retain(|id| !to_it(id));
+        }
+    }
+
+    /// The queued changes to the files beside the library that can be
+    /// sent.
+    fn sendable(&self) -> Vec<PendingFile> {
+        let waits = |f: &&PendingFile| {
+            Beside::of(&f.change).is_none_or(|file| !self.unreadable.contains(&file))
+        };
+        self.pending.files().iter().filter(waits).cloned().collect()
+    }
+
+    /// The queued changes that were not made since this was last asked.
+    pub fn take_lost(&mut self) -> Vec<Lost> {
+        std::mem::take(&mut self.lost)
     }
 
     /// Whether a request is out.
@@ -682,33 +749,21 @@ impl Engine {
 
     /// Takes GitHub's copy (`raw`, decoded as `remote`) as this
     /// computer's and the new base. With `reapply` the queued operations
-    /// go on top of it, dropping any that no longer applies; without it
-    /// the queue is dropped whole.
+    /// go on top of it (`replay`); without it the queue is dropped whole.
     fn take_remote(&mut self, raw: &RawFile, remote: Library, reapply: bool) -> Outcome {
-        let mut library = remote.clone();
-        let mut dropped = Vec::new();
-        for pending in self.pending.operations() {
-            if !reapply {
-                dropped.push(pending.id);
-                continue;
-            }
-            if let Err(error) = pending.operation.clone().apply_to(&mut library) {
-                log(format_args!(
-                    "dropping \"{}\", it no longer applies: {error}",
-                    pending.summary
-                ));
-                dropped.push(pending.id);
-            }
-        }
-        if !dropped.is_empty() {
-            self.pending.remove(&dropped);
-        }
-        if !reapply {
+        let library = if reapply {
+            let replay = replay::onto(remote.clone(), self.pending.operations());
+            self.pending.replayed(replay.queue, &replay.renames);
+            self.lost.extend(replay.lost);
+            replay.library
+        } else {
+            self.pending.remove(&self.pending.ids());
             // "Keep GitHub's": the cover files queued here go with the
             // edits they belonged to.
             let files = self.pending.file_ids();
             self.pending.remove_files(&files);
-        }
+            remote.clone()
+        };
         let now = self.now();
         let last_synced = if self.pending.is_empty() {
             Some(now)
@@ -743,7 +798,8 @@ impl Engine {
         };
         let sha = self.sha_of_local(library);
         let ids = self.pending.ids();
-        let files = self.pending.file_ids();
+        let sendable = self.sendable();
+        let files: Vec<u64> = sendable.iter().map(|f| f.id).collect();
         let unchanged = sha == base.canonical_sha;
         if unchanged {
             // Nothing to send: the changes cancel out, or are there
@@ -758,7 +814,7 @@ impl Engine {
         let message = if !unchanged && !self.pending.is_empty() {
             commit_message(self.pending.operations())
         } else if !files.is_empty() {
-            files_message(self.pending.files())
+            files_message(&sendable)
         } else {
             "Save the changes made on this computer".to_owned()
         };
@@ -772,7 +828,7 @@ impl Engine {
             });
         }
         self.phase = Phase::Saving;
-        let changes = self.pending.changes();
+        let changes: Vec<Change> = sendable.into_iter().map(|f| f.change).collect();
         self.step = Some(Step::Put {
             ids: if unchanged { Vec::new() } else { ids },
             files,
@@ -808,7 +864,8 @@ impl Engine {
             message.push_str("\n\n");
             message.push_str(&summaries(self.pending.operations()));
         }
-        let files = self.pending.file_ids();
+        let sendable = self.sendable();
+        let files: Vec<u64> = sendable.iter().map(|f| f.id).collect();
         self.pending.mark_in_flight(InFlight {
             ids: ids.clone(),
             blob_sha: blob_sha(&bytes),
@@ -816,7 +873,7 @@ impl Engine {
             started_at: self.now(),
             files: files.clone(),
         });
-        let changes = self.pending.changes();
+        let changes: Vec<Change> = sendable.into_iter().map(|f| f.change).collect();
         self.step = Some(Step::Put {
             ids,
             files,
@@ -1624,6 +1681,78 @@ mod tests {
             "the queued round starts"
         );
         assert!(engine.running());
+    }
+
+    #[test]
+    fn the_queue_on_githubs_copy_keeps_both_titles_and_tells_what_is_lost() {
+        // No base (a lost `sync.json`): GitHub's copy, with the queue on
+        // top. It has another title with the id of the one added here, and
+        // The Mummy is gone from it.
+        let mut engine = Engine::open(None, target());
+        let mut theirs = fixture();
+        theirs.entries.retain(|entry| entry.id != MUMMY);
+        let mut added = fixture().entry(DIE_HARD).unwrap().clone();
+        added.creator = Some("Someone else".into());
+        let hide = crate::shared::Edit::Hide(DIE_HARD.into());
+        engine.queue(Operation::AddEntry(added), "Add Die Hard".into());
+        engine.queue(status(DIE_HARD, EntryStatus::Done), "Mark it done".into());
+        engine.queue(status(MUMMY, EntryStatus::Done), "Mark The Mummy".into());
+        engine.queue_file(Change::Settings(hide), Some("Hide it".into()));
+        let _ = engine.begin(Kind::Sync);
+        let outcome = engine.answer(Answer::Raw(Ok(Some(raw(&theirs)))), &fixture());
+        let library = outcome.library.unwrap();
+        let second = format!("{DIE_HARD}-2");
+        assert_eq!(library.entries.len(), theirs.entries.len() + 1);
+        assert_eq!(library.entry(DIE_HARD), theirs.entry(DIE_HARD));
+        assert_eq!(library.entry(&second).unwrap().status, EntryStatus::Done);
+        let lost = [Lost {
+            summary: "Mark The Mummy".into(),
+            why: Why::Gone,
+        }];
+        assert_eq!(engine.take_lost(), lost);
+        assert!(engine.take_lost().is_empty(), "told once");
+        assert_eq!(engine.pending().len(), 2);
+        assert_eq!(
+            engine.pending().changes(),
+            [Change::Settings(crate::shared::Edit::Hide(second))]
+        );
+        assert!(matches!(outcome.request, Some(Request::Commit { .. })));
+    }
+
+    #[test]
+    fn changes_to_a_file_that_cannot_be_read_wait_and_the_rest_goes() {
+        use crate::shared::Edit;
+        let (mut engine, library) = synced();
+        let mine = flip(&library, MUMMY);
+        engine.queue(mine.clone(), "Mark The Mummy as want".into());
+        engine.queue_file(Change::Settings(Edit::Timeline(true)), Some("T".into()));
+        engine.queue_file(upload("movies/a.jpg"), None);
+        let local = with(&library, mine);
+        let _ = engine.begin(Kind::Sync);
+        let outcome = engine.answer(Answer::Raw(Ok(None)), &local);
+        assert!(matches!(outcome.request, Some(Request::Commit { .. })));
+        // The commit finds `settings.json` broken and leaves it.
+        engine.set_unreadable(Beside::Settings, true);
+        let _ = engine.answer(
+            put_ok(&crate::github::blob_sha(codec::encode(&local).as_bytes())),
+            &local,
+        );
+        let waits = [Change::Settings(Edit::Timeline(true))];
+        assert_eq!(engine.pending().changes(), waits);
+        assert!(engine.pending().is_empty());
+        // Nothing is sent for it until it can be read.
+        let _ = engine.begin(Kind::Sync);
+        let outcome = engine.answer(Answer::Raw(Ok(None)), &local);
+        assert_eq!(outcome.request, None);
+        assert_eq!(engine.pending().changes(), waits);
+        assert_eq!(engine.status().phase, Phase::Idle);
+        engine.set_unreadable(Beside::Settings, false);
+        let _ = engine.begin(Kind::Sync);
+        let outcome = engine.answer(Answer::Raw(Ok(None)), &local);
+        let Some(Request::Commit { files, .. }) = outcome.request else {
+            panic!("a commit was expected");
+        };
+        assert_eq!(files, waits);
     }
 
     #[test]

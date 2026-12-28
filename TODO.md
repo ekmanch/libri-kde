@@ -548,6 +548,7 @@ Artist photos from Apple Music, kept in the library repo (owner's decisions of 2
 - [x] `library.json`: `null` is a missing key, `8.0` is 8, and an impossible value is refused with the entry named, the same on the phone (`library_edges.json`). Done 2026-12-27
 - [x] Track ratings: found whatever the style of the apostrophes, the stored track's title kept, and the online id stored on an album of one disc too. A removed work heading leaves its tracks without one (`tracks.json`). Done 2026-12-27
 - [x] Song search: "Starboy (feat. Daft Punk)" and "Starboy" are one row, the same on the phone. Done 2026-12-27
+- [x] Saving again after a lost connection keeps both titles or plans when an id is taken by another one ("-2"), adds nothing twice, and tells what could not be saved, the same on the phone (`replay.json`; DESIGN.md "Saving again after a lost connection"). Done 2026-12-28; captures `library-changes-not-saved`
 - [x] A rating outside 1 to 10 is refused with the entry named, the same on the phone (`library_edges.json`). Done 2026-12-28
 
 ### Speed and resources

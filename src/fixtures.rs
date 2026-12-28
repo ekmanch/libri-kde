@@ -75,13 +75,14 @@ mod tests {
 
     /// The files both apps run their tests on, with the folder each is in
     /// in the phone's repo (here all are in `assets/fixtures`).
-    const SHARED: [(&str, &str); 9] = [
+    const SHARED: [(&str, &str); 10] = [
         ("artist_photos.json", "test/fixtures"),
         ("coming_titles.json", "test/fixtures"),
         ("discogs_28162270.txt", "test/fixtures"),
         ("library.json", "assets/fixtures"),
         ("library_edges.json", "test/fixtures"),
         ("plans.json", "test/fixtures"),
+        ("replay.json", "test/fixtures"),
         ("season_status.json", "test/fixtures"),
         ("tag_suggestions.json", "test/fixtures"),
         ("tracks.json", "test/fixtures"),

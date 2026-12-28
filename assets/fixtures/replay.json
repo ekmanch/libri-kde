@@ -1,0 +1,187 @@
+{
+  "about": "What both apps make of the queued changes to the library when they go on top of another copy of it from GitHub (library-app: lib/data/sync/replay.dart; libri-kde: src/sync/replay.rs). 'library' is GitHub's copy and 'queue' the changes waiting, as pending.json holds them. An added title or plan whose id is taken by another one gets the next number, and the changes queued after it follow; the same one that was saved already is not added again. 'entries' and 'plans' are what comes out, in order, each with the values to check. 'told' is what the owner is told was not saved: 'there' for a title or plan that is on GitHub with other details, 'gone' for a change to one that is not there any more. Kept byte-identical in ekmanch/library-app (test/fixtures/replay.json) and ekmanch/libri-kde (assets/fixtures/replay.json).",
+  "cases": [
+    {
+      "name": "an id nobody took",
+      "library": {"entries":[],"plans":[]},
+      "queue": [
+        {"summary":"Add Dune","op":"addEntry","entry":{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":"tmdb:movie:438631"}},
+        {"summary":"Rate Dune 9 of 10","op":"setRating","entryId":"movies/dune-2021","rating":9}
+      ],
+      "entries": [{"id":"movies/dune-2021","rating":9}],
+      "plans": [],
+      "told": []
+    },
+    {
+      "name": "the same title, saved already",
+      "library": {"entries":[{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":"tmdb:movie:438631"}],"plans":[]},
+      "queue": [
+        {"summary":"Add Dune","op":"addEntry","entry":{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":"tmdb:movie:438631"}}
+      ],
+      "entries": [{"id":"movies/dune-2021","title":"Dune"}],
+      "plans": [],
+      "told": []
+    },
+    {
+      "name": "saved already, and what was changed after it goes on top",
+      "library": {"entries":[{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":"tmdb:movie:438631"}],"plans":[]},
+      "queue": [
+        {"summary":"Add Dune","op":"addEntry","entry":{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":"tmdb:movie:438631"}},
+        {"summary":"Rate Dune 9 of 10","op":"setRating","entryId":"movies/dune-2021","rating":9}
+      ],
+      "entries": [{"id":"movies/dune-2021","rating":9}],
+      "plans": [],
+      "told": []
+    },
+    {
+      "name": "another title with the id: both are kept, and later changes follow the one added here",
+      "library": {"entries":[{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"David Lynch","status":"want","added":"2026-12-01","source":"tmdb:movie:841"}],"plans":[]},
+      "queue": [
+        {"summary":"Add Dune","op":"addEntry","entry":{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":"tmdb:movie:438631"}},
+        {"summary":"Rate Dune 9 of 10","op":"setRating","entryId":"movies/dune-2021","rating":9}
+      ],
+      "entries": [{"id":"movies/dune-2021","creator":"David Lynch","rating":null},{"id":"movies/dune-2021-2","creator":"Denis Villeneuve","rating":9}],
+      "plans": [],
+      "told": []
+    },
+    {
+      "name": "the next number is taken too",
+      "library": {"entries":[{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"David Lynch","status":"want","added":"2026-12-01","source":"tmdb:movie:841"},{"id":"movies/dune-2021-2","type":"movies","title":"Dune","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":"tmdb:movie:1"}],"plans":[]},
+      "queue": [
+        {"summary":"Add Dune","op":"addEntry","entry":{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":"tmdb:movie:438631"}}
+      ],
+      "entries": [{"id":"movies/dune-2021","source":"tmdb:movie:841"},{"id":"movies/dune-2021-2","source":"tmdb:movie:1"},{"id":"movies/dune-2021-3","source":"tmdb:movie:438631"}],
+      "plans": [],
+      "told": []
+    },
+    {
+      "name": "saved already under the next number",
+      "library": {"entries":[{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"David Lynch","status":"want","added":"2026-12-01","source":"tmdb:movie:841"},{"id":"movies/dune-2021-2","type":"movies","title":"Dune","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":"tmdb:movie:438631"}],"plans":[]},
+      "queue": [
+        {"summary":"Add Dune","op":"addEntry","entry":{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":"tmdb:movie:438631"}},
+        {"summary":"Rate Dune 9 of 10","op":"setRating","entryId":"movies/dune-2021","rating":9}
+      ],
+      "entries": [{"id":"movies/dune-2021","rating":null},{"id":"movies/dune-2021-2","rating":9}],
+      "plans": [],
+      "told": []
+    },
+    {
+      "name": "the same title with other details: GitHub's stays, and the owner is told",
+      "library": {"entries":[{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":"tmdb:movie:438631","rating":7}],"plans":[]},
+      "queue": [
+        {"summary":"Add Dune","op":"addEntry","entry":{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":"tmdb:movie:438631","rating":9}}
+      ],
+      "entries": [{"id":"movies/dune-2021","rating":7}],
+      "plans": [],
+      "told": [["Add Dune","there"]]
+    },
+    {
+      "name": "added by hand, the same day and maker",
+      "library": {"entries":[{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":null}],"plans":[]},
+      "queue": [
+        {"summary":"Add Dune","op":"addEntry","entry":{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":null}}
+      ],
+      "entries": [{"id":"movies/dune-2021"}],
+      "plans": [],
+      "told": []
+    },
+    {
+      "name": "added by hand, linked since",
+      "library": {"entries":[{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":"tmdb:movie:438631"}],"plans":[]},
+      "queue": [
+        {"summary":"Add Dune","op":"addEntry","entry":{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":null}}
+      ],
+      "entries": [{"id":"movies/dune-2021","source":"tmdb:movie:438631"}],
+      "plans": [],
+      "told": [["Add Dune","there"]]
+    },
+    {
+      "name": "added by hand, by another maker",
+      "library": {"entries":[{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"David Lynch","status":"want","added":"2026-12-20","source":null}],"plans":[]},
+      "queue": [
+        {"summary":"Add Dune","op":"addEntry","entry":{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":null}}
+      ],
+      "entries": [{"id":"movies/dune-2021","creator":"David Lynch"},{"id":"movies/dune-2021-2","creator":"Denis Villeneuve"}],
+      "plans": [],
+      "told": []
+    },
+    {
+      "name": "deleted and added again",
+      "library": {"entries":[{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"David Lynch","status":"want","added":"2026-12-01","source":"tmdb:movie:841"}],"plans":[]},
+      "queue": [
+        {"summary":"Delete Dune","op":"deleteEntry","entryId":"movies/dune-2021"},
+        {"summary":"Add Dune","op":"addEntry","entry":{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":"tmdb:movie:438631"}},
+        {"summary":"Rate Dune 9 of 10","op":"setRating","entryId":"movies/dune-2021","rating":9}
+      ],
+      "entries": [{"id":"movies/dune-2021","creator":"Denis Villeneuve","rating":9}],
+      "plans": [],
+      "told": []
+    },
+    {
+      "name": "a plan saved already, with what was put in it since",
+      "library": {"entries":[{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":"tmdb:movie:438631"}],"plans":[{"id":"halloween-2026","name":"Halloween","year":2026,"items":[]}]},
+      "queue": [
+        {"summary":"Add the plan Halloween 2026","op":"addPlan","plan":{"id":"halloween-2026","name":"Halloween","year":2026,"items":[]}},
+        {"summary":"Add Dune to Halloween 2026","op":"setPlanItem","planId":"halloween-2026","item":{"entry":"movies/dune-2021","done":false,"repeat":false,"note":"","when":null}}
+      ],
+      "entries": [{"id":"movies/dune-2021"}],
+      "plans": [{"id":"halloween-2026","items":["movies/dune-2021"]}],
+      "told": []
+    },
+    {
+      "name": "a plan saved already that has more in it by now",
+      "library": {"entries":[{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":"tmdb:movie:438631"}],"plans":[{"id":"halloween-2026","name":"Halloween","year":2026,"items":[{"entry":"movies/dune-2021"}]}]},
+      "queue": [
+        {"summary":"Add the plan Halloween 2026","op":"addPlan","plan":{"id":"halloween-2026","name":"Halloween","year":2026,"items":[]}}
+      ],
+      "entries": [{"id":"movies/dune-2021"}],
+      "plans": [{"id":"halloween-2026","items":["movies/dune-2021"]}],
+      "told": []
+    },
+    {
+      "name": "another plan with the id: both are kept, and later changes follow the one added here",
+      "library": {"entries":[{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":"tmdb:movie:438631"},{"id":"movies/it-2017","type":"movies","title":"It","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":"tmdb:movie:2"}],"plans":[{"id":"halloween-2026","name":"Halloween","year":2026,"items":[]}]},
+      "queue": [
+        {"summary":"Add the plan Halloween 2026","op":"addPlan","plan":{"id":"halloween-2026","name":"Halloween","year":2026,"items":[{"entry":"movies/dune-2021"}]}},
+        {"summary":"Add It to Halloween 2026","op":"setPlanItem","planId":"halloween-2026","item":{"entry":"movies/it-2017","done":false,"repeat":false,"note":"","when":null}}
+      ],
+      "entries": [{"id":"movies/dune-2021"},{"id":"movies/it-2017"}],
+      "plans": [{"id":"halloween-2026","items":[]},{"id":"halloween-2026-2","items":["movies/dune-2021","movies/it-2017"]}],
+      "told": []
+    },
+    {
+      "name": "the same plan with other dates: GitHub's stays, and the owner is told",
+      "library": {"entries":[],"plans":[{"id":"halloween-2026","name":"Halloween","year":2026,"items":[],"when":{"from":"2026-10-01","to":"2026-10-31"}}]},
+      "queue": [
+        {"summary":"Add the plan Halloween 2026","op":"addPlan","plan":{"id":"halloween-2026","name":"Halloween","year":2026,"items":[],"when":{"from":"2026-10-20","to":"2026-10-31"}}}
+      ],
+      "entries": [],
+      "plans": [{"id":"halloween-2026","items":[]}],
+      "told": [["Add the plan Halloween 2026","there"]]
+    },
+    {
+      "name": "a plan item follows a title that got a number",
+      "library": {"entries":[{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"David Lynch","status":"want","added":"2026-12-01","source":"tmdb:movie:841"}],"plans":[{"id":"halloween-2026","name":"Halloween","year":2026,"items":[]}]},
+      "queue": [
+        {"summary":"Add Dune","op":"addEntry","entry":{"id":"movies/dune-2021","type":"movies","title":"Dune","released":"2021-10-22","creator":"Denis Villeneuve","status":"want","added":"2026-12-20","source":"tmdb:movie:438631"}},
+        {"summary":"Add Dune to Halloween 2026","op":"setPlanItem","planId":"halloween-2026","item":{"entry":"movies/dune-2021","done":false,"repeat":false,"note":"","when":null}}
+      ],
+      "entries": [{"id":"movies/dune-2021","creator":"David Lynch"},{"id":"movies/dune-2021-2","creator":"Denis Villeneuve"}],
+      "plans": [{"id":"halloween-2026","items":["movies/dune-2021-2"]}],
+      "told": []
+    },
+    {
+      "name": "a change to a title or a plan that is gone is told, a delete is not",
+      "library": {"entries":[],"plans":[]},
+      "queue": [
+        {"summary":"Rate Dune 9 of 10","op":"setRating","entryId":"movies/dune-2021","rating":9},
+        {"summary":"Add Dune to Halloween 2026","op":"setPlanItem","planId":"halloween-2026","item":{"entry":"movies/dune-2021","done":false,"repeat":false,"note":"","when":null}},
+        {"summary":"Delete Dune","op":"deleteEntry","entryId":"movies/dune-2021"},
+        {"summary":"Delete the plan Halloween 2026","op":"deletePlan","planId":"halloween-2026"}
+      ],
+      "entries": [],
+      "plans": [],
+      "told": [["Rate Dune 9 of 10","gone"],["Add Dune to Halloween 2026","gone"]]
+    }
+  ]
+}

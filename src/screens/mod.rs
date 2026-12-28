@@ -5,6 +5,7 @@ pub mod entry;
 pub mod following;
 pub mod library;
 pub mod library_data;
+pub mod notice;
 pub mod plans;
 pub mod settings;
 pub mod setup;
@@ -168,6 +169,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     };
     let screen = iced::widget::stack![plans::overlay(app, screen), toast].into();
     let screen = entry::overlay(app, screen);
+    let screen = notice::overlay(app, screen);
     let screen = token::overlay(app, shell::conflict_overlay(app, screen));
     // No pointing hand over anything pressable (`ui::arrow`).
     crate::ui::arrow::Arrow::new(screen).into()
