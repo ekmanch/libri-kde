@@ -1853,6 +1853,16 @@ fn capture_every_screen() {
                 track(app, T::RemoveDisc(entry::tracks::disc_key(app, 2)));
             }),
         ),
+        // The second work heading removed: its tracks are under none, so an
+        // empty heading without a ✕ parts them from the first work.
+        (
+            Screen::Library,
+            ("discs-heading-removed", |app| {
+                use entry::tracks::Message as T;
+                discs_dialog(app, false);
+                track(app, T::Remove(entry::tracks::row_key(app, 5)));
+            }),
+        ),
         (
             Screen::Library,
             ("discs-review", |app| {

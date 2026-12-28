@@ -288,6 +288,30 @@ impl Form {
         })
     }
 
+    /// Whether the work heading at `at` on `disc` keeps the tracks under it
+    /// from the heading above: without its row they would be under that one.
+    fn parts(&self, disc: usize, at: usize) -> bool {
+        let rows = &self.discs[disc].rows;
+        let above = rows[..at].iter().rev().find(|row| row.work);
+        rows[at].work
+            && above.is_some_and(|row| discs::heading(&row.title).is_some())
+            && rows.get(at + 1).is_some_and(|row| !row.work)
+    }
+
+    /// Takes a row away. The tracks of a removed work heading are under
+    /// none, as on the phone, never under the heading above: there an empty
+    /// one stays in its place.
+    fn remove(&mut self, key: u64) {
+        let Some((disc, at)) = self.place(key) else {
+            return;
+        };
+        if self.parts(disc, at) {
+            self.discs[disc].rows[at].title.clear();
+        } else {
+            self.discs[disc].rows.remove(at);
+        }
+    }
+
     fn row_mut(&mut self, key: u64) -> Option<&mut Row> {
         let (disc, at) = self.place(key)?;
         self.discs[disc].rows.get_mut(at)
@@ -495,11 +519,7 @@ pub fn update(app: &mut App, message: Message) -> Task<AppMessage> {
                     .collect();
             }
         }
-        Message::Remove(key) => {
-            if let Some((disc, at)) = form.place(key) {
-                form.discs[disc].rows.remove(at);
-            }
-        }
+        Message::Remove(key) => form.remove(key),
         Message::Add(disc) => {
             if let Some(at) = form.disc_at(disc) {
                 let last = form.discs[at].rows.len();
@@ -664,11 +684,11 @@ fn track_row<'a>(track: &'a Row, number: usize, tokens: &Tokens) -> Element<'a, 
     .width(70);
     let number = ui::figure(number.to_string(), 12.0, tokens.sub);
     let fields = row![title, length].spacing(PART_GAP);
-    row_frame(key, Some(number.into()), fields.into(), tokens)
+    row_frame(key, Some(number.into()), fields.into(), true, tokens)
 }
 
 /// A work heading's row: one wide field, and no number.
-fn work_row<'a>(heading: &'a Row, tokens: &Tokens) -> Element<'a, AppMessage> {
+fn work_row<'a>(heading: &'a Row, removable: bool, tokens: &Tokens) -> Element<'a, AppMessage> {
     let key = heading.key;
     let title = ui::text_field(
         "Work heading (empty: the tracks below are under none)",
@@ -681,15 +701,22 @@ fn work_row<'a>(heading: &'a Row, tokens: &Tokens) -> Element<'a, AppMessage> {
     .on_submit(msg(Message::Next(key)))
     .size(14)
     .padding([7, 10]);
-    row_frame(key, None, title.into(), tokens)
+    row_frame(key, None, title.into(), removable, tokens)
 }
 
 fn row_frame<'a>(
     key: u64,
     number: Option<Element<'a, AppMessage>>,
     fields: Element<'a, AppMessage>,
+    removable: bool,
     tokens: &Tokens,
 ) -> Element<'a, AppMessage> {
+    let remove: Element<'a, AppMessage> = if removable {
+        ui::icon_button(Icon::Close, 14.0, tokens, msg(Message::Remove(key)))
+    } else {
+        // As wide as the button, so the fields stay in one column.
+        space().width(30).into()
+    };
     let grip = mouse_area(
         container(ui::icon(Icon::Grip, 14.0, tokens.sub))
             .center_y(ROW_H)
@@ -702,7 +729,7 @@ fn row_frame<'a>(
             .width(NUMBER_W)
             .align_x(iced::alignment::Horizontal::Right),
         fields,
-        ui::icon_button(Icon::Close, 14.0, tokens, msg(Message::Remove(key))),
+        remove,
     ]
     .spacing(PART_GAP)
     .align_y(Center)
@@ -878,7 +905,10 @@ fn list<'a>(form: &'a Form, tokens: &Tokens) -> Element<'a, AppMessage> {
             Slot::Row(disc, at) => {
                 let of = &form.discs[disc].rows[at];
                 let row = if of.work {
-                    work_row(of, tokens)
+                    // An empty heading that parts the tracks under it from
+                    // the work above has nothing left to take away.
+                    let empty = discs::heading(&of.title).is_none();
+                    work_row(of, !(empty && form.parts(disc, at)), tokens)
                 } else {
                     number += 1;
                     track_row(of, number, tokens)
@@ -1056,6 +1086,32 @@ mod tests {
 
     fn key_of(form: &Form, title: &str) -> u64 {
         form.rows().find(|row| row.title == title).unwrap().key
+    }
+
+    /// The cases both apps run (`tracks.json`): a removed heading leaves
+    /// its tracks under none.
+    #[test]
+    fn a_removed_work_heading_leaves_its_tracks_without_one() {
+        let cases = crate::fixtures::shared_cases("tracks.json");
+        for case in cases["headings"].as_array().unwrap() {
+            let name = &case["name"];
+            let library = crate::model::codec::decode(crate::fixtures::LIBRARY_JSON).unwrap();
+            let mut album = library.entry("music/dirt-alice-in-chains").unwrap().clone();
+            album.tracks = serde_json::from_value(case["before"].clone()).unwrap();
+            let mut form = Form::open(&album);
+            for heading in case["remove"].as_array().unwrap() {
+                form.remove(key_of(&form, heading.as_str().unwrap()));
+            }
+            let works: Vec<_> = form
+                .tracks()
+                .0
+                .into_iter()
+                .map(|track| track.work)
+                .collect();
+            let expected: Vec<Option<String>> =
+                serde_json::from_value(case["works"].clone()).unwrap();
+            assert_eq!(works, expected, "{name}");
+        }
     }
 
     #[test]

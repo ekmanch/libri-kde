@@ -990,7 +990,7 @@ impl TrackPlace {
             let known = self
                 .others
                 .iter()
-                .find(|(title, _)| title.eq_ignore_ascii_case(&track.title));
+                .find(|(title, _)| same_words(title, &track.title));
             track.disc = Some(known.map_or(1, |(_, disc)| *disc));
         }
     }
@@ -1010,9 +1010,9 @@ impl TrackPlace {
             self.disc.is_some() && id.is_some() && track.id.is_some() && track.id.as_deref() != id
         };
         let find = |fits: &dyn Fn(&Track) -> bool| {
-            tracks.iter().position(|track| {
-                track.title.eq_ignore_ascii_case(title) && !another(track) && fits(track)
-            })
+            tracks
+                .iter()
+                .position(|track| same_words(&track.title, title) && !another(track) && fits(track))
         };
         let on_disc = || find(&|track| track.disc == self.disc);
         let exact = self
@@ -1025,6 +1025,13 @@ impl TrackPlace {
                 .flatten()
         })
     }
+}
+
+/// Whether two track titles are the same words: the case of A to Z and the
+/// style of an apostrophe ("Don’t", "Don't") set aside.
+fn same_words(a: &str, b: &str) -> bool {
+    let plain = |title: &str| title.replace(['’', '‘', 'ʼ', '`', '´'], "'");
+    plain(a).eq_ignore_ascii_case(&plain(b))
 }
 
 /// Adds a rated track to an album's stored ones so they stay one list: at
@@ -1322,6 +1329,44 @@ mod season_status_tests {
                     assert_eq!(now.season_list(), seasons, "{media:?}, {name}: {step}");
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod track_tests {
+    use serde_json::Value;
+
+    use super::*;
+    use crate::fixtures;
+    use crate::model::codec;
+
+    /// The cases both apps run on a track's rating (`tracks.json`).
+    #[test]
+    fn a_rating_changes_one_track_and_adds_none_twice() {
+        fn read<T: serde::de::DeserializeOwned>(value: &Value) -> T {
+            serde_json::from_value(value.clone()).unwrap_or_else(|e| panic!("{e}: {value}"))
+        }
+        let cases = fixtures::shared_cases("tracks.json");
+        let id = "music/dirt-alice-in-chains";
+        for case in cases["rate"].as_array().unwrap() {
+            let (name, rate) = (&case["name"], &case["rate"]);
+            let mut library: Library = codec::decode(fixtures::LIBRARY_JSON).unwrap();
+            entry_mut(&mut library, id).unwrap().tracks = read(&case["before"]);
+            let operation = Operation::SetTrackRating {
+                album: id.into(),
+                title: read(&rate["title"]),
+                track_id: read(&rate["id"]),
+                place: TrackPlace {
+                    disc: read(&rate["disc"]),
+                    n: read(&rate["n"]),
+                    others: Vec::new(),
+                },
+                rating: read(&rate["rating"]),
+            };
+            operation.apply_to(&mut library).unwrap();
+            let after: Option<Vec<Track>> = read(&case["after"]);
+            assert_eq!(library.entry(id).unwrap().tracks, after, "{name}");
         }
     }
 }

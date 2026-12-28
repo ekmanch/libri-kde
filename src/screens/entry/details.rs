@@ -1429,13 +1429,11 @@ fn listed_tracks<'a>(stored: &'a [Track], list: TrackList<'a>) -> Vec<Listed<'a>
             length: track.length.as_deref().filter(|_| several),
             work: None,
             rating: known.and_then(|track| track.rating),
-            // A box has a title more than once, so there the id is kept
-            // with the rating.
-            id: match known {
-                Some(track) => track.id.clone(),
-                None => None,
-            }
-            .or_else(|| several.then(|| track.id.clone())),
+            // Kept with the rating, as on the phone: a box has a title more
+            // than once, and a title online may change.
+            id: known
+                .and_then(|track| track.id.clone())
+                .or_else(|| Some(track.id.clone()).filter(|id| !id.is_empty())),
             place: place(known.and_then(|track| track.disc).or(track.disc)),
             stored: known.map_or(&track.title, |track| &track.title),
         });
@@ -1655,6 +1653,33 @@ mod tests {
         let (one, _, height) = fit_title(endless, width, 10.0);
         assert!(one.ends_with('…'));
         assert_eq!(height, 18.0 * 1.1);
+    }
+
+    /// A track rated on an album of one disc is stored with its online id,
+    /// as on the phone; one stored under another id keeps its own.
+    #[test]
+    fn a_one_disc_albums_tracks_carry_their_online_ids() {
+        let online = |id: &str, title: &str| crate::lookup::TrackInfo {
+            id: id.into(),
+            title: title.into(),
+            length: None,
+            artist: None,
+            disc: None,
+        };
+        let fetched = [
+            online("deezer:track:1", "Rooster"),
+            online("deezer:track:2", "Would?"),
+            online("", "Dirt"),
+        ];
+        let stored = [Track::rated("Rooster", Some("mb:1".into()), 9)];
+        let ids: Vec<Option<String>> = listed_tracks(&stored, TrackList::Ready(&fetched))
+            .into_iter()
+            .map(|track| track.id)
+            .collect();
+        assert_eq!(
+            ids,
+            [Some("mb:1".into()), Some("deezer:track:2".into()), None]
+        );
     }
 
     #[test]
