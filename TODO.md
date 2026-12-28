@@ -547,6 +547,7 @@ Artist photos from Apple Music, kept in the library repo (owner's decisions of 2
 - [x] A plan's `started` is saved on its first date, and a date outside the plan's year, or outside this year for a plan without one, shows its year (`plans.json`). Done 2026-12-27
 - [x] `library.json`: `null` is a missing key, `8.0` is 8, and an impossible value is refused with the entry named, the same on the phone (`library_edges.json`). Done 2026-12-27
 - [x] Track ratings: found whatever the style of the apostrophes, the stored track's title kept, and the online id stored on an album of one disc too. A removed work heading leaves its tracks without one (`tracks.json`). Done 2026-12-27
+- [x] Song search: "Starboy (feat. Daft Punk)" and "Starboy" are one row, the same on the phone. Done 2026-12-27
 
 ### Speed and resources
 

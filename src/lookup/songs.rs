@@ -80,12 +80,42 @@ pub fn main_artist(creator: &str) -> &str {
     .trim()
 }
 
-/// What two releases of one song share: the title without a remaster
-/// note and the main artist, case, punctuation and a leading "The" aside.
+/// A song's title without the note that names its guests: "Starboy (feat.
+/// Daft Punk)" on the album is "Starboy" on the single. The title as it is
+/// when nothing else is left.
+fn without_guests(title: &str) -> String {
+    let is_guests = |note: &str| {
+        let note = note.trim_start().to_ascii_lowercase();
+        ["featuring", "feat", "ft"].iter().any(|mark| {
+            note.strip_prefix(mark)
+                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()))
+        })
+    };
+    let mut alone = String::new();
+    let mut rest = title;
+    while let Some(open) = rest.find(['(', '[']) {
+        let Some(close) = rest[open..].find([')', ']']).map(|at| open + at) else {
+            break;
+        };
+        if is_guests(&rest[open + 1..close]) {
+            alone.push_str(rest[..open].trim_end());
+        } else {
+            alone.push_str(&rest[..=close]);
+        }
+        rest = &rest[close + 1..];
+    }
+    alone.push_str(rest);
+    let alone = alone.trim();
+    if alone.is_empty() { title } else { alone }.to_owned()
+}
+
+/// What two releases of one song share: the title without its notes on a
+/// remaster and on guests, and the main artist, case, punctuation and a
+/// leading "The" aside.
 pub fn key(found: &Match) -> String {
     format!(
         "{}|{}",
-        title_words(base_title(&found.title)).concat(),
+        title_words(&without_guests(base_title(&found.title))).concat(),
         title_words(main_artist(found.creator.as_deref().unwrap_or_default())).concat()
     )
 }
@@ -631,6 +661,33 @@ mod tests {
         assert_eq!(albums[..2], ["50 Years - Don't Stop", "Greatest Hits"]);
         assert_eq!(edition(groups[1].original()), Edition::Live);
         assert_eq!(groups[1].section(), Section::Others);
+    }
+
+    #[test]
+    fn a_song_with_its_guests_named_is_one_row_with_the_same_without() {
+        let weeknd = "The Weeknd";
+        let groups = settled([
+            song("Starboy", weeknd, "Starboy", "2016", Some(Record::Single)),
+            song(
+                "Starboy (feat. Daft Punk)",
+                weeknd,
+                "Starboy (Deluxe)",
+                "2016-11-25",
+                Some(Record::Album),
+            ),
+            song(
+                "Starboy [ft. Daft Punk] (2023 Remaster)",
+                weeknd,
+                "The Highlights",
+                "2021",
+                None,
+            ),
+            // Another recording, and a title that only looks like a note.
+            song("Starboy (Live)", weeknd, "Live At SoFi", "2023", None),
+            song("Starboy (Feather)", weeknd, "Others", "2020", None),
+        ]);
+        let versions: Vec<usize> = groups.iter().map(|g| g.versions.len()).collect();
+        assert_eq!(versions, [3, 1, 1]);
     }
 
     #[test]
